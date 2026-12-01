@@ -112,3 +112,7 @@ also include local files ignored by Git. At commit `51f05cb`, Pyright
 reported 170 errors in that broader scope. Of the 34 errors outside
 `utils/` and `tests/`, 29 came from versioned files and 5 came from
 Git-ignored local scripts.
+
+The [Backend Quality workflow](../.github/workflows/backend-quality.yml) runs
+scoped Pyright, Ruff lint, and Ruff formatting checks on pull requests.
+The backend test workflows run when changes land on `main`.
