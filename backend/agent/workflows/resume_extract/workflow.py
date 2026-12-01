@@ -12,7 +12,7 @@ from ...nodes.wrappers import require_fields
 
 
 class ResumeExtractWorkflow(BaseWorkflow[Resume, State]):
-    def __init__(self, config: Config | None = None):
+    def __init__(self, config: Config | None = None) -> None:
         super().__init__(ResumeExtractorAgent(config=config))
 
     @override

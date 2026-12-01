@@ -52,13 +52,13 @@ from schemas.resume import Resume
 from schemas.resume_document import ResumeDocument
 from services.analysis_job_events import AnalysisEventHub, AnalysisJobEvent
 from services.chat_file_service import ChatFileService, UploadedChatFile
-from services.chat_history_service import _message_text, _to_history_message
+from services.chat_history_service import ChatHistoryService
 from services.chat_runs import ChatRunManager
 from services.jd_analysis_jobs import JdAnalysisJobManager
 from services.job_description_analysis_service import JobDescriptionAnalysisService
 from services.resume_extraction_jobs import ResumeExtractionJobManager
 from services.resume_service import ResumeService, UploadedResumeFile
-from utils.custom_events import _adispatch_custom_event_safely
+from utils.custom_events import adispatch_custom_event_safely
 
 
 class FakeSelection:
@@ -771,7 +771,7 @@ async def test_analysis_tool_waits_for_result_after_progress_queue_overflows(
         Workflow,
     )
     monkeypatch.setattr(
-        "agent.tools.analysis._adispatch_custom_event_safely", forward_event
+        "agent.tools.analysis.adispatch_custom_event_safely", forward_event
     )
     tool = get_analysis_tools(env.service)[kind == "job_description"]
     args = {"resume_id": env.document.id} if kind == "resume" else {"jd_text": "job"}
@@ -1138,7 +1138,7 @@ async def test_cancel_after_persistence_preserves_successful_analysis(
         "services.resume_extraction_jobs.ResumeExtractWorkflow", Workflow
     )
     monkeypatch.setattr(
-        "agent.tools.analysis._adispatch_custom_event_safely", interrupt_final
+        "agent.tools.analysis.adispatch_custom_event_safely", interrupt_final
     )
     runtime = _runtime(env.selection)
     runtime.context = InteractionContext(InteractionBroker(publish), "run", "thread")
@@ -1264,7 +1264,7 @@ async def test_native_chat_analysis_disconnect_replay_and_cancel(
         async def astream_events(self, selection, resume_document, **kwargs):
             calls.append("started")
             assert interaction_context.get() is None
-            await _adispatch_custom_event_safely(
+            await adispatch_custom_event_safely(
                 "on_app_tool_start",
                 {"tool_name": "internal", "tool_call_id": "internal"},
             )
@@ -1374,10 +1374,14 @@ async def test_native_chat_analysis_disconnect_replay_and_cancel(
         )
         assert tool_message.artifact["resource_id"] == env.document.id
         assert (
-            _to_history_message(tool_message).content["resource_id"] == env.document.id
+            ChatHistoryService._to_history_message(tool_message).content["resource_id"]
+            == env.document.id
         )
         if cancel:
-            assert _message_text(tool_message) == "Analysis was cancelled."
+            assert (
+                ChatHistoryService._message_text(tool_message)
+                == "Analysis was cancelled."
+            )
         projection_count = len(run.projection)
         await manager.publish(
             row["run_id"],

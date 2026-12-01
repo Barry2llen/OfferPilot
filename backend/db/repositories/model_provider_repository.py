@@ -16,7 +16,7 @@ class ModelProviderRepository:
 
     def list_all(self) -> list[ModelProviderORM]:
         statement = select(ModelProviderORM).order_by(ModelProviderORM.name.asc())
-        return self._session.scalars(statement).all()
+        return list(self._session.scalars(statement))
 
     def get_by_name(self, name: str) -> ModelProviderORM | None:
         return self._session.get(ModelProviderORM, name)
@@ -52,3 +52,6 @@ class ModelProviderRepository:
         self._session.delete(orm_provider)
         self._session.flush()
         return True
+
+
+__all__ = ["ModelProviderRepository"]

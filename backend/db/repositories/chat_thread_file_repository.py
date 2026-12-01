@@ -31,7 +31,7 @@ class ChatThreadFileRepository:
                 ChatThreadFileORM.created_at.asc(), ChatThreadFileORM.file_id.asc()
             )
         )
-        return self._session.scalars(statement).all()
+        return list(self._session.scalars(statement))
 
     def delete_by_thread(self, thread_id: str) -> list[str]:
         rows = self.list_by_thread(thread_id)
@@ -62,3 +62,6 @@ class ChatThreadFileRepository:
             .where(ChatThreadFileORM.file_id == file_id)
         )
         return int(self._session.scalar(statement) or 0)
+
+
+__all__ = ["ChatThreadFileRepository"]

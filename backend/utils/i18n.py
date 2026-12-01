@@ -492,9 +492,17 @@ def _known_error_message(
         return model_option_messages[raw] if locale == "zh-CN" else raw
     marker = "Advanced parameters conflict with managed fields: "
     if raw.startswith(marker):
-        return ("高级参数与应用管理的字段冲突：" if locale == "zh-CN" else marker) + raw.removeprefix(marker)
-    if raw in {"reasoning contains managed request fields", "output_config contains managed request fields", "text contains managed request fields"}:
-        return f"{raw.split()[0]} 包含由应用管理的请求字段" if locale == "zh-CN" else raw
+        return (
+            "高级参数与应用管理的字段冲突：" if locale == "zh-CN" else marker
+        ) + raw.removeprefix(marker)
+    if raw in {
+        "reasoning contains managed request fields",
+        "output_config contains managed request fields",
+        "text contains managed request fields",
+    }:
+        return (
+            f"{raw.split()[0]} 包含由应用管理的请求字段" if locale == "zh-CN" else raw
+        )
     run_error_key = _RUN_ERROR_KEYS.get(raw)
     if run_error_key is not None:
         return translate(run_error_key, locale)
@@ -674,30 +682,19 @@ def localize_validation_message(message: str, locale: Locale) -> str:
     return translate("validation", locale)
 
 
-__all__ = [
-    "DEFAULT_LOCALE",
-    "Locale",
-    "MESSAGES",
-    "SUPPORTED_LOCALES",
-    "localize_error",
-    "public_run_error",
-    "localize_model_retry_detail",
-    "localize_progress_message",
-    "localize_validation_message",
-    "request_locale",
-    "resolve_locale",
-    "translate",
-]
-
-
 def public_run_error(
     error: BaseException | str, locale: Locale = DEFAULT_LOCALE
 ) -> str:
     """Expose known domain errors; retain unknown diagnostics only in server logs."""
     raw = str(error)
     from exceptions.agent import ModelRequestConfigurationError
+
     if isinstance(error, ModelRequestConfigurationError):
-        prefix = "模型请求配置错误，请检查模型设置" if locale == "zh-CN" else "Model request configuration error; check model settings"
+        prefix = (
+            "模型请求配置错误，请检查模型设置"
+            if locale == "zh-CN"
+            else "Model request configuration error; check model settings"
+        )
         return f"{prefix}: {raw}"
     if raw in _RUN_ERROR_KEYS or raw.startswith(
         ("Model selection not found:", "Chat file not found:")
@@ -717,3 +714,19 @@ def public_run_error(
     if localized is not None:
         return localized
     return localize_error("Chat execution failed. See server logs for details.", locale)
+
+
+__all__ = [
+    "DEFAULT_LOCALE",
+    "Locale",
+    "MESSAGES",
+    "SUPPORTED_LOCALES",
+    "localize_error",
+    "public_run_error",
+    "localize_model_retry_detail",
+    "localize_progress_message",
+    "localize_validation_message",
+    "request_locale",
+    "resolve_locale",
+    "translate",
+]

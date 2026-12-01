@@ -345,3 +345,14 @@ class ModelSelectionResponse(BaseModel):
         default_factory=dict,
         description="Saved provider request body parameters, including OpenAI-compatible extensions.",
     )
+
+
+__all__ = [
+    "ModelSelection",
+    "ModelSelectionCreate",
+    "ModelSelectionResponse",
+    "ModelSelectionUpdate",
+    "ThinkingSettings",
+    "google_extra_params",
+    "validate_model_options",
+]

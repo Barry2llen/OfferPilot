@@ -10,3 +10,6 @@ class JobTaskState(BaseAgentState):
 
     resume_id: str | None
     resume: Resume | None
+
+
+__all__ = ["JobTaskState"]

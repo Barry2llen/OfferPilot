@@ -19,8 +19,8 @@ from schemas.resume import (
 )
 from schemas.resume_document import ResumeDocument
 from utils.custom_events import (
-    _adispatch_custom_event_safely,
-    _dispatch_custom_event_safely,
+    adispatch_custom_event_safely,
+    dispatch_custom_event_safely,
 )
 from utils.logger import logger
 
@@ -47,7 +47,7 @@ class ResumeExtractorAgent(BaseAgent[State]):
         Set up the initial state for the ResumeExtractorAgent.
         """
 
-        _dispatch_custom_event_safely(
+        dispatch_custom_event_safely(
             "on_progress_update",
             ProgressUpdateEvent(
                 progress=0.0,
@@ -64,7 +64,7 @@ class ResumeExtractorAgent(BaseAgent[State]):
             logger.debug(
                 lambda: "Extracted text from resume for text-based extraction."
             )
-            _dispatch_custom_event_safely(
+            dispatch_custom_event_safely(
                 "on_progress_update",
                 ProgressUpdateEvent(
                     progress=0.1,
@@ -84,7 +84,7 @@ class ResumeExtractorAgent(BaseAgent[State]):
                     f"Converted resume document to images for image-based extraction. Number of images: {len(resume_images)}"
                 )
             )
-            _dispatch_custom_event_safely(
+            dispatch_custom_event_safely(
                 "on_progress_update",
                 ProgressUpdateEvent(
                     progress=0.18,
@@ -137,9 +137,11 @@ class ResumeExtractorAgent(BaseAgent[State]):
                 break
             except Exception as e:
                 if is_model_bad_request(e):
-                    raise ModelRequestConfigurationError(str(getattr(e, "message", e))) from e
+                    raise ModelRequestConfigurationError(
+                        str(getattr(e, "message", e))
+                    ) from e
                 logger.error(f"Error calling model after {max_retries} attempts:\n{e}")
-                _dispatch_custom_event_safely(
+                dispatch_custom_event_safely(
                     "on_model_call_error",
                     ModelCallErrorEvent(
                         error=str(e), attempt=max_retries, max_attempts=max_retries
@@ -157,7 +159,7 @@ class ResumeExtractorAgent(BaseAgent[State]):
 
             continue
 
-        _dispatch_custom_event_safely(
+        dispatch_custom_event_safely(
             "on_progress_update",
             ProgressUpdateEvent(
                 progress=0.28,
@@ -176,7 +178,7 @@ class ResumeExtractorAgent(BaseAgent[State]):
                     "Falling back to OCR-based extraction due to invalid text-based extraction."
                 )
             )
-            _dispatch_custom_event_safely(
+            dispatch_custom_event_safely(
                 "on_progress_update",
                 ProgressUpdateEvent(
                     progress=0.3,
@@ -186,7 +188,7 @@ class ResumeExtractorAgent(BaseAgent[State]):
             )
             try:
                 resume_text = resume_document.extract_text_ocr()
-                _dispatch_custom_event_safely(
+                dispatch_custom_event_safely(
                     "on_progress_update",
                     ProgressUpdateEvent(
                         progress=0.36,
@@ -215,7 +217,7 @@ class ResumeExtractorAgent(BaseAgent[State]):
         resume_text: str = state.get("resume_text")  # type: ignore
 
         logger.debug(lambda: "Extracting sections from the resume text.")
-        _dispatch_custom_event_safely(
+        dispatch_custom_event_safely(
             "on_progress_update",
             ProgressUpdateEvent(
                 progress=0.4,
@@ -248,9 +250,11 @@ class ResumeExtractorAgent(BaseAgent[State]):
                 break
             except Exception as e:
                 if is_model_bad_request(e):
-                    raise ModelRequestConfigurationError(str(getattr(e, "message", e))) from e
+                    raise ModelRequestConfigurationError(
+                        str(getattr(e, "message", e))
+                    ) from e
                 logger.error(f"Error calling model after {max_retries} attempts:\n{e}")
-                _dispatch_custom_event_safely(
+                dispatch_custom_event_safely(
                     "on_model_call_error",
                     ModelCallErrorEvent(
                         error=str(e), attempt=max_retries, max_attempts=max_retries
@@ -268,7 +272,7 @@ class ResumeExtractorAgent(BaseAgent[State]):
 
             continue
 
-        _dispatch_custom_event_safely(
+        dispatch_custom_event_safely(
             "on_progress_update",
             ProgressUpdateEvent(
                 progress=0.55,
@@ -296,7 +300,7 @@ class ResumeExtractorAgent(BaseAgent[State]):
             ResumeFacts,
             method=RESUME_STRUCTURED_OUTPUT_METHOD,
         )
-        await _adispatch_custom_event_safely(
+        await adispatch_custom_event_safely(
             "on_progress_update",
             ProgressUpdateEvent(
                 progress=0.6,
@@ -320,7 +324,7 @@ class ResumeExtractorAgent(BaseAgent[State]):
                             f"Invoking model for extracting facts from section: {section.title}"
                         )
                     )
-                    await _adispatch_custom_event_safely(
+                    await adispatch_custom_event_safely(
                         "on_progress_update",
                         ProgressUpdateEvent(
                             progress=0.65,
@@ -338,7 +342,7 @@ class ResumeExtractorAgent(BaseAgent[State]):
                         ),
                     )
 
-                    await _adispatch_custom_event_safely(
+                    await adispatch_custom_event_safely(
                         "on_progress_update",
                         ProgressUpdateEvent(
                             progress=0.65,
@@ -371,11 +375,13 @@ class ResumeExtractorAgent(BaseAgent[State]):
                     )
                 except Exception as e:
                     if is_model_bad_request(e):
-                        raise ModelRequestConfigurationError(str(getattr(e, "message", e))) from e
+                        raise ModelRequestConfigurationError(
+                            str(getattr(e, "message", e))
+                        ) from e
                     logger.error(
                         f"Error calling model for section {section.title}:\n{e}"
                     )
-                    await _adispatch_custom_event_safely(
+                    await adispatch_custom_event_safely(
                         "on_model_call_error",
                         ModelCallErrorEvent(
                             error=str(e),
@@ -384,7 +390,7 @@ class ResumeExtractorAgent(BaseAgent[State]):
                             additional_data={"section_title": section.title},
                         ),
                     )
-                    await _adispatch_custom_event_safely(
+                    await adispatch_custom_event_safely(
                         "on_progress_update",
                         ProgressUpdateEvent(
                             progress=0.65,
@@ -411,7 +417,7 @@ class ResumeExtractorAgent(BaseAgent[State]):
                     if total_sections
                     else 0.95
                 )
-                await _adispatch_custom_event_safely(
+                await adispatch_custom_event_safely(
                     "on_progress_update",
                     ProgressUpdateEvent(
                         progress=min(progress, 0.95),
@@ -424,7 +430,7 @@ class ResumeExtractorAgent(BaseAgent[State]):
                     ),
                 )
                 if all(result is not None for result in results):
-                    await _adispatch_custom_event_safely(
+                    await adispatch_custom_event_safely(
                         "on_progress_update",
                         ProgressUpdateEvent(
                             progress=1.0,
@@ -479,3 +485,6 @@ class ResumeExtractorAgent(BaseAgent[State]):
         graph.add_edge("extract_facts", END)
 
         return graph
+
+
+__all__ = ["ResumeExtractorAgent"]

@@ -310,3 +310,6 @@ class AnalysisJobManager:
             *(job.task for job in self._by_id.values() if job.task),
             return_exceptions=True,
         )
+
+
+__all__ = ["AnalysisJob", "AnalysisJobManager", "run_owned_io"]

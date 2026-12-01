@@ -23,3 +23,6 @@ class ContextCompactionSettingsORM(Base):
     model_selection: Mapped[ModelSelectionORM | None] = relationship(
         lazy="joined",
     )
+
+
+__all__ = ["ContextCompactionSettingsORM"]

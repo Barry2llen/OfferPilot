@@ -1,7 +1,9 @@
-from typing import Any
+from typing import Any, override
 
 from agent.workflows.jd_analyzer import JdAnalysisWorkflow
 from db.repositories import JobDescriptionAnalysisRepository
+from schemas.job_description import JobDescription
+from schemas.job_description_analysis import JobDescriptionAnalysisDetail
 from services.analysis_job_events import AnalysisJobEvent
 from services.analysis_jobs import AnalysisJob, AnalysisJobManager
 from services.job_description_analysis_service import JobDescriptionAnalysisService
@@ -24,7 +26,7 @@ class JdAnalysisJobManager(AnalysisJobManager):
         initial_event: AnalysisJobEvent,
         locale: Locale = DEFAULT_LOCALE,
     ) -> str:
-        async def workflow(job: AnalysisJob):
+        async def workflow(job: AnalysisJob) -> JobDescription:
             return await JdAnalysisWorkflow(config=self._config).astream_events(
                 selection,
                 jd_text=jd_text,
@@ -41,14 +43,19 @@ class JdAnalysisJobManager(AnalysisJobManager):
             workflow=workflow,
         )
 
-    def complete(self, job: AnalysisJob, result: Any):
+    @override
+    def complete(self, job: AnalysisJob, result: Any) -> JobDescriptionAnalysisDetail:
         with self._database.get_session_factory()() as session:
             return JobDescriptionAnalysisService(
                 JobDescriptionAnalysisRepository(session),
             ).complete_analysis(job.resource_id, job.selection_id, result)
 
+    @override
     def fail(self, job: AnalysisJob, detail: str) -> None:
         with self._database.get_session_factory()() as session:
             JobDescriptionAnalysisService(
                 JobDescriptionAnalysisRepository(session),
             ).fail_analysis(job.resource_id, job.selection_id, detail)
+
+
+__all__ = ["JdAnalysisJobManager"]

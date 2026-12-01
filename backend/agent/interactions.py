@@ -163,3 +163,13 @@ async def ask_user(request: Mapping[str, Any]) -> dict[str, Any]:
     if context is None:
         raise ModelCallExecutionError(request.get("message", "User input is required."))
     return await context.ask(request)
+
+
+__all__ = [
+    "InteractionBroker",
+    "InteractionContext",
+    "InteractionError",
+    "PendingInput",
+    "ask_user",
+    "interaction_context",
+]

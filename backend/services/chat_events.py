@@ -6,7 +6,7 @@ from utils.message_content import extract_message_reasoning, extract_text_conten
 from utils.stream import to_jsonable
 
 
-def _extract_content(messages: list[BaseMessage]) -> Any:
+def extract_content(messages: list[BaseMessage]) -> Any:
     if not messages:
         return ""
 
@@ -37,11 +37,11 @@ def _extract_message_reasoning(message: Any) -> str:
     return reasoning if reasoning.strip() else ""
 
 
-def _extract_chunk_text(chunk: Any) -> str:
+def extract_chunk_text(chunk: Any) -> str:
     return extract_text_content(getattr(chunk, "content", chunk))
 
 
-def _extract_chunk_reasoning(chunk: Any) -> str:
+def extract_chunk_reasoning(chunk: Any) -> str:
     return extract_message_reasoning(chunk)
 
 
@@ -55,7 +55,7 @@ def _extract_reasoning_duration_ms(value: Any) -> int | None:
     return None
 
 
-def _extract_event_output(event: dict[str, Any]) -> dict[str, Any] | None:
+def extract_event_output(event: dict[str, Any]) -> dict[str, Any] | None:
     data = event.get("data")
     if not isinstance(data, dict):
         return None
@@ -69,3 +69,11 @@ def _is_tool_error_output(output: Any) -> bool:
     if isinstance(output, dict) and output.get("status") == "error":
         return True
     return False
+
+
+__all__ = [
+    "extract_chunk_reasoning",
+    "extract_chunk_text",
+    "extract_content",
+    "extract_event_output",
+]

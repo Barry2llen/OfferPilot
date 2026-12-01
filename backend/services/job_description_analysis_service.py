@@ -179,22 +179,26 @@ class JobDescriptionAnalysisService:
     def _to_list_item(
         self, record: JobDescriptionAnalysisORM
     ) -> JobDescriptionAnalysisListItem:
-        return JobDescriptionAnalysisListItem(
-            id=record.id,
-            status=record.status,
-            source_url=record.source_url,
-            source_image_file_ids=self._string_list(record.source_image_file_ids),
-            summary=record.summary,
-            error_message=record.error_message,
-            model_selection_id=record.model_selection_id,
-            job_title=record.job_title,
-            company_name=record.company_name,
-            primary_location=record.primary_location,
-            block_count=record.block_count,
-            fact_count=record.fact_count,
-            created_at=record.created_at,
-            updated_at=record.updated_at,
-            completed_at=record.completed_at,
+        return JobDescriptionAnalysisListItem.model_validate(
+            {
+                "id": record.id,
+                "status": record.status,
+                "source_url": record.source_url,
+                "source_image_file_ids": self._string_list(
+                    record.source_image_file_ids
+                ),
+                "summary": record.summary,
+                "error_message": record.error_message,
+                "model_selection_id": record.model_selection_id,
+                "job_title": record.job_title,
+                "company_name": record.company_name,
+                "primary_location": record.primary_location,
+                "block_count": record.block_count,
+                "fact_count": record.fact_count,
+                "created_at": record.created_at,
+                "updated_at": record.updated_at,
+                "completed_at": record.completed_at,
+            }
         )
 
     def _to_detail(
@@ -240,3 +244,6 @@ class JobDescriptionAnalysisService:
             raise JobDescriptionAnalysisValidationError("JD image file is empty.")
         encoded = base64.b64encode(payload).decode("ascii")
         return f"data:{mime_type};base64,{encoded}"
+
+
+__all__ = ["JobDescriptionAnalysisService"]

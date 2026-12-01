@@ -1,33 +1,49 @@
-from sqlalchemy import delete, func, literal, select, union_all, update
+from __future__ import annotations
 
+from datetime import datetime
+from typing import Any, TypedDict
+
+from sqlalchemy import delete, func, literal, select, union_all, update
+from sqlalchemy.engine import RowMapping
+
+from db.engine import DatabaseManager
 from db.models.chat_run import ChatRunORM
 from db.models.graph_checkpoint import GraphCheckpointORM
+
+
+class ChatRunRecord(TypedDict):
+    sequence: int
+    run_id: str
+    idempotency_key: str
+    fingerprint: str
+    thread_id: str
+    status: str
+    submission: dict[str, Any]
+    detail: str | None
+    created_at: datetime
 
 
 class ChatRunRepository:
     """Each operation owns a short session; no session survives an await."""
 
-    def __init__(self, database):
+    def __init__(self, database: DatabaseManager) -> None:
         self.sessions = database.get_session_factory()
 
     @staticmethod
-    def _data(row):
+    def _data(row: ChatRunORM) -> ChatRunRecord:
         return {
-            key: getattr(row, key)
-            for key in (
-                "sequence",
-                "run_id",
-                "idempotency_key",
-                "fingerprint",
-                "thread_id",
-                "status",
-                "submission",
-                "detail",
-                "created_at",
-            )
+            "sequence": row.sequence,
+            "run_id": row.run_id,
+            "idempotency_key": row.idempotency_key,
+            "fingerprint": row.fingerprint,
+            "thread_id": row.thread_id,
+            "status": row.status,
+            "submission": row.submission,
+            "detail": row.detail,
+            "created_at": row.created_at,
         }
 
-    def recover(self):
+    def recover(self) -> None:
         with self.sessions.begin() as session:
             session.execute(
                 update(ChatRunORM)
@@ -43,26 +59,26 @@ class ChatRunRepository:
                 .values(status="cancelled", detail="Backend stopped before execution.")
             )
 
-    def create(self, **values):
+    def create(self, **values: Any) -> ChatRunRecord:
         with self.sessions.begin() as session:
             row = ChatRunORM(**values)
             session.add(row)
             session.flush()
             return self._data(row)
 
-    def get(self, run_id):
+    def get(self, run_id: str) -> ChatRunRecord | None:
         with self.sessions() as session:
             row = session.scalar(select(ChatRunORM).where(ChatRunORM.run_id == run_id))
             return self._data(row) if row else None
 
-    def by_key(self, key):
+    def by_key(self, key: str) -> ChatRunRecord | None:
         with self.sessions() as session:
             row = session.scalar(
                 select(ChatRunORM).where(ChatRunORM.idempotency_key == key)
             )
             return self._data(row) if row else None
 
-    def list(self, thread_id):
+    def list(self, thread_id: str) -> list[ChatRunRecord]:
         with self.sessions() as session:
             return [
                 self._data(row)
@@ -73,7 +89,13 @@ class ChatRunRepository:
                 )
             ]
 
-    def status(self, run_id, status, detail=None, submission=None):
+    def status(
+        self,
+        run_id: str,
+        status: str,
+        detail: str | None = None,
+        submission: dict[str, Any] | None = None,
+    ) -> None:
         with self.sessions.begin() as session:
             session.execute(
                 update(ChatRunORM)
@@ -89,11 +111,11 @@ class ChatRunRepository:
                 )
             )
 
-    def delete_thread(self, thread_id):
+    def delete_thread(self, thread_id: str) -> None:
         with self.sessions.begin() as session:
             session.execute(delete(ChatRunORM).where(ChatRunORM.thread_id == thread_id))
 
-    def unstarted_threads(self):
+    def unstarted_threads(self) -> list[str]:
         with self.sessions() as session:
             checkpoint_exists = (
                 select(GraphCheckpointORM.thread_id)
@@ -109,7 +131,7 @@ class ChatRunRepository:
                 )
             )
 
-    def conversation_page(self, limit: int, offset: int):
+    def conversation_page(self, limit: int, offset: int) -> list[RowMapping]:
         latest = (
             select(
                 GraphCheckpointORM.thread_id.label("thread_id"),
@@ -162,7 +184,7 @@ class ChatRunRepository:
                 ).mappings()
             )
 
-    def unstarted_rows(self):
+    def unstarted_rows(self) -> list[ChatRunRecord]:
         with self.sessions() as session:
             checkpoint_exists = (
                 select(GraphCheckpointORM.thread_id)
@@ -180,3 +202,6 @@ class ChatRunRepository:
                     .order_by(ChatRunORM.sequence)
                 )
             ]
+
+
+__all__ = ["ChatRunRecord", "ChatRunRepository"]

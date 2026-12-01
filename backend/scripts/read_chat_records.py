@@ -65,8 +65,9 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if callable(reconfigure):
+        reconfigure(encoding="utf-8")
 
     args = parse_args()
     database_path = args.db.resolve()

@@ -111,7 +111,9 @@ class ResumeSection(ResumeSchemaModel):
 class Resume(ResumeSchemaModel):
     raw_text: str = Field(default="")
 
-    document: ResumeDocument = Field(default_factory=ResumeDocument)
+    document: ResumeDocument = Field(
+        default_factory=lambda: ResumeDocument.model_validate({})
+    )
 
     sections: list[ResumeSection] = Field(default_factory=list)
 

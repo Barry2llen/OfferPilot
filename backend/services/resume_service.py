@@ -385,3 +385,6 @@ class ResumeService:
             path.unlink(missing_ok=True)
         except OSError:
             return
+
+
+__all__ = ["ResumeService", "StoredResumeFile", "UploadedResumeFile"]

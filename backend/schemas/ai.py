@@ -7,7 +7,11 @@ from schemas.chat_file import ChatAttachmentRef
 
 
 class ThinkingOverride(BaseModel):
-    value: str | int | None = Field(default=None, description="Temporary thinking value; null uses the provider default.", examples=["high"])
+    value: str | int | None = Field(
+        default=None,
+        description="Temporary thinking value; null uses the provider default.",
+        examples=["high"],
+    )
 
 
 class AIChatCommand(BaseModel):
@@ -55,7 +59,9 @@ class AIChatRequest(BaseModel):
         description="Model selection record ID corresponding to tb_model_selection.id.",
         examples=[1],
     )
-    thinking_override: ThinkingOverride | None = Field(default=None, description="Temporary thinking value for this run.")
+    thinking_override: ThinkingOverride | None = Field(
+        default=None, description="Temporary thinking value for this run."
+    )
     prompt: str | None = Field(
         default=None,
         description="User text message. Optional when attachments are present and required for text-only requests.",
@@ -324,7 +330,9 @@ class AIChatStreamRequest(BaseModel):
         description="Model selection record ID corresponding to tb_model_selection.id.",
         examples=[1],
     )
-    thinking_override: ThinkingOverride | None = Field(default=None, description="Temporary thinking value for this run.")
+    thinking_override: ThinkingOverride | None = Field(
+        default=None, description="Temporary thinking value for this run."
+    )
     prompt: str | None = Field(
         default=None,
         description="User text message. Optional when attachments are present or when using a retry command.",
@@ -366,3 +374,16 @@ class AIChatStreamRequest(BaseModel):
             return self
 
         return self
+
+
+__all__ = [
+    "AIChatCommand",
+    "AIChatHistoryDetailResponse",
+    "AIChatHistoryListResponse",
+    "AIChatHistoryMessage",
+    "AIChatHistorySummary",
+    "AIChatRequest",
+    "AIChatResponse",
+    "AIChatStreamRequest",
+    "ThinkingOverride",
+]

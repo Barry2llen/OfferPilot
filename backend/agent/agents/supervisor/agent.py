@@ -1,4 +1,4 @@
-from typing import override
+from typing import Any, override
 
 from langgraph.graph import END, START, StateGraph
 
@@ -56,13 +56,13 @@ _system_prompt = PromptComposer(
 class SupervisorAgent(BaseAgent[State]):
     def __init__(
         self,
-        *args,
+        *args: Any,
         config: Config | None = None,
         tools: Tools | ToolsBuilder | None = None,
         compactor: Compactor[State] | None = None,
         context_budget_policy: ContextBudgetPolicy | None = None,
         compaction_model_resolver: CompactionModelResolver | None = None,
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
         super().__init__(*args, config=config, **kwargs)
         self.tools = tools or tuple()
@@ -92,3 +92,6 @@ class SupervisorAgent(BaseAgent[State]):
         graph.add_edge("model_call", END)
 
         return graph
+
+
+__all__ = ["SupervisorAgent"]

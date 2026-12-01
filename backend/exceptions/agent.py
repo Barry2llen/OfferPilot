@@ -18,7 +18,15 @@ class ModelRequestConfigurationError(ModelCallExecutionError):
 
 
 def is_model_bad_request(error: BaseException) -> bool:
-    return getattr(error, "status_code", None) == 400 or getattr(error, "code", None) == 400
+    return (
+        getattr(error, "status_code", None) == 400
+        or getattr(error, "code", None) == 400
+    )
 
 
-__all__ = ["AgentError", "AgentStateError", "ModelCallExecutionError", "ModelRequestConfigurationError"]
+__all__ = [
+    "AgentError",
+    "AgentStateError",
+    "ModelCallExecutionError",
+    "ModelRequestConfigurationError",
+]
