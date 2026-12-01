@@ -1,9 +1,6 @@
 name: Backend Pytest (PostgreSQL)
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
 
 permissions:
