@@ -1,9 +1,10 @@
 import asyncio
-from typing import Sequence, override
+from typing import Any, Sequence, override
 
 from langchain.messages import HumanMessage, SystemMessage
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.runnables import Runnable
+from langchain_core.tools import BaseTool
 from langgraph.constants import END, START
 from langgraph.graph.state import StateGraph
 
@@ -22,8 +23,8 @@ from schemas.job_description import (
 from schemas.model_selection import ModelSelection
 from utils import document_parser
 from utils.custom_events import (
-    _adispatch_custom_event_safely,
-    _dispatch_custom_event_safely,
+    adispatch_custom_event_safely,
+    dispatch_custom_event_safely,
 )
 from utils.logger import logger
 
@@ -41,71 +42,15 @@ from .prompt import (
 from .state import State
 from .tool import mark_jd_extraction_failure, mark_jd_extraction_success
 
-_FACT_EXTRACTION_CONCURRENCY = 5
 JD_STRUCTURED_OUTPUT_METHOD = "function_calling"
-
-
-async def _get_jd_source_tools(config: Config | None = None):
-    return (
-        *await get_tools("web_fetch", "get_content", config=config),
-        mark_jd_extraction_success,
-        mark_jd_extraction_failure,
-    )
-
-
-def _message_content_to_text(content: object) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for block in content:
-            if isinstance(block, dict):
-                text = block.get("text")
-                if isinstance(text, str):
-                    parts.append(text)
-                continue
-            if isinstance(block, str):
-                parts.append(block)
-        return " ".join(parts)
-    return str(content) if content is not None else ""
-
-
-def _messages_to_text(messages: Sequence[object]) -> str:
-    parts: list[str] = []
-    for message in messages:
-        content = getattr(message, "content", None)
-        text = _message_content_to_text(content).strip()
-        if not text:
-            continue
-        message_type = getattr(message, "type", "message")
-        parts.append(f"[{message_type}]\n{text}")
-    return "\n\n".join(parts)
-
-
-def _normalize_images(images: object) -> list[str]:
-    if images is None:
-        return []
-    if not isinstance(images, list):
-        return []
-    return [
-        image.strip() for image in images if isinstance(image, str) and image.strip()
-    ]
-
-
-def _image_data_url_to_content_block(data_url: str) -> dict[str, object]:
-    document_parser.decode_image_data_url(data_url)
-    return {
-        "type": "image_url",
-        "image_url": {"url": data_url},
-    }
 
 
 class JdAnalyzerAgent(BaseAgent[State]):
     def __init__(
         self,
-        *args,
+        *args: Any,
         config: Config | None = None,
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
         super().__init__(*args, config=config, **kwargs)
 
@@ -114,7 +59,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
             **kwargs,
             system_prompts=jd_web_search_system_prompt,
             config=config,
-            tools=lambda runtime: _get_jd_source_tools(config),
+            tools=lambda runtime: self._get_jd_source_tools(config),
         ).get_compiled_graph()
 
     def _prepare_jd_source_node(self, state: State) -> State:
@@ -122,7 +67,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
         Build a single JD acquisition prompt from explicit text, URL, images, and
         current messages before the model_call subgraph runs.
         """
-        _dispatch_custom_event_safely(
+        dispatch_custom_event_safely(
             "on_progress_update",
             ProgressUpdateEvent(
                 progress=0.05,
@@ -138,8 +83,8 @@ class JdAnalyzerAgent(BaseAgent[State]):
 
         jd_text = state.get("jd_text")
         source_url = state.get("source_url")
-        images = _normalize_images(state.get("images"))
-        message_text = _messages_to_text(state.get("messages", []))
+        images = self._normalize_images(state.get("images"))
+        message_text = self._messages_to_text(state.get("messages", []))
 
         source_parts: list[str] = [
             "Extract the complete original job description from the sources below.",
@@ -162,7 +107,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
 
         if images and supports_image_input:
             content_blocks.extend(
-                _image_data_url_to_content_block(image) for image in images
+                self._image_data_url_to_content_block(image) for image in images
             )
         elif images:
             ocr_parts: list[str] = []
@@ -184,7 +129,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
                 }
             )
 
-        _dispatch_custom_event_safely(
+        dispatch_custom_event_safely(
             "on_progress_update",
             ProgressUpdateEvent(
                 progress=0.12,
@@ -217,7 +162,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
         for msg in reversed(messages):
             if getattr(msg, "type", "") == "tool":
                 tool_name = getattr(msg, "name", "") or ""
-                tool_content = _message_content_to_text(
+                tool_content = self._message_content_to_text(
                     getattr(msg, "content", None)
                 ).strip()
                 break
@@ -225,7 +170,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
         if not tool_name:
             logger.warning("No JD extraction marker tool call found.")
             error_message = "JD extraction failed: missing marker tool call."
-            _dispatch_custom_event_safely(
+            dispatch_custom_event_safely(
                 "on_progress_update",
                 ProgressUpdateEvent(
                     progress=1.0,
@@ -237,7 +182,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
         if tool_name == mark_jd_extraction_failure.name:
             error_message = tool_content or "JD extraction failed."
             logger.info(f"JD extraction failed: {error_message[:200]}")
-            _dispatch_custom_event_safely(
+            dispatch_custom_event_safely(
                 "on_progress_update",
                 ProgressUpdateEvent(
                     progress=1.0,
@@ -248,7 +193,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
             return State(jd_text=None, source_url=source_url, jd_error=error_message)
 
         if tool_name == mark_jd_extraction_success.name and tool_content:
-            _dispatch_custom_event_safely(
+            dispatch_custom_event_safely(
                 "on_progress_update",
                 ProgressUpdateEvent(
                     progress=0.15,
@@ -260,7 +205,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
 
         logger.warning(f"Unexpected or empty JD extraction tool result: {tool_name}")
         error_message = "JD extraction failed: invalid marker tool result."
-        _dispatch_custom_event_safely(
+        dispatch_custom_event_safely(
             "on_progress_update",
             ProgressUpdateEvent(
                 progress=1.0,
@@ -284,7 +229,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
         """
         Extract flat structured fields and blocks from JD text using a single model call.
         """
-        await _adispatch_custom_event_safely(
+        await adispatch_custom_event_safely(
             "on_progress_update",
             ProgressUpdateEvent(
                 progress=0.2, message="Starting JD structure extraction."
@@ -315,11 +260,13 @@ class JdAnalyzerAgent(BaseAgent[State]):
                 break
             except Exception as e:
                 if is_model_bad_request(e):
-                    raise ModelRequestConfigurationError(str(getattr(e, "message", e))) from e
+                    raise ModelRequestConfigurationError(
+                        str(getattr(e, "message", e))
+                    ) from e
                 logger.error(
                     f"Error calling model for JD extraction after {max_retries} attempts:\n{e}"
                 )
-                await _adispatch_custom_event_safely(
+                await adispatch_custom_event_safely(
                     "on_model_call_error",
                     ModelCallErrorEvent(
                         error=str(e), attempt=max_retries, max_attempts=max_retries
@@ -337,7 +284,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
             )
             continue
 
-        await _adispatch_custom_event_safely(
+        await adispatch_custom_event_safely(
             "on_progress_update",
             ProgressUpdateEvent(
                 progress=0.5,
@@ -366,7 +313,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
         jd_text: str = state.get("jd_text")  # type: ignore
         total_blocks = len(blocks)
 
-        await _adispatch_custom_event_safely(
+        await adispatch_custom_event_safely(
             "on_progress_update",
             ProgressUpdateEvent(
                 progress=0.55,
@@ -379,7 +326,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
             job_description = self._build_final_result(
                 jd_extracted, [], jd_text, source_url
             )
-            await _adispatch_custom_event_safely(
+            await adispatch_custom_event_safely(
                 "on_progress_update",
                 ProgressUpdateEvent(
                     progress=1.0, message="Completed JD analysis (no blocks)."
@@ -388,7 +335,8 @@ class JdAnalyzerAgent(BaseAgent[State]):
             return State(job_description=job_description)
 
         blocks_with_facts: dict[int, JdRequirementBlock] = {}
-        semaphore = asyncio.Semaphore(_FACT_EXTRACTION_CONCURRENCY)
+        fact_extraction_concurrency = 5
+        semaphore = asyncio.Semaphore(fact_extraction_concurrency)
 
         async def _extract_facts_for_block(
             index: int,
@@ -436,11 +384,13 @@ class JdAnalyzerAgent(BaseAgent[State]):
                 )
             except Exception as e:
                 if is_model_bad_request(e):
-                    raise ModelRequestConfigurationError(str(getattr(e, "message", e))) from e
+                    raise ModelRequestConfigurationError(
+                        str(getattr(e, "message", e))
+                    ) from e
                 logger.error(
                     f"Error extracting facts from JD block '{block.title}': {e}"
                 )
-                await _adispatch_custom_event_safely(
+                await adispatch_custom_event_safely(
                     "on_model_call_error",
                     ModelCallErrorEvent(
                         error=str(e),
@@ -466,7 +416,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
                     logger.error(
                         f"Error loading model for JD fact extraction, attempt {attempt + 1}/{max_retries}:\n{e}"
                     )
-                    await _adispatch_custom_event_safely(
+                    await adispatch_custom_event_safely(
                         "on_model_call_error",
                         ModelCallErrorEvent(
                             error=str(e), attempt=attempt + 1, max_attempts=max_retries
@@ -491,7 +441,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
                 progress = (
                     0.55 + (0.4 * completed / total_blocks) if total_blocks else 0.95
                 )
-                await _adispatch_custom_event_safely(
+                await adispatch_custom_event_safely(
                     "on_progress_update",
                     ProgressUpdateEvent(
                         progress=min(progress, 0.95),
@@ -511,7 +461,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
                     job_description = self._build_final_result(
                         jd_extracted, ordered_blocks, jd_text, source_url
                     )
-                    await _adispatch_custom_event_safely(
+                    await adispatch_custom_event_safely(
                         "on_progress_update",
                         ProgressUpdateEvent(
                             progress=1.0,
@@ -625,3 +575,65 @@ class JdAnalyzerAgent(BaseAgent[State]):
         graph.add_edge("extract_facts", END)
 
         return graph
+
+    @staticmethod
+    async def _get_jd_source_tools(
+        config: Config | None = None,
+    ) -> tuple[BaseTool, ...]:
+        return (
+            *await get_tools("web_fetch", "get_content", config=config),
+            mark_jd_extraction_success,
+            mark_jd_extraction_failure,
+        )
+
+    @staticmethod
+    def _message_content_to_text(content: object) -> str:
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts: list[str] = []
+            for block in content:
+                if isinstance(block, dict):
+                    text = block.get("text")
+                    if isinstance(text, str):
+                        parts.append(text)
+                    continue
+                if isinstance(block, str):
+                    parts.append(block)
+            return " ".join(parts)
+        return str(content) if content is not None else ""
+
+    @staticmethod
+    def _messages_to_text(messages: Sequence[object]) -> str:
+        parts: list[str] = []
+        for message in messages:
+            content = getattr(message, "content", None)
+            text = JdAnalyzerAgent._message_content_to_text(content).strip()
+            if not text:
+                continue
+            message_type = getattr(message, "type", "message")
+            parts.append(f"[{message_type}]\n{text}")
+        return "\n\n".join(parts)
+
+    @staticmethod
+    def _normalize_images(images: object) -> list[str]:
+        if images is None:
+            return []
+        if not isinstance(images, list):
+            return []
+        return [
+            image.strip()
+            for image in images
+            if isinstance(image, str) and image.strip()
+        ]
+
+    @staticmethod
+    def _image_data_url_to_content_block(data_url: str) -> dict[str, object]:
+        document_parser.decode_image_data_url(data_url)
+        return {
+            "type": "image_url",
+            "image_url": {"url": data_url},
+        }
+
+
+__all__ = ["JD_STRUCTURED_OUTPUT_METHOD", "JdAnalyzerAgent"]

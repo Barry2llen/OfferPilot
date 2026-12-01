@@ -26,3 +26,6 @@ class ChatORM(Base):
         onupdate=func.current_timestamp(),
         nullable=False,
     )
+
+
+__all__ = ["ChatORM"]

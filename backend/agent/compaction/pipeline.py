@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, cast
+from typing import Any, cast, override
 
 from langchain_core.messages import BaseMessage
 
@@ -33,33 +33,9 @@ from .protocols import (
 from .token_counter import ApproximateTokenCounter
 
 
-def _message_ref(index: int, message: BaseMessage) -> MessageRef:
-    message_id = getattr(message, "id", None)
-    return MessageRef(
-        index=index,
-        message_id=message_id if isinstance(message_id, str) else None,
-    )
-
-
 def _message_id(message: BaseMessage) -> str | None:
     value = getattr(message, "id", None)
     return value if isinstance(value, str) else None
-
-
-def _identity_entries(
-    messages: Sequence[BaseMessage],
-    *,
-    start_index: int = 0,
-) -> tuple[CompactedMessage, ...]:
-    return tuple(
-        CompactedMessage(
-            rendered=message,
-            sources=(_message_ref(start_index + index, message),),
-            kind="identity",
-            layer="identity",
-        )
-        for index, message in enumerate(messages)
-    )
 
 
 def _is_summary_message(message: BaseMessage) -> bool:
@@ -125,29 +101,6 @@ def _read_snapshot(
     )
 
 
-def _snapshot_entries(
-    snapshot: ContextCompactionSnapshot,
-) -> tuple[CompactedMessage, ...]:
-    entries: list[CompactedMessage] = []
-    for index, message in enumerate(snapshot["messages"]):
-        is_summary = _is_summary_message(message)
-        entries.append(
-            CompactedMessage(
-                rendered=message,
-                sources=(
-                    MessageRef(
-                        index=index,
-                        message_id=_message_id(message),
-                    ),
-                ),
-                kind="summary" if is_summary else "identity",
-                layer="persisted_snapshot",
-                protected=is_summary,
-            )
-        )
-    return tuple(entries)
-
-
 def model_messages_for_state(state: Mapping[str, Any]) -> list[BaseMessage]:
     """Build the reusable model view without mutating the raw graph messages."""
 
@@ -196,6 +149,7 @@ class PipelineCompactor(Compactor):
         self.keep_recent_turns = keep_recent_turns
         self.layers = tuple(layers)
 
+    @override
     async def acompact(self, request: CompactionRequest) -> CompactionResult:
         raw_messages = tuple(
             message
@@ -212,11 +166,11 @@ class PipelineCompactor(Compactor):
             )
         )
         if snapshot is None:
-            entries = _identity_entries(raw_messages)
+            entries = self._identity_entries(raw_messages)
         else:
             entries = (
-                *_snapshot_entries(snapshot),
-                *_identity_entries(
+                *self._snapshot_entries(snapshot),
+                *self._identity_entries(
                     raw_messages[snapshot["source_message_count"] :],
                     start_index=len(snapshot["messages"]),
                 ),
@@ -420,6 +374,49 @@ class PipelineCompactor(Compactor):
             messages=context.model_messages,
             tools=context.request.tools,
         )
+
+    @staticmethod
+    def _identity_entries(
+        messages: Sequence[BaseMessage],
+        *,
+        start_index: int = 0,
+    ) -> tuple[CompactedMessage, ...]:
+        return tuple(
+            CompactedMessage(
+                rendered=message,
+                sources=(
+                    MessageRef(
+                        index=start_index + index, message_id=_message_id(message)
+                    ),
+                ),
+                kind="identity",
+                layer="identity",
+            )
+            for index, message in enumerate(messages)
+        )
+
+    @staticmethod
+    def _snapshot_entries(
+        snapshot: ContextCompactionSnapshot,
+    ) -> tuple[CompactedMessage, ...]:
+        entries: list[CompactedMessage] = []
+        for index, message in enumerate(snapshot["messages"]):
+            is_summary = _is_summary_message(message)
+            entries.append(
+                CompactedMessage(
+                    rendered=message,
+                    sources=(
+                        MessageRef(
+                            index=index,
+                            message_id=_message_id(message),
+                        ),
+                    ),
+                    kind="summary" if is_summary else "identity",
+                    layer="persisted_snapshot",
+                    protected=is_summary,
+                )
+            )
+        return tuple(entries)
 
 
 def build_supervisor_compactor(

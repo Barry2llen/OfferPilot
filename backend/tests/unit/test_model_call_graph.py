@@ -1118,7 +1118,7 @@ async def test_model_call_node_records_reasoning_duration(
         custom_events.append((name, data))
 
     monkeypatch.setattr(
-        "agent.graphs.model_call._adispatch_custom_event_safely",
+        "agent.graphs.model_call.adispatch_custom_event_safely",
         record_custom_event,
     )
 
@@ -1238,7 +1238,7 @@ async def test_model_call_node_preserves_tool_resolution_error(
         custom_events.append((name, data))
 
     monkeypatch.setattr(
-        "agent.graphs.model_call._adispatch_custom_event_safely",
+        "agent.graphs.model_call.adispatch_custom_event_safely",
         record_custom_event,
     )
 

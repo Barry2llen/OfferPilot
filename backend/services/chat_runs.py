@@ -25,14 +25,14 @@ from db.repositories import (
     ChatThreadFileRepository,
     ModelSelectionRepository,
 )
-from db.repositories.chat_run_repository import ChatRunRepository
+from db.repositories.chat_run_repository import ChatRunRecord, ChatRunRepository
 from schemas.config import Config
 from schemas.model_selection import ModelSelection, ThinkingSettings
 from services.chat_events import (
-    _extract_chunk_reasoning,
-    _extract_chunk_text,
-    _extract_content,
-    _extract_event_output,
+    extract_chunk_reasoning,
+    extract_chunk_text,
+    extract_content,
+    extract_event_output,
 )
 from services.chat_file_service import ChatFileService
 from services.model_selection_service import ModelSelectionService
@@ -72,8 +72,8 @@ def apply_thinking_override(
 
 @dataclass
 class ChatRun:
-    row: dict[str, Any]
-    task: asyncio.Task | None = None
+    row: ChatRunRecord
+    task: asyncio.Task[None] | None = None
     events: deque[tuple[int, str, int]] = field(default_factory=deque)
     subscribers: set[asyncio.Queue[str | None]] = field(default_factory=set)
     sequence: int = 0
@@ -245,10 +245,11 @@ class ChatRunManager:
             self.active[tid] = rid
             self.runs[rid].task = asyncio.create_task(self._execute(self.runs[rid]))
 
-    def describe(self, row: dict[str, Any]) -> dict[str, Any]:
+    def describe(self, row: ChatRunRecord) -> dict[str, Any]:
         rid = row["run_id"]
         run = self.runs.get(rid)
         submission = row["submission"]
+        detail = row["detail"]
         return {
             "run_id": rid,
             "thread_id": row["thread_id"],
@@ -257,9 +258,7 @@ class ChatRunManager:
             "prompt": submission["prompt"],
             "message_id": submission["human_message"]["data"].get("id", ""),
             "selection_id": submission["selection_id"],
-            "detail": localize_error(row["detail"], submission["locale"])
-            if row.get("detail")
-            else None,
+            "detail": localize_error(detail, submission["locale"]) if detail else None,
             "pending_inputs": self.broker.list_pending(rid),
             "last_event_id": run.sequence if run else 0,
             "resolved_attachments": submission.get("resolved_attachments", []),
@@ -295,7 +294,7 @@ class ChatRunManager:
         return self._unstarted_summary(tid, rows)
 
     @staticmethod
-    def _unstarted_summary(tid: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    def _unstarted_summary(tid: str, rows: Sequence[ChatRunRecord]) -> dict[str, Any]:
         latest = rows[-1]
         return {
             "thread_id": tid,
@@ -312,7 +311,7 @@ class ChatRunManager:
 
     async def unstarted_histories(self) -> list[dict[str, Any]]:
         rows = await asyncio.to_thread(self.repository.unstarted_rows)
-        grouped: dict[str, list[dict[str, Any]]] = {}
+        grouped: dict[str, list[ChatRunRecord]] = {}
         for row in rows:
             grouped.setdefault(row["thread_id"], []).append(row)
         return [self._unstarted_summary(tid, items) for tid, items in grouped.items()]
@@ -327,7 +326,8 @@ class ChatRunManager:
                     if self.broker.list_pending(run.row["run_id"])
                     else "running"
                 )
-            run.row.update(status=status, detail=detail)
+            run.row["status"] = status
+            run.row["detail"] = detail
             write = asyncio.create_task(
                 asyncio.to_thread(
                     self.repository.status,
@@ -637,24 +637,24 @@ class ChatRunManager:
                 elif kind in {"on_chat_model_stream", "on_llm_stream"}:
                     chunk = data.get("chunk")
                     text, reasoning = (
-                        _extract_chunk_text(chunk),
-                        _extract_chunk_reasoning(chunk),
+                        extract_chunk_text(chunk),
+                        extract_chunk_reasoning(chunk),
                     )
                     if text:
                         await self.publish(rid, "token", {"content": text})
                     if reasoning:
                         await self.publish(rid, "reasoning", {"content": reasoning})
-                output = _extract_event_output(event)
+                output = extract_event_output(event)
                 if output is not None:
                     final_state = output
-            sub["final_result"] = _extract_content(
+            sub["final_result"] = extract_content(
                 final_state.get("messages", []) if final_state else []
             )
             await self.publish(
                 rid,
                 "final",
                 {
-                    "content": _extract_content(
+                    "content": extract_content(
                         final_state.get("messages", []) if final_state else []
                     )
                 },
@@ -852,7 +852,7 @@ class ChatRunManager:
             if getattr(message, "type", None) == "human":
                 break
             if getattr(message, "type", None) in {"ai", "tool"}:
-                content = _extract_content([message])
+                content = extract_content([message])
         if content is None:
             raise InteractionError(
                 "The result of this run is no longer available.", 409
@@ -871,3 +871,6 @@ class ChatRunManager:
         for rid, run in list(self.runs.items()):
             if not run.done.is_set():
                 await self.cancel(rid)
+
+
+__all__ = ["ChatRunManager", "apply_thinking_override"]

@@ -52,3 +52,6 @@ class ChatFileRepository:
         self._session.delete(record)
         self._session.flush()
         return True
+
+
+__all__ = ["ChatFileRepository"]

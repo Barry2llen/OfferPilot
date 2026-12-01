@@ -56,7 +56,7 @@ client = MultiServerMCPClient({"exa": exa_connection})
 web_search_mcp_tools: list[BaseTool] = []
 
 
-async def get_web_search_mcp_tools():
+async def get_web_search_mcp_tools() -> list[BaseTool]:
     if web_search_mcp_tools:
         return web_search_mcp_tools
     tools = await client.get_tools()

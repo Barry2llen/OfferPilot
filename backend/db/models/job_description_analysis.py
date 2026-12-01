@@ -46,3 +46,6 @@ class JobDescriptionAnalysisORM(Base):
         nullable=False,
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+__all__ = ["JobDescriptionAnalysisORM"]

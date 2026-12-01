@@ -1,11 +1,13 @@
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
+from starlette.middleware.base import RequestResponseEndpoint
 
 from agent.agents.supervisor import (
     SupervisorAgent,
@@ -58,7 +60,7 @@ def create_app(
     target_config = config or load_config()
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         install_windows_connection_reset_filter()
         app.state.config = target_config
         app.state.database = configure_database_manager(target_config.database)
@@ -145,7 +147,9 @@ def create_app(
     )
 
     @app.middleware("http")
-    async def add_locale_headers(request: Request, call_next):
+    async def add_locale_headers(
+        request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
         request.state.locale = resolve_locale(request.headers.get("Accept-Language"))
         response = await call_next(request)
         response.headers["Content-Language"] = request_locale(request)
@@ -165,7 +169,9 @@ def create_app(
         )
 
     @app.exception_handler(InteractionError)
-    async def interaction_error(request: Request, error: InteractionError):
+    async def interaction_error(
+        request: Request, error: InteractionError
+    ) -> JSONResponse:
         return JSONResponse(
             status_code=error.status_code,
             content={"detail": localize_error(str(error), request_locale(request))},
@@ -219,3 +225,6 @@ def create_app(
 
 
 app = create_app()
+
+
+__all__ = ["app", "create_app"]

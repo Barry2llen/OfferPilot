@@ -8,7 +8,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, Field
 
 from schemas.model_selection import ModelSelection
-from utils.custom_events import _adispatch_custom_event_safely
+from utils.custom_events import adispatch_custom_event_safely
 from utils.logger import logger
 
 from ...models.structured import StructuredModel, load_structured_model
@@ -232,7 +232,7 @@ class AutoCompactLayer:
                 "Auto-compaction has no unprotected historical messages to summarize."
             )
 
-        await _adispatch_custom_event_safely(
+        await adispatch_custom_event_safely(
             "on_context_compaction",
             {"phase": "started"},
         )

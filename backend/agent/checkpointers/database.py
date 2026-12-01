@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import AsyncIterator, Iterator, Sequence
-from typing import Any, cast
+from typing import Any, cast, override
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
@@ -49,6 +49,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
         self._sync_manager = sync_manager
         self._async_manager = async_manager
 
+    @override
     def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
         thread_id, checkpoint_ns, checkpoint_id = self._get_config_values(config)
         with self._sync_manager.session_scope() as session:
@@ -77,6 +78,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
                 writes=writes,
             )
 
+    @override
     def list(
         self,
         config: RunnableConfig | None,
@@ -138,6 +140,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
                     if remaining <= 0:
                         break
 
+    @override
     def put(
         self,
         config: RunnableConfig,
@@ -192,6 +195,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
             }
         }
 
+    @override
     def put_writes(
         self,
         config: RunnableConfig,
@@ -238,10 +242,12 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
             if rows:
                 repository.save_writes(rows)
 
+    @override
     def delete_thread(self, thread_id: str) -> None:
         with self._sync_manager.session_scope() as session:
             CheckpointRepository(session).delete_thread(thread_id)
 
+    @override
     def delete_for_runs(self, run_ids: Sequence[str]) -> None:
         if not run_ids:
             return
@@ -255,6 +261,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
             repository.delete_checkpoints(keys)
             self._cleanup_orphan_blobs(repository, {row.thread_id for row in rows})
 
+    @override
     def copy_thread(
         self,
         source_thread_id: str,
@@ -324,6 +331,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
                 ]
             )
 
+    @override
     def prune(
         self,
         thread_ids: Sequence[str],
@@ -361,6 +369,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
             repository.delete_checkpoints(delete_keys)
             self._cleanup_orphan_blobs(repository, set(thread_ids))
 
+    @override
     async def aget_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
         thread_id, checkpoint_ns, checkpoint_id = self._get_config_values(config)
         async with self._async_manager.session_scope() as session:
@@ -391,6 +400,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
                 writes=writes,
             )
 
+    @override
     async def alist(
         self,
         config: RunnableConfig | None,
@@ -452,6 +462,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
                     if remaining <= 0:
                         break
 
+    @override
     async def aput(
         self,
         config: RunnableConfig,
@@ -508,6 +519,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
             }
         }
 
+    @override
     async def aput_writes(
         self,
         config: RunnableConfig,
@@ -554,10 +566,12 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
             if rows:
                 await repository.save_writes(rows)
 
+    @override
     async def adelete_thread(self, thread_id: str) -> None:
         async with self._async_manager.session_scope() as session:
             await AsyncCheckpointRepository(session).delete_thread(thread_id)
 
+    @override
     async def adelete_for_runs(self, run_ids: Sequence[str]) -> None:
         if not run_ids:
             return
@@ -573,6 +587,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
                 repository, {row.thread_id for row in rows}
             )
 
+    @override
     async def acopy_thread(
         self,
         source_thread_id: str,
@@ -644,6 +659,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
                 ]
             )
 
+    @override
     async def aprune(
         self,
         thread_ids: Sequence[str],
@@ -681,6 +697,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
             await repository.delete_checkpoints(delete_keys)
             await self._acleanup_orphan_blobs(repository, set(thread_ids))
 
+    @override
     def get_next_version(self, current: str | None, channel: None) -> str:
         if current is None:
             current_v = 0
@@ -854,3 +871,6 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
         if not checkpoint_id:
             raise ValueError("Checkpoint writes require configurable.checkpoint_id.")
         return thread_id, checkpoint_ns, checkpoint_id
+
+
+__all__ = ["DatabaseCheckpointer"]

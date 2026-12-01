@@ -2,7 +2,7 @@ import asyncio
 from copy import copy
 from dataclasses import replace
 from time import perf_counter
-from typing import override
+from typing import Any, override
 from uuid import uuid4
 
 from langchain.tools import BaseTool, ToolRuntime
@@ -16,7 +16,8 @@ from agent.interactions import InteractionContext, ask_user, interaction_context
 from exceptions import AgentStateError, ModelCallExecutionError
 from exceptions.agent import ModelRequestConfigurationError, is_model_bad_request
 from schemas.config.base import Config
-from utils.custom_events import _adispatch_custom_event_safely
+from schemas.model_selection import ModelSelection
+from utils.custom_events import adispatch_custom_event_safely
 from utils.json import jsonify
 from utils.logger import logger
 from utils.message_content import extract_message_reasoning
@@ -42,21 +43,21 @@ from ..prompts import (
 from ..tools.base import Tools, ToolsBuilder, normalize_tools, resolve_tools
 
 
-def _record_reasoning_duration(message: BaseMessage, duration_ms: int) -> bool:
-    if not extract_message_reasoning(message).strip():
-        return False
-
-    additional_kwargs = getattr(message, "additional_kwargs", None)
-    if not isinstance(additional_kwargs, dict):
-        return False
-
-    additional_kwargs["reasoning_duration_ms"] = duration_ms
-    return True
-
-
 class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
     system_prompts: PromptMessageBuilder[State]
     tools: ToolsBuilder[State]
+
+    @staticmethod
+    def _record_reasoning_duration(message: BaseMessage, duration_ms: int) -> bool:
+        if not extract_message_reasoning(message).strip():
+            return False
+
+        additional_kwargs = getattr(message, "additional_kwargs", None)
+        if not isinstance(additional_kwargs, dict):
+            return False
+
+        additional_kwargs["reasoning_duration_ms"] = duration_ms
+        return True
 
     @staticmethod
     def _convert_tool_message(
@@ -124,15 +125,14 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
 
     def __init__(
         self,
-        *args,
+        *args: Any,
         config: Config | None = None,
         system_prompts: Prompts | PromptBuilder[State] | None = None,
         tools: Tools | ToolsBuilder[State] | None = None,
         compactor: Compactor[State] | None = None,
         context_budget_policy: ContextBudgetPolicy | None = None,
-        **kwargs,
-    ):
-
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, config=config, **kwargs)
         self.tools = normalize_tools(tools)
         self.compactor = compactor
@@ -146,7 +146,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
         self.system_prompts = prompts if callable(prompts) else lambda runtime: prompts
 
     @staticmethod
-    def _resolve_model_selection(state: State):
+    def _resolve_model_selection(state: State) -> ModelSelection | None:
         model_selection = state.get("model")
         if callable(model_selection):
             return model_selection(state=state)
@@ -235,7 +235,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
 
     async def _context_compaction_complete_node(self, state: State) -> State:
         if state.get("context_compaction_event_pending"):
-            await _adispatch_custom_event_safely(
+            await adispatch_custom_event_safely(
                 "on_context_compaction",
                 {"phase": "completed"},
             )
@@ -245,11 +245,11 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
         message = str(
             state.get("context_compaction_error") or "Context compaction failed."
         )
-        await _adispatch_custom_event_safely(
+        await adispatch_custom_event_safely(
             "on_context_compaction",
             {"phase": "failed"},
         )
-        await _adispatch_custom_event_safely(
+        await adispatch_custom_event_safely(
             "on_model_call_error",
             ModelCallErrorEvent(
                 error=message,
@@ -368,7 +368,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                     else None
                 )
                 try:
-                    await _adispatch_custom_event_safely(
+                    await adispatch_custom_event_safely(
                         "on_app_tool_start",
                         {
                             "tool_call_id": tool_call_id,
@@ -384,7 +384,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 raise
             except Exception as e:
                 logger.error(f"Error calling tool {name} with args {args}: {e}")
-                await _adispatch_custom_event_safely(
+                await adispatch_custom_event_safely(
                     "on_tool_call_error",
                     ToolCallErrorEvent(
                         error=str(e),
@@ -404,7 +404,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             context = interaction_context.get()
             if context and context.source == "supervisor":
                 context.messages.append(message)
-            await _adispatch_custom_event_safely(
+            await adispatch_custom_event_safely(
                 "on_app_tool_end",
                 {"tool_call_id": tool_call_id, "tool_name": name, "output": message},
             )
@@ -439,7 +439,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 msg = f"Error loading model:\n{e}"
                 logger.error(msg)
 
-                await _adispatch_custom_event_safely(
+                await adispatch_custom_event_safely(
                     "on_model_load_error",
                     ModelLoadErrorEvent(
                         error=msg,
@@ -475,8 +475,8 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                     response = await model.ainvoke(model_input)
 
                     duration_ms = max(0, round((perf_counter() - started_at) * 1000))
-                    if _record_reasoning_duration(response, duration_ms):
-                        await _adispatch_custom_event_safely(
+                    if self._record_reasoning_duration(response, duration_ms):
+                        await adispatch_custom_event_safely(
                             "on_reasoning_done",
                             {"duration_ms": duration_ms},
                         )
@@ -485,7 +485,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                         context.messages.append(response)
                     return {"messages": [response]}  # type: ignore
                 except Exception as e:
-                    await _adispatch_custom_event_safely(
+                    await adispatch_custom_event_safely(
                         "on_model_call_error",
                         ModelCallErrorEvent(
                             error=str(e), attempt=_ + 1, max_attempts=max_retries
@@ -495,7 +495,9 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                         f"Error calling model, retries in progress {_ + 1}/{max_retries}:\n{e}"
                     )
                     if is_model_bad_request(e):
-                        raise ModelRequestConfigurationError(str(getattr(e, "message", e))) from e
+                        raise ModelRequestConfigurationError(
+                            str(getattr(e, "message", e))
+                        ) from e
 
             logger.error(f"Model call failed after {max_retries} retries.")
 

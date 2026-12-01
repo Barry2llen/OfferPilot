@@ -617,3 +617,6 @@ async def delete_model_selection(
         )
     _commit_or_rollback(session)
     return Response(status_code=204)
+
+
+__all__ = ["router"]

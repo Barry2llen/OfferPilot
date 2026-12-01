@@ -39,3 +39,6 @@ class ModelSelectionORM(Base):
         back_populates="model_selections",
         lazy="joined",
     )
+
+
+__all__ = ["ModelSelectionORM"]

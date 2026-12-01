@@ -1,6 +1,7 @@
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal, TypedDict
 
 from langchain_core.messages import HumanMessage
 
@@ -24,6 +25,7 @@ from schemas.chat_file import (
 )
 from schemas.model_selection import ModelSelection
 from utils.document_assets import (
+    ImageURLContentBlock,
     decode_text_file,
     extract_ocr_text,
     is_chat_image_document,
@@ -33,6 +35,11 @@ from utils.document_assets import (
 )
 
 _FILE_ID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+class _TextContentBlock(TypedDict):
+    type: Literal["text"]
+    text: str
 
 
 @dataclass(slots=True)
@@ -160,7 +167,7 @@ class ChatFileService:
                 )
 
             attachments: list[ChatAttachmentRef] = []
-            content_blocks: list[dict[str, object]] = []
+            content_blocks: list[_TextContentBlock | ImageURLContentBlock] = []
             reference_lines: list[str] = []
 
             for record in stored_records:
@@ -231,7 +238,7 @@ class ChatFileService:
             requires_image_input = self.thread_requires_image_input(thread_id)
             return PreparedChatPrompt(
                 human_message=HumanMessage(
-                    content=content_blocks,
+                    content=[dict(block) for block in content_blocks],
                     additional_kwargs={
                         "display_content": normalized_prompt,
                         "attachments": [
@@ -329,7 +336,7 @@ class ChatFileService:
             f"Unsupported chat file type: {file_path.suffix.lower() or '<missing>'}"
         )
 
-    def _build_image_blocks(self, record: ChatFileORM) -> list[dict[str, object]]:
+    def _build_image_blocks(self, record: ChatFileORM) -> list[ImageURLContentBlock]:
         file_path = self._resolve_storage_path(record.storage_path)
         images = render_file_to_images(file_path)
         return [image.to_content_block() for image in images]
@@ -413,3 +420,11 @@ class ChatFileService:
             path.unlink(missing_ok=True)
         except OSError:
             return
+
+
+__all__ = [
+    "ChatFileService",
+    "PreparedChatPrompt",
+    "StoredChatFiles",
+    "UploadedChatFile",
+]

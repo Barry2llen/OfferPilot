@@ -330,3 +330,6 @@ def _raise_input_error(error: Exception) -> None:
     if isinstance(error, ChatFileProcessingError):
         raise HTTPException(status_code=422, detail=str(error)) from error
     raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+__all__ = ["router"]

@@ -61,3 +61,6 @@ class ResumeExtractionRepository:
 
     def rollback(self) -> None:
         self._session.rollback()
+
+
+__all__ = ["ResumeExtractionRepository"]

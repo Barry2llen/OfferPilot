@@ -21,7 +21,7 @@ from schemas.ai import ThinkingOverride
 from schemas.config import Config, SQLiteDatabaseConfig
 from schemas.model_provider import ModelProvider
 from schemas.model_selection import ModelSelection
-from services.chat_events import _extract_chunk_reasoning, _extract_chunk_text
+from services.chat_events import extract_chunk_reasoning, extract_chunk_text
 from services.chat_runs import apply_thinking_override
 from utils.i18n import public_run_error
 
@@ -160,7 +160,10 @@ async def test_openai_extension_parameters_reach_the_http_request(
     selected = selection(
         provider,
         api_mode=api_mode,
-        thinking={"type": "deepseek" if provider == "DeepSeek" else "effort", "value": "high"},
+        thinking={
+            "type": "deepseek" if provider == "DeepSeek" else "effort",
+            "value": "high",
+        },
         extra_params=extra,
     )
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
@@ -219,7 +222,11 @@ async def test_structured_openai_request_uses_only_configured_temperature(
         )
         model = structured_module.load_structured_model(
             selected,
-            {"title": "Result", "type": "object", "properties": {"value": {"type": "string"}}},
+            {
+                "title": "Result",
+                "type": "object",
+                "properties": {"value": {"type": "string"}},
+            },
             method="function_calling",
         )
         try:
@@ -256,7 +263,9 @@ def test_structured_google_request_uses_only_configured_temperature(
     extra = {"generationConfig": generation_config} if use_advanced_params else {}
     selected = selection("Google", extra_params=extra)
     try:
-        structured_module.load_structured_model(selected, {"title": "Result", "type": "object"})
+        structured_module.load_structured_model(
+            selected, {"title": "Result", "type": "object"}
+        )
         config = captured[0]._prepare_request([HumanMessage(content="hello")])["config"]
         if use_advanced_params:
             assert config.presence_penalty == 0.4
@@ -280,11 +289,15 @@ def test_thinking_override_does_not_modify_configuration():
 
 def test_thinking_override_changes_submission_fingerprint():
     def payload(value):
-        return ParsedAIChatPayload(1, "hello", "thread", None, [], [], thinking_override=value)
+        return ParsedAIChatPayload(
+            1, "hello", "thread", None, [], [], thinking_override=value
+        )
 
     default = _chat_fingerprint(payload(None), True, "zh-CN")
     high = _chat_fingerprint(payload(ThinkingOverride(value="high")), True, "zh-CN")
-    provider_default = _chat_fingerprint(payload(ThinkingOverride(value=None)), True, "zh-CN")
+    provider_default = _chat_fingerprint(
+        payload(ThinkingOverride(value=None)), True, "zh-CN"
+    )
     assert len({default, high, provider_default}) == 3
 
 
@@ -559,8 +572,8 @@ def test_reasoning_blocks_are_not_emitted_as_answer_text():
             }
         ]
     )
-    assert _extract_chunk_text(reasoning) == ""
-    assert _extract_chunk_reasoning(reasoning) == "thought"
+    assert extract_chunk_text(reasoning) == ""
+    assert extract_chunk_reasoning(reasoning) == "thought"
 
 
 def test_reasoning_stream_preserves_whitespace_between_content_blocks():
@@ -568,5 +581,5 @@ def test_reasoning_stream_preserves_whitespace_between_content_blocks():
         AIMessageChunk(content=[{"type": "thinking", "thinking": value}])
         for value in ("first", " ", "second")
     ]
-    assert "".join(_extract_chunk_reasoning(chunk) for chunk in chunks) == "first second"
-    assert all(_extract_chunk_text(chunk) == "" for chunk in chunks)
+    assert "".join(extract_chunk_reasoning(chunk) for chunk in chunks) == "first second"
+    assert all(extract_chunk_text(chunk) == "" for chunk in chunks)

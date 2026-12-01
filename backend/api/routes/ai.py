@@ -47,6 +47,7 @@ from schemas.ai import (
 )
 from schemas.chat_file import ChatFileDetail, ChatFileListItem
 from schemas.chat_run import ChatRunResponse, InputAnswer
+from schemas.model_selection import ModelSelection
 from services import (
     ChatFileService,
     ChatHistoryService,
@@ -284,7 +285,7 @@ def _make_thread_id(thread_id: str | None) -> str:
     return thread_id or uuid4().hex
 
 
-def _get_model_selection(selection_id: int, session: Session):
+def _get_model_selection(selection_id: int, session: Session) -> ModelSelection:
     selection_service = ModelSelectionService(ModelSelectionRepository(session))
     selection = selection_service.get_by_id(selection_id)
     if selection is None:
@@ -591,7 +592,9 @@ def _chat_fingerprint(
     ).hexdigest()
 
 
-async def _submit_chat_run(request: Request, *, interactive=True):
+async def _submit_chat_run(
+    request: Request, *, interactive: bool = True
+) -> dict[str, Any]:
     payload = await _parse_ai_chat_payload(request, stream=True)
     if payload.command and payload.command.type != "prompt":
         raise HTTPException(
@@ -612,7 +615,7 @@ async def _submit_chat_run(request: Request, *, interactive=True):
         return previous
     thread_id = _make_thread_id(payload.thread_id)
 
-    def prepare():
+    def prepare() -> dict[str, Any]:
         with request.app.state.database.get_session_factory()() as session:
             selection = _get_model_selection(payload.selection_id, session)
             if payload.thinking_override is not None:
@@ -718,9 +721,24 @@ _RUN_BODY = {
                             "description": "Existing conversation ID; omitted for a new conversation.",
                         },
                         "thinking_override": (
-                            {"type": "string", "description": "JSON-encoded temporary thinking override, e.g. {\"value\":\"high\"}."}
+                            {
+                                "type": "string",
+                                "description": 'JSON-encoded temporary thinking override, e.g. {"value":"high"}.',
+                            }
                             if media == "multipart/form-data"
-                            else {"type": "object", "description": "Temporary thinking value for this run; null value selects the provider default.", "properties": {"value": {"anyOf": [{"type": "string"}, {"type": "integer"}, {"type": "null"}]}}}
+                            else {
+                                "type": "object",
+                                "description": "Temporary thinking value for this run; null value selects the provider default.",
+                                "properties": {
+                                    "value": {
+                                        "anyOf": [
+                                            {"type": "string"},
+                                            {"type": "integer"},
+                                            {"type": "null"},
+                                        ]
+                                    }
+                                },
+                            }
                         ),
                         "file_ids": {
                             "type": "array",
@@ -763,7 +781,7 @@ async def create_chat_run(
         max_length=128,
         description="Stable key reused when retrying the same submission.",
     ),
-):
+) -> dict[str, Any]:
     return await _submit_chat_run(request)
 
 
@@ -777,7 +795,7 @@ async def create_chat_run(
 )
 async def list_chat_runs(
     request: Request, thread_id: str = Query(description="Conversation ID.")
-):
+) -> list[dict[str, Any]]:
     return await request.app.state.chat_runs.list(thread_id)
 
 
@@ -789,7 +807,7 @@ async def list_chat_runs(
     response_description="Run status and pending input requests.",
     responses=_RUN_ERRORS,
 )
-async def get_chat_run(request: Request, run_id: str):
+async def get_chat_run(request: Request, run_id: str) -> dict[str, Any]:
     return await request.app.state.chat_runs.get(run_id)
 
 
@@ -804,7 +822,7 @@ async def subscribe_chat_run(
     request: Request,
     run_id: str,
     after: int = Query(default=0, ge=0, description="Last applied event ID."),
-):
+) -> StreamingResponse:
     await request.app.state.chat_runs.get(run_id)
     return StreamingResponse(
         request.app.state.chat_runs.stream(run_id, after),
@@ -822,7 +840,7 @@ async def subscribe_chat_run(
 )
 async def answer_chat_input(
     request: Request, run_id: str, request_id: str, payload: InputAnswer
-):
+) -> dict[str, Any]:
     manager = request.app.state.chat_runs
     await manager.get(run_id)
     await manager.broker.submit(run_id, request_id, payload.answer.model_dump())
@@ -837,7 +855,7 @@ async def answer_chat_input(
     response_description="The terminated run state.",
     responses=_RUN_ERRORS,
 )
-async def cancel_chat_run(request: Request, run_id: str):
+async def cancel_chat_run(request: Request, run_id: str) -> dict[str, Any]:
     return await request.app.state.chat_runs.cancel(run_id)
 
 
@@ -849,9 +867,12 @@ async def cancel_chat_run(request: Request, run_id: str):
     response_description="SSE events including thread, token, reasoning, tool_start/progress/end/error, input_required/resolved, run_status, snapshot, final and error. Analysis progress identifies its record and tool_call_id.",
     responses=_RUN_ERRORS,
 )
-async def chat_stream(request: Request):
+async def chat_stream(request: Request) -> StreamingResponse:
     run = await _submit_chat_run(request)
     return StreamingResponse(
         request.app.state.chat_runs.stream(run["run_id"], -1),
         media_type="text/event-stream",
     )
+
+
+__all__ = ["router"]

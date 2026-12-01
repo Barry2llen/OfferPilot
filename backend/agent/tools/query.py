@@ -56,3 +56,6 @@ async def query(
         json.dumps(content, ensure_ascii=False),
         request.model_dump(exclude={"type"}),
     )
+
+
+__all__ = ["query"]

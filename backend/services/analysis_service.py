@@ -47,19 +47,19 @@ class AnalysisHandle:
 
 
 class AnalysisBusyError(ValueError):
-    def __init__(self, handle: AnalysisHandle):
+    def __init__(self, handle: AnalysisHandle) -> None:
         super().__init__("Resume analysis is already processing.")
         self.handle = handle
 
 
 class AnalysisStartError(ValueError):
-    def __init__(self, handle: AnalysisHandle, cause: BaseException):
+    def __init__(self, handle: AnalysisHandle, cause: BaseException) -> None:
         super().__init__(str(cause))
         self.handle = handle
 
 
 class AnalysisStartCancelled(asyncio.CancelledError):
-    def __init__(self, handle: AnalysisHandle):
+    def __init__(self, handle: AnalysisHandle) -> None:
         super().__init__("Analysis was cancelled.")
         self.handle = handle
 
@@ -329,3 +329,12 @@ class AnalysisService:
             ResumeExtractionRepository(session).recover_processing()
             JobDescriptionAnalysisRepository(session).recover_processing()
             session.commit()
+
+
+__all__ = [
+    "AnalysisBusyError",
+    "AnalysisHandle",
+    "AnalysisService",
+    "AnalysisStartCancelled",
+    "AnalysisStartError",
+]

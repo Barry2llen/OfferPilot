@@ -38,7 +38,7 @@ class PromptFragment[State: StateLike = BaseAgentState]:
 
 
 class PromptComposer[State: StateLike = BaseAgentState]:
-    def __init__(self, fragments: list[PromptFragment[State]]):
+    def __init__(self, fragments: list[PromptFragment[State]]) -> None:
         self.fragments = fragments
 
     def raw_prompt(self, runtime: GraphRuntime[State]) -> str:

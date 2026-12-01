@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 from dotenv import load_dotenv
+from langchain_core.tools import BaseTool
 from ruamel.yaml import YAML
 
 from db.engine import AsyncDatabaseManager, DatabaseManager
@@ -64,7 +65,14 @@ def temporary_app_config(
     temporary_sqlite_config: SQLiteDatabaseConfig,
     temporary_resume_upload_dir: Path,
     temporary_chat_file_upload_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> Config:
+    async def empty_mcp_search_tools() -> list[BaseTool]:
+        return []
+
+    monkeypatch.setattr(
+        "agent.mcps.web_search.get_web_search_mcp_tools", empty_mcp_search_tools
+    )
     return Config(
         database=temporary_sqlite_config,
         resume_upload_dir=str(temporary_resume_upload_dir),
