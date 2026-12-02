@@ -1,5 +1,5 @@
 import { FileText, Image } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { modelProvidersApi } from "@/app/lib/api/model-providers";
 import { modelSelectionsApi } from "@/app/lib/api/model-selections";
@@ -86,6 +86,8 @@ export default function ProvidersPage() {
   const [defaultProviderName, setDefaultProviderName] = useState("");
   const [providerSubmitting, setProviderSubmitting] = useState(false);
   const [selectionSubmitting, setSelectionSubmitting] = useState(false);
+  const [selectionSubmitError, setSelectionSubmitError] = useState<string | null>(null);
+  const selectionFormId = useId();
   const [deletingProvider, setDeletingProvider] = useState<string | null>(null);
   const [deletingSelection, setDeletingSelection] = useState<number | null>(
     null,
@@ -107,12 +109,14 @@ export default function ProvidersPage() {
 
   const handleSelectionCreate = (providerName: string) => {
     setEditingSelection(null);
+    setSelectionSubmitError(null);
     setDefaultProviderName(providerName);
     setSelectionDrawerOpen(true);
   };
 
   const handleSelectionEdit = (selection: ModelSelectionResponse) => {
     setEditingSelection(selection);
+    setSelectionSubmitError(null);
     setDefaultProviderName(selection.provider.name);
     setSelectionDrawerOpen(true);
   };
@@ -150,6 +154,7 @@ export default function ProvidersPage() {
 
   const handleSelectionSubmit = useCallback(
     async (formData: ModelSelectionCreate | ModelSelectionUpdate) => {
+      setSelectionSubmitError(null);
       setSelectionSubmitting(true);
       try {
         if (editingSelection) {
@@ -167,7 +172,7 @@ export default function ProvidersPage() {
       } catch (err: unknown) {
         const msg =
           err instanceof Error ? err.message : t("settings.operationFailed");
-        addToast(msg, "error");
+        setSelectionSubmitError(msg);
       } finally {
         setSelectionSubmitting(false);
       }
@@ -331,8 +336,26 @@ export default function ProvidersPage() {
             : t("settings.addSelection")
         }
         onClose={() => setSelectionDrawerOpen(false)}
+        footer={
+          <div className="w-full space-y-2">
+            {selectionSubmitError && (
+              <p role="alert" className="max-h-24 overflow-y-auto rounded-lg bg-error-bg px-3 py-2 text-sm wrap-anywhere text-error-text">
+                {selectionSubmitError}
+              </p>
+            )}
+            <div className="flex flex-wrap justify-end gap-2 max-[400px]:*:flex-1">
+              <Button type="button" variant="secondary" disabled={selectionSubmitting || !selectionDrawerOpen} onClick={() => setSelectionDrawerOpen(false)}>
+                {t("common.cancel")}
+              </Button>
+              <Button type="submit" form={selectionFormId} disabled={selectionSubmitting || !selectionDrawerOpen || !providers.length}>
+                {t(selectionSubmitting ? "common.saving" : editingSelection ? "settings.save" : "common.create")}
+              </Button>
+            </div>
+          </div>
+        }
       >
         <SelectionForm
+          id={selectionFormId}
           initial={editingSelection ?? undefined}
           providers={providers}
           defaultProviderName={defaultProviderName}
@@ -343,7 +366,6 @@ export default function ProvidersPage() {
             return updated;
           }}
           onSubmit={handleSelectionSubmit}
-          onCancel={() => setSelectionDrawerOpen(false)}
           submitting={selectionSubmitting}
         />
       </FormDrawer>

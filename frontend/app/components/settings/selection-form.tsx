@@ -1,6 +1,6 @@
-import { useState, useEffect } from "react";
+import { ChevronDown, Image } from "lucide-react";
+import { useState, useEffect, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import Button from "@/app/components/ui/button";
 import Select from "@/app/components/ui/select";
 import ThinkingControl from "@/app/components/settings/thinking-control";
 import ModelCapacityFields from "./model-capacity-fields";
@@ -19,24 +19,24 @@ import type {
 } from "@/app/lib/api/types";
 
 interface SelectionFormProps {
+  id: string;
   initial?: ModelSelectionResponse;
   providers?: ModelProviderResponse[];
   defaultProviderName?: string;
   selections?: readonly ModelSelectionResponse[];
   onRefreshCapacity?: (id: number) => Promise<ModelSelectionResponse>;
   onSubmit: (data: ModelSelectionCreate | ModelSelectionUpdate) => Promise<void>;
-  onCancel: () => void;
   submitting: boolean;
 }
 
 export default function SelectionForm({
+  id,
   initial,
   providers: providedProviders,
   defaultProviderName,
   selections,
   onRefreshCapacity,
   onSubmit,
-  onCancel,
   submitting,
 }: SelectionFormProps) {
   const { t } = useTranslation();
@@ -51,8 +51,9 @@ export default function SelectionForm({
   const [thinking, setThinking] = useState<ThinkingSettings | null>(initial?.thinking ?? null);
   const [extraJson, setExtraJson] = useState(JSON.stringify(initial?.extra_params ?? {}, null, 2));
   const [jsonError, setJsonError] = useState(false);
+  const [providerRequired, setProviderRequired] = useState(false);
   const [capacityOverrides, setCapacityOverrides] = useState<Partial<Record<CapacityOverrideKey, string>>>({});
-  const [capacityInvalid, setCapacityInvalid] = useState(false);
+  const [invalidOverride, setInvalidOverride] = useState<CapacityOverrideKey | null>(null);
   const [refreshingId, setRefreshingId] = useState<number | null>(null);
   const [refreshError, setRefreshError] = useState<{ id: number; message: string } | null>(null);
   const [refreshedSelection, setRefreshedSelection] = useState<ModelSelectionResponse | null>(null);
@@ -60,7 +61,6 @@ export default function SelectionForm({
     ModelProviderResponse[]
   >([]);
 
-  const isEdit = !!initial;
   const providers = providedProviders ?? fetchedProviders;
   const selectedProvider = providers.find((provider) => provider.name === providerName)?.provider ?? initial?.provider.provider ?? "";
   const thinkingValue = thinking ?? { type: defaultThinkingType(selectedProvider), value: null };
@@ -75,7 +75,7 @@ export default function SelectionForm({
 
   const clearCapacityDraft = () => {
     setCapacityOverrides({});
-    setCapacityInvalid(false);
+    setInvalidOverride(null);
     setRefreshError(null);
   };
 
@@ -103,15 +103,19 @@ export default function SelectionForm({
       .catch(() => {});
   }, [providedProviders]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    let extraParams: unknown;
-    try {
-      extraParams = JSON.parse(extraJson);
-      if (!extraParams || typeof extraParams !== "object" || Array.isArray(extraParams)) throw new Error();
-      setJsonError(false);
-    } catch {
-      setJsonError(true);
+  const providerId = `${id}-provider`;
+  const modelId = `${id}-model`;
+  const imageDescriptionId = `${id}-image-description`;
+  const apiModeId = `${id}-api-mode`;
+  const paramsId = `${id}-params`;
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (submitting) return;
+    const form = event.currentTarget;
+    if (!providerName) {
+      setProviderRequired(true);
+      revealField(form, providerId);
       return;
     }
     const changedOverrides: ModelCapacityOverrides = {};
@@ -119,13 +123,24 @@ export default function SelectionForm({
       const draft = capacityOverrides[key];
       if (draft === undefined) continue;
       const value = draft === "" ? null : Number(draft);
-      if (value !== null && (!Number.isSafeInteger(value) || value < 1 || value > maxCapacityOverride)) {
-        setCapacityInvalid(true);
+      if (value !== null && (!/^\d+$/.test(draft) || value < 1 || value > maxCapacityOverride)) {
+        setInvalidOverride(key);
+        revealField(form, key);
         return;
       }
       changedOverrides[key] = value;
     }
-    setCapacityInvalid(false);
+    setInvalidOverride(null);
+    let extraParams: unknown;
+    try {
+      extraParams = JSON.parse(extraJson);
+      if (!extraParams || typeof extraParams !== "object" || Array.isArray(extraParams)) throw new Error();
+      setJsonError(false);
+    } catch {
+      setJsonError(true);
+      revealField(form, paramsId);
+      return;
+    }
     await onSubmit({
       provider_name: providerName,
       model_name: modelName,
@@ -138,81 +153,73 @@ export default function SelectionForm({
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-5">
-      <div>
-        <label className="block text-sm font-medium text-text-primary mb-1.5">
-          {t("settings.modelProvider")}
-        </label>
-        <Select
-          aria-label={t("settings.modelProvider")}
-          disabled={submitting}
-          value={providerName}
-          onChange={(value) => {
-            if (value === providerName) return;
-            setProviderName(value);
-            setThinking(null);
-            setApiMode("auto");
-            clearCapacityDraft();
-          }}
-          className="w-full"
-          triggerClassName="h-[42px] rounded-xl px-3.5"
-          placeholder={t("settings.chooseProvider")}
-          options={[
-            { value: "", label: t("settings.chooseProvider") },
-            ...providers.map((p) => ({
-              value: p.name,
-              label: p.name,
-              description: `${p.provider} · ${p.has_api_key ? t("settings.providerConfigured") : t("settings.providerNotConfigured")}`,
-            })),
-          ]}
-        />
-        {providers.length === 0 && (
-          <p className="text-xs text-warning-text mt-1">
-            {t("settings.noAvailableProviders")}
-          </p>
-        )}
+    <form id={id} onSubmit={handleSubmit} className="@container space-y-4">
+      <div className="grid gap-3 @min-[26rem]:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <div>
+          <label htmlFor={providerId} className="mb-1.5 block text-sm font-medium">{t("settings.modelProvider")}</label>
+          <Select
+            id={providerId}
+            disabled={submitting}
+            value={providerName}
+            onChange={(value) => {
+              setProviderName(value);
+              setProviderRequired(false);
+              setThinking(null);
+              setApiMode("auto");
+              clearCapacityDraft();
+            }}
+            className="w-full"
+            triggerClassName="h-10 rounded-lg px-3"
+            placeholder={t("settings.chooseProvider")}
+            options={providers.map((provider) => ({
+              value: provider.name,
+              label: provider.name,
+              description: `${provider.provider} · ${provider.has_api_key ? t("settings.providerConfigured") : t("settings.providerNotConfigured")}`,
+            }))}
+          />
+          {providers.length === 0 ? (
+            <p className="mt-1 text-xs text-warning-text">{t("settings.noAvailableProviders")}</p>
+          ) : providerRequired && (
+            <p role="alert" className="mt-1 text-xs text-error-text">{t("settings.chooseProvider")}</p>
+          )}
+        </div>
+        <div>
+          <label htmlFor={modelId} className="mb-1.5 block text-sm font-medium">{t("settings.modelName")}</label>
+          <input
+            id={modelId}
+            type="text"
+            disabled={submitting}
+            spellCheck={false}
+            value={modelName}
+            onChange={(event) => {
+              setModelName(event.target.value);
+              clearCapacityDraft();
+            }}
+            placeholder={t("settings.modelNamePlaceholder")}
+            required
+            className="h-10 w-full rounded-lg border border-border-default bg-surface-primary px-3 text-sm"
+          />
+        </div>
       </div>
 
-
-      <div>
-        <label className="block text-sm font-medium text-text-primary mb-1.5">
-          {t("settings.modelName")}
-        </label>
+      <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-border-default px-3.5 py-2.5 has-disabled:cursor-default has-disabled:opacity-60">
+        <Image aria-hidden="true" size={17} className="shrink-0 text-text-muted" />
+        <span className="min-w-0 flex-1">
+          <span id={`${id}-image-label`} className="block text-sm font-medium">{t("settings.imageInput")}</span>
+          <span id={imageDescriptionId} className="block text-xs text-text-muted">{t("settings.imageInputDescription")}</span>
+        </span>
         <input
-          type="text"
-          aria-label={t("settings.modelName")}
+          type="checkbox"
+          role="switch"
+          aria-labelledby={`${id}-image-label`}
+          aria-describedby={imageDescriptionId}
+          checked={supportsImage}
           disabled={submitting}
-          value={modelName}
-          onChange={(e) => {
-            setModelName(e.target.value);
-            clearCapacityDraft();
-          }}
-          placeholder={t("settings.modelNamePlaceholder")}
-          required
-          className="w-full rounded-xl border border-border-default px-3.5 py-2.5 text-sm bg-surface-primary"
+          onChange={(event) => setSupportsImage(event.target.checked)}
+          className="peer sr-only"
         />
-      </div>
-
-      <div>
-        <label className="flex items-center gap-3 cursor-pointer">
-          <div className="relative">
-            <input
-              type="checkbox"
-              checked={supportsImage}
-              onChange={(e) => setSupportsImage(e.target.checked)}
-              className="sr-only"
-            />
-            <div className={`w-9 h-5 rounded-full transition-colors ${supportsImage ? "bg-primary-500" : "bg-border-default"}`} />
-            <div className={`absolute top-0.5 left-0.5 w-4 h-4 bg-surface-primary rounded-full shadow-sm transition-transform ${supportsImage ? "translate-x-4" : "translate-x-0"}`} />
-          </div>
-          <span className="text-sm font-medium text-text-primary">
-            {t("settings.imageInput")}
-          </span>
-          <span className="text-xs text-text-muted">
-            {t("settings.imageInputDescription")}
-          </span>
-        </label>
-      </div>
+        <span aria-hidden="true" className="relative h-5 w-9 shrink-0 rounded-full border border-border-default bg-surface-secondary transition-colors after:absolute after:top-0.5 after:left-0.5 after:size-3.5 after:rounded-full after:bg-text-muted after:transition-transform peer-checked:border-text-primary peer-checked:bg-text-primary peer-checked:after:translate-x-4 peer-checked:after:bg-on-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2" />
+      </label>
 
       <ModelCapacityFields
         capacity={capacitySelection?.capacity}
@@ -220,57 +227,67 @@ export default function SelectionForm({
         values={capacityOverrides}
         onChange={(key, value) => {
           setCapacityOverrides((previous) => ({ ...previous, [key]: value }));
-          setCapacityInvalid(false);
+          if (invalidOverride === key) setInvalidOverride(null);
         }}
         onRefresh={capacitySelection && onRefreshCapacity ? () => void refreshCapacity(capacitySelection.id) : undefined}
         refreshing={refreshingId !== null}
         disabled={submitting}
         error={capacitySelection && refreshError?.id === capacitySelection.id ? refreshError.message : null}
-        invalid={capacityInvalid}
+        invalidField={invalidOverride}
       />
 
       <details
-        className="rounded-xl border border-border-default p-4"
-        open={jsonError || undefined}
+        className="group rounded-xl border border-border-default"
         onInvalidCapture={(event) => {
           // Reveal synchronously so native validation can focus the invalid field.
           event.currentTarget.open = true;
         }}
       >
-        <summary className="text-sm font-semibold">{t("settings.advancedTab")}</summary>
-        <div className="mt-5 space-y-5">
-      {(selectedProvider === "OpenAI" || selectedProvider === "OpenAI Compatible") && <div>
-        <label htmlFor="api-mode" className="block text-sm font-medium mb-1.5">{t("settings.apiMode")}</label>
-        <Select<ApiMode> id="api-mode" className="w-full" triggerClassName="h-[42px] rounded-xl px-3.5" value={apiMode} disabled={submitting} onChange={setApiMode}
-          options={[{ value: "auto", label: t("settings.apiAuto") }, { value: "responses", label: "Responses" }, { value: "chat_completions", label: "Chat Completions" }]} />
-      </div>}
-      <ThinkingControl provider={selectedProvider} value={thinkingValue} onChange={setThinking} disabled={submitting} />
-      <div>
-        <label htmlFor="advanced-params" className="block text-sm font-medium mb-1.5">{t("settings.advancedParams")}</label>
-        <textarea id="advanced-params" className="w-full rounded-xl border border-border-default px-3.5 py-2.5 font-mono text-sm" rows={4} value={extraJson} disabled={submitting} onChange={(e) => setExtraJson(e.target.value)} />
-        <p className="text-xs text-text-muted">{t("settings.advancedHelp")}</p>
-        {jsonError && <p role="alert" className="text-xs text-error-text">{t("settings.invalidJson")}</p>}
-      </div>
+        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium hover:bg-surface-secondary [&::-webkit-details-marker]:hidden">
+          {t("settings.advancedRequestSettings")}
+          <ChevronDown aria-hidden="true" size={16} className="shrink-0 text-text-muted transition-transform group-open:rotate-180" />
+        </summary>
+        <div className="space-y-4 border-t border-border-default p-3.5">
+          {(selectedProvider === "OpenAI" || selectedProvider === "OpenAI Compatible") && (
+            <div>
+              <label htmlFor={apiModeId} className="mb-1.5 block text-sm font-medium">{t("settings.apiMode")}</label>
+              <Select<ApiMode> id={apiModeId} className="w-full" triggerClassName="h-10 rounded-lg px-3" value={apiMode} disabled={submitting} onChange={setApiMode}
+                options={[{ value: "auto", label: t("settings.apiAuto") }, { value: "responses", label: "Responses" }, { value: "chat_completions", label: "Chat Completions" }]} />
+            </div>
+          )}
+          <ThinkingControl provider={selectedProvider} value={thinkingValue} onChange={setThinking} disabled={submitting} />
+          <div>
+            <label htmlFor={paramsId} className="mb-1.5 block text-sm font-medium">{t("settings.advancedParams")}</label>
+            <textarea
+              id={paramsId}
+              className="block w-full resize-y rounded-lg border border-border-default px-3 py-2 font-mono text-sm aria-invalid:border-error-text"
+              rows={4}
+              value={extraJson}
+              disabled={submitting}
+              spellCheck={false}
+              aria-invalid={jsonError || undefined}
+              aria-describedby={jsonError ? `${paramsId}-error` : `${paramsId}-help`}
+              onChange={(event) => {
+                setExtraJson(event.target.value);
+                setJsonError(false);
+              }}
+            />
+            {jsonError ? (
+              <p id={`${paramsId}-error`} role="alert" className="mt-1.5 text-xs text-error-text">{t("settings.invalidJson")}</p>
+            ) : (
+              <p id={`${paramsId}-help`} className="mt-1.5 text-xs text-text-muted">{t("settings.advancedHelp")}</p>
+            )}
+          </div>
         </div>
       </details>
-      <div className="flex gap-3 pt-2">
-        <Button
-          type="submit"
-          disabled={submitting || !providerName || !modelName}
-          className="flex-1"
-        >
-          {submitting ? t("common.saving") : isEdit ? t("settings.save") : t("common.create")}
-        </Button>
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={onCancel}
-          disabled={submitting}
-          className="flex-1"
-        >
-          {t("common.cancel")}
-        </Button>
-      </div>
     </form>
   );
+}
+
+function revealField(form: HTMLFormElement, name: string) {
+  const field = form.elements.namedItem(name);
+  if (!(field instanceof HTMLElement)) return;
+  const disclosure = field.closest("details");
+  if (disclosure) disclosure.open = true;
+  field.focus();
 }
