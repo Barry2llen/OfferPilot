@@ -1278,6 +1278,40 @@ def test_invalid_tool_protocol_is_rejected_without_modification(fault: str) -> N
         message_groups(history)
 
 
+@pytest.mark.parametrize(
+    "fault", ["reused_id", "unknown_block", "orphan_result", "other_provider"]
+)
+async def test_legacy_responses_repair_still_blocks_ambiguous_tool_exchanges(
+    fault: str,
+) -> None:
+    call_id = "unknown" if fault == "unknown_block" else "bad"
+    block: dict = {
+        "type": "function_call",
+        "call_id": call_id,
+        "name": "lookup",
+        "arguments": "{",
+    }
+    if fault == "other_provider":
+        block = {"type": "tool_use", "id": call_id, "name": "lookup", "input": {}}
+    message = AIMessage(
+        content=[{"type": "text", "text": "Earlier assistant text"}, block],
+        invalid_tool_calls=[
+            {"id": "bad", "name": "lookup", "args": "{", "error": "invalid JSON"}
+        ],
+        tool_calls=[{"id": "bad", "name": "lookup", "args": {}}]
+        if fault == "reused_id"
+        else [],
+    )
+    history: list[BaseMessage] = [message]
+    if fault == "orphan_result":
+        history.append(ToolMessage(content="unknown result", tool_call_id="bad"))
+    original = message.model_dump()
+
+    with pytest.raises(ContextCompactionError, match="Invalid tool exchange"):
+        await build_test_pipeline(None).acompact(make_request(history))
+    assert message.model_dump() == original
+
+
 async def test_parallel_exchange_is_summarized_as_a_complete_group() -> None:
     parallel: list[BaseMessage] = [
         AIMessage(

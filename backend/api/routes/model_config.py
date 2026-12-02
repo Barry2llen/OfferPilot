@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from agent.compaction import DefaultContextBudgetPolicy
 from agent.compaction.budget import model_budget_error
+from agent.models.output_limits import configured_output_limit
 from db.repositories import (
     ContextCompactionSettingsRepository,
     ModelProviderRepository,
@@ -140,7 +141,7 @@ def _selection_response(
 def _validate_selection_output(
     request: Request,
     selection: ModelSelection,
-    discovery: CapacityDiscovery | None = None,
+    discovery: CapacityDiscovery | None,
 ) -> ModelSelection:
     policy: DefaultContextBudgetPolicy = request.app.state.context_budget_policy
     connection = resolve_model_connection(selection)
@@ -523,7 +524,8 @@ async def get_model_selection(
     summary="Create a model selection",
     description=(
         "Create a model selection that can be referenced by AI services. "
-        "Set thinking or a capacity override to null to use automatic resolution."
+        "Set thinking or a capacity override to null to use automatic resolution. "
+        "Output limits are validated against capacity resolved after provider discovery."
     ),
     response_description="Returns the new model selection with its resolved context window capacity.",
     responses={
@@ -553,9 +555,8 @@ async def create_model_selection(
     try:
         provider = _selection_provider(provider_service, payload.provider_name)
         values = payload.model_dump(exclude={"provider_name"})
-        draft = _validate_selection_output(
-            request, ModelSelection(provider=provider, **values)
-        )
+        draft = ModelSelection(provider=provider, **values)
+        configured_output_limit(draft)
         session.rollback()
         discovery = await policy.capacity_service.discover(draft)
         provider = _selection_provider(provider_service, payload.provider_name)
@@ -593,7 +594,8 @@ async def create_model_selection(
     description=(
         "Update a model selection. Omitted fields keep their current values. "
         "Set thinking or a capacity override to null to clear it. Moving to another provider connection "
-        "or model clears overrides omitted from this request."
+        "or model clears overrides omitted from this request. "
+        "Output limits are validated against capacity resolved after provider discovery."
     ),
     response_description="Returns the updated model selection with its resolved context window capacity.",
     responses={
@@ -630,9 +632,8 @@ async def update_model_selection(
         provider = _selection_provider(
             provider_service, payload.provider_name or existing.provider.name
         )
-        draft = _validate_selection_output(
-            request, _apply_selection_update(existing, payload, provider)
-        )
+        draft = _apply_selection_update(existing, payload, provider)
+        configured_output_limit(draft)
         session.rollback()
         discovery = await policy.capacity_service.discover(draft)
         existing = _existing_selection(selection_service, selection_id)

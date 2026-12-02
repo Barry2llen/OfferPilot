@@ -10,6 +10,7 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
+from sqlalchemy import event
 
 from agent.compaction import ContextCompactionSummary, DefaultContextBudgetPolicy
 from agent.models.chat import load_chat_model
@@ -506,6 +507,110 @@ def test_anthropic_cache_survives_restart_expires_and_invalidates(
         assert custom["max_input_tokens_override"] == 87_000
         assert custom["capacity"]["discovery_status"] == "unsupported"
         assert custom["capacity"]["max_output_tokens"] is None
+
+
+@pytest.mark.parametrize(
+    ("operation", "provider_limit", "expected_status"),
+    [
+        ("create", 100_000, 200),
+        ("cached_update", 100_000, 200),
+        ("expired_update", 100_000, 200),
+        ("create", None, 422),
+        ("expired_update", None, 422),
+    ],
+)
+def test_model_selection_validates_output_after_capacity_discovery(
+    temporary_app_config: Config,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    provider_limit: int | None,
+    expected_status: int,
+) -> None:
+    app = create_app(temporary_app_config)
+    now = datetime(2026, 12, 2, 8, tzinfo=UTC)
+    name = "claude-haiku-4-5"  # The official catalog has a 64,000-token output limit.
+    output_limit: int | None = 100_000
+    requests: list[str] = []
+    checked_out: set[int] = set()
+
+    async def get(_http, url, *, headers):
+        assert not checked_out
+        assert url == f"https://api.anthropic.com/v1/models/{name}"
+        assert headers["authorization"] == "Bearer test-key"
+        requests.append(url)
+        if output_limit is None:
+            return httpx.Response(503, request=httpx.Request("GET", url))
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            json={"max_input_tokens": 200_000, "max_tokens": output_limit},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    monkeypatch.setattr("services.model_capacity_service._utc_now", lambda: now)
+    output_options = {"max_tokens": 80_000}
+    before: httpx.Response | None = None
+    with TestClient(app, headers={"Accept-Language": "en-US"}) as client:
+        pool = app.state.database.get_engine().pool
+        event.listen(
+            pool, "checkout", lambda _, record, __: checked_out.add(id(record))
+        )
+        event.listen(pool, "checkin", lambda _, record: checked_out.discard(id(record)))
+        provider(client, "claude", "Anthropic", key="test-key")
+        if operation == "create":
+            output_limit = provider_limit
+            url = "/model-selections"
+            invalid = client.post(
+                url,
+                json={
+                    "provider_name": "claude",
+                    "model_name": name,
+                    "extra_params": {"max_tokens": "80000"},
+                },
+            )
+            assert invalid.status_code == 422
+            assert not requests
+            response = client.post(
+                url,
+                json={
+                    "provider_name": "claude",
+                    "model_name": name,
+                    "extra_params": output_options,
+                },
+            )
+        else:
+            saved = model(client, "claude", name, extra_params={"max_tokens": 60_000})
+            url = f"/model-selections/{saved['id']}"
+            if operation == "expired_update":
+                cached_update = client.put(url, json={"extra_params": output_options})
+                assert cached_update.status_code == 200, cached_update.text
+                now += timedelta(days=8)
+                before = client.get(url)
+                capacity = before.json()["capacity"]
+                assert capacity["max_output_tokens"] == 64_000
+                assert capacity["sources"]["max_output_tokens"]["kind"] == "catalog"
+                output_limit = provider_limit
+                response = client.put(url, json={"supports_image_input": True})
+            else:
+                response = client.put(url, json={"extra_params": output_options})
+
+        assert response.status_code == expected_status, response.text
+        assert len(requests) == (2 if operation == "expired_update" else 1)
+        if expected_status == 422:
+            assert "exceeds the model maximum of 64000" in response.json()["detail"]
+            assert client.get(url).json() == (
+                before.json() if before is not None else []
+            )
+        else:
+            updated = response.json()
+            assert updated["extra_params"] == output_options
+            assert updated["capacity"]["max_output_tokens"] == 100_000
+            assert (
+                updated["capacity"]["sources"]["max_output_tokens"]["kind"]
+                == "provider"
+            )
+            assert updated["capacity"]["budget_error"] is None
+            assert updated["supports_image_input"] == (operation == "expired_update")
 
 
 async def test_late_discovery_cannot_publish_after_credentials_change(

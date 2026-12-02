@@ -5,6 +5,7 @@ from time import monotonic
 from types import SimpleNamespace
 from typing import Any, cast
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from langchain_core.messages import (
@@ -28,6 +29,7 @@ from agent.interactions import (
     InteractionError,
     ask_user,
 )
+from agent.models.chat import load_chat_model
 from schemas.config import Config
 from schemas.model_provider import ModelProvider
 from schemas.model_selection import ModelSelection
@@ -767,6 +769,176 @@ async def test_malformed_tool_reply_does_not_block_the_next_run(
         assert model_view["old-rejected"].content == "Earlier assistant text"
         assert "tool_calls" not in model_view["old-rejected"].additional_kwargs
         assert "old-empty" not in model_view
+
+
+@pytest.mark.parametrize("legacy_version", ["responses/v1", "v0"])
+async def test_legacy_responses_tool_call_is_filtered_from_two_followup_requests(
+    manager: ChatRunManager, monkeypatch: pytest.MonkeyPatch, legacy_version: str
+) -> None:
+    selection = ModelSelection(
+        provider=ModelProvider(
+            name="responses",
+            provider="OpenAI",
+            api_key="test-key",
+            base_url="https://responses.invalid/v1",
+        ),
+        model_name="responses-fixture",
+        api_mode="responses",
+    )
+
+    def output_text(item_id: str, text: str) -> dict:
+        return {
+            "type": "message",
+            "id": item_id,
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": text, "annotations": []}],
+        }
+
+    def function_call(item_id: str, call_id: str, arguments: str) -> dict:
+        return {
+            "type": "function_call",
+            "id": item_id,
+            "call_id": call_id,
+            "name": "lookup",
+            "arguments": arguments,
+            "status": "completed",
+        }
+
+    requests: list[dict] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url == "https://responses.invalid/v1/responses"
+        requests.append(json.loads(request.content))
+        number = len(requests) - 1
+        output = (
+            [
+                {
+                    "type": "reasoning",
+                    "id": "rs_legacy",
+                    "summary": [{"type": "summary_text", "text": "Earlier analysis"}],
+                },
+                output_text("msg_legacy", "Earlier assistant text"),
+                function_call("fc_rejected", "call_rejected", '{"query":}'),
+                function_call("fc_saved", "call_saved", '{"query":"cached"}'),
+            ]
+            if number == 0
+            else [output_text(f"msg_answer_{number}", f"Answer {number}")]
+        )
+        return httpx.Response(
+            200,
+            json={
+                "id": f"resp_fixture_{number}",
+                "object": "response",
+                "created_at": 1_800_000_000,
+                "model": selection.model_name,
+                "status": "completed",
+                "output": output,
+                "error": None,
+                "usage": None,
+            },
+        )
+
+    async def selected(_):
+        return selection
+
+    tool_invocations: list[str] = []
+
+    @tool
+    def lookup(query: str) -> str:
+        """Look up existing evidence."""
+        tool_invocations.append(query)
+        return query
+
+    monkeypatch.setattr(manager, "_selection", selected)
+    config = Config()
+    inner = ModelCallGraph(
+        tools=[lookup], config=config, compactor=build_supervisor_compactor(config)
+    ).get_compiled_graph()
+    manager.agent = (
+        StateGraph(BaseAgentState)
+        .add_node("model_call", inner)
+        .add_edge(START, "model_call")
+        .add_edge("model_call", END)
+        .compile(checkpointer=InMemorySaver())
+    )
+    thread: RunnableConfig = {"configurable": {"thread_id": "thread"}}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+
+        def load(selected, *, output_version="responses/v1"):
+            return load_chat_model(
+                selected,
+                disable_streaming=True,
+                output_version=output_version,
+                http_async_client=http,
+            )
+
+        monkeypatch.setattr("agent.graphs.model_call.load_chat_model", load)
+        try:
+            prompt = HumanMessage(content="Earlier prompt", id="earlier-prompt")
+            legacy = await load(selection, output_version=legacy_version).ainvoke(
+                [prompt]
+            )
+            assert isinstance(legacy.content, list) and legacy.content
+            assert [call["id"] for call in legacy.invalid_tool_calls] == [
+                "call_rejected"
+            ]
+            assert [call["id"] for call in legacy.tool_calls] == ["call_saved"]
+            if legacy_version == "responses/v1":
+                assert any(
+                    isinstance(block, dict) and block.get("call_id") == "call_rejected"
+                    for block in legacy.content
+                )
+            result = ToolMessage(
+                content="Already saved",
+                name="lookup",
+                id="saved-result",
+                tool_call_id="call_saved",
+            )
+            raw_history = [prompt, legacy, result]
+            await manager.agent.aupdate_state(
+                thread, {"messages": raw_history}, as_node="model_call"
+            )
+
+            for number in (1, 2):
+                run = await submit(manager, f"Follow-up {number}", interactive=False)
+                await asyncio.wait_for(manager.runs[run["run_id"]].done.wait(), 5)
+                row = await manager.get(run["run_id"])
+                assert row["status"] == "completed", row
+                assert await manager.result(run["run_id"]) == [
+                    {
+                        "type": "text",
+                        "id": f"msg_answer_{number}",
+                        "text": f"Answer {number}",
+                        "annotations": [],
+                    }
+                ]
+
+                snapshot = await manager.agent.aget_state(thread)
+                assert snapshot.values["messages"][:3] == raw_history
+
+            assert len(requests) == 3 and not tool_invocations
+            assert any(
+                item.get("id") == "msg_answer_1" for item in requests[2]["input"]
+            )
+            for request in requests[1:]:
+                sent = request["input"]
+                assert "call_rejected" not in json.dumps(sent)
+                assert "fc_rejected" not in json.dumps(sent)
+                assert any(item.get("id") == "rs_legacy" for item in sent)
+                previous = next(item for item in sent if item.get("id") == "msg_legacy")
+                assert previous["content"][0]["text"] == "Earlier assistant text"
+                (call,) = [item for item in sent if item["type"] == "function_call"]
+                assert call["id"] == "fc_saved" and call["call_id"] == "call_saved"
+                assert json.loads(call["arguments"]) == {"query": "cached"}
+                assert sent[sent.index(call) + 1] == {
+                    "type": "function_call_output",
+                    "call_id": "call_saved",
+                    "output": "Already saved",
+                }
+        finally:
+            await manager.shutdown()
+            load_chat_model.cache_clear()
 
 
 async def test_slow_subscriber_is_detached_and_reconnects_with_snapshot(manager):

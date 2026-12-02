@@ -6,6 +6,7 @@ from typing import Any, cast, override
 
 from langchain_core.messages import (
     AIMessage,
+    AIMessageChunk,
     BaseMessage,
     HumanMessage,
     SystemMessage,
@@ -257,28 +258,114 @@ def _view_entries(
     return repaired, rebuilt or repaired != entries
 
 
+def _without_rejected_tool_calls(message: AIMessage) -> AIMessage | None:
+    rejected_ids = {call.get("id") for call in message.invalid_tool_calls}
+    valid_ids = {call.get("id") for call in message.tool_calls}
+    error = ContextCompactionError(
+        "Invalid tool exchange: cannot safely identify rejected tool calls."
+    )
+    if (
+        isinstance(message, AIMessageChunk)
+        or any(not call_id or not call_id.strip() for call_id in rejected_ids)
+        or len(rejected_ids) != len(message.invalid_tool_calls)
+        or rejected_ids & valid_ids
+    ):
+        raise error
+    known_ids = rejected_ids | valid_ids
+
+    def keep_call(call_id: object) -> bool:
+        if not isinstance(call_id, str) or call_id not in known_ids:
+            raise error
+        return call_id not in rejected_ids
+
+    def keep_block(block: object) -> bool:
+        if isinstance(block, dict) and block.get("type") == "non_standard":
+            block = block.get("value")
+        if not isinstance(block, dict):
+            return True
+        kind = block.get("type")
+        if kind in ("function_call", "custom_tool_call"):
+            return keep_call(block.get("call_id"))
+        if kind == "tool_call":
+            return keep_call(block.get("id"))
+        if kind == "invalid_tool_call":
+            call_id = block.get("id")
+            if not isinstance(call_id, str) or call_id not in rejected_ids:
+                raise error
+            return False
+        return True
+
+    kwargs = dict(message.additional_kwargs)
+    item_ids_key = "__openai_function_call_ids__"
+    content = message.content
+    if isinstance(content, list) and content:
+        # Other providers can replay native tool blocks that this repair cannot reconcile.
+        if not (
+            message.response_metadata.get("object") == "response"
+            or item_ids_key in kwargs
+            or any(
+                isinstance(block, dict) and block.get("type") == "function_call"
+                for block in content
+            )
+        ):
+            raise error
+        content = [block for block in content if keep_block(block)]
+
+    # The SDK falls back to raw Chat Completions calls when the typed lists are empty.
+    if (raw_calls := kwargs.pop("tool_calls", None)) is not None:
+        if not isinstance(raw_calls, list) or any(
+            not isinstance(call, dict) for call in raw_calls
+        ):
+            raise error
+        if calls := [call for call in raw_calls if keep_call(call.get("id"))]:
+            kwargs["tool_calls"] = calls
+    if kwargs.pop("function_call", None) is not None:
+        # The deprecated single-call format has no call ID to reconcile.
+        raise error
+
+    # Responses v0 replays tool_outputs and uses the ID map to rebuild function items.
+    if "tool_outputs" in kwargs:
+        outputs = kwargs["tool_outputs"]
+        if not isinstance(outputs, list):
+            raise error
+        kwargs["tool_outputs"] = [block for block in outputs if keep_block(block)]
+    if item_ids_key in kwargs:
+        item_ids = kwargs[item_ids_key]
+        if not isinstance(item_ids, dict):
+            raise error
+        kwargs[item_ids_key] = {
+            call_id: item_id
+            for call_id, item_id in item_ids.items()
+            if call_id not in rejected_ids
+        }
+    if (
+        not content
+        and not message.tool_calls
+        and not any(
+            kwargs.get(key) for key in ("reasoning", "refusal", "tool_outputs", "audio")
+        )
+    ):
+        return None
+    return message.model_copy(
+        update={
+            "content": content,
+            "invalid_tool_calls": [],
+            "additional_kwargs": kwargs,
+        }
+    )
+
+
 def _repair_legacy_tool_calls(
     entries: tuple[CompactedMessage, ...],
 ) -> tuple[CompactedMessage, ...]:
-    """Exclude rejected tool calls from old text replies in the model view."""
+    """Exclude rejected tool calls from old replies in the model view."""
     repaired = []
     for entry in entries:
         message = entry.rendered
-        if (
-            isinstance(message, AIMessage)
-            and message.invalid_tool_calls
-            and (isinstance(message.content, str) or not message.content)
-        ):
-            if not message.content and not message.tool_calls:
+        if isinstance(message, AIMessage) and message.invalid_tool_calls:
+            if (rendered := _without_rejected_tool_calls(message)) is None:
                 continue
-            kwargs = dict(message.additional_kwargs)
-            kwargs.pop("tool_calls", None)
-            entry = replace(
-                entry,
-                rendered=message.model_copy(
-                    update={"invalid_tool_calls": [], "additional_kwargs": kwargs}
-                ),
-            )
+            entry = replace(entry, rendered=rendered)
         repaired.append(entry)
     return tuple(repaired)
 
