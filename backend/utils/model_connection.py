@@ -103,13 +103,18 @@ def resolve_model_connection(selection: ModelSelection) -> ModelConnection:
             location=getenv("GOOGLE_CLOUD_LOCATION") if vertexai else None,
         )
     if provider == "deepseek":
+        deepseek_base = _first_string(
+            extra.get("api_base"),
+            base,
+            getenv("DEEPSEEK_API_BASE"),
+            "https://api.deepseek.com/v1",
+        )
         return ModelConnection(
-            _first_string(
-                extra.get("api_base"),
-                base,
-                getenv("DEEPSEEK_API_BASE"),
-                "https://api.deepseek.com/v1",
-            ),
+            deepseek_base,
             key or getenv("DEEPSEEK_API_KEY"),
+            official_api="deepseek"
+            if _is_official(deepseek_base, "api.deepseek.com")
+            or _is_official(deepseek_base, "api.deepseek.com", "/v1")
+            else None,
         )
     return ModelConnection(base, key)

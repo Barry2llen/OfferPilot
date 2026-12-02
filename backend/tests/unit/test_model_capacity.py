@@ -66,6 +66,7 @@ def use_native_default_routes(monkeypatch: pytest.MonkeyPatch) -> None:
         "GOOGLE_VERTEX_BASE_URL",
         "GOOGLE_API_KEY",
         "GEMINI_API_KEY",
+        "DEEPSEEK_API_BASE",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -197,6 +198,51 @@ def test_native_catalog_is_exact_and_does_not_apply_to_gateways(
         assert invalid.status_code == 422 and "16384" in invalid.json()["detail"]
 
 
+def test_current_official_catalog_applies_to_saved_models(
+    temporary_app_config: Config,
+) -> None:
+    with TestClient(create_app(temporary_app_config)) as client:
+        provider(client, "openai", "OpenAI")
+        provider(client, "claude", "Anthropic")
+        provider(client, "deepseek-default", "DeepSeek")
+        provider(client, "deepseek-root", "DeepSeek", base="https://api.deepseek.com")
+        provider(client, "deepseek-proxy", "DeepSeek", base="https://gateway.test/v1")
+
+        for connection, name, window, input_limit, output in (
+            ("openai", "gpt-6.2-sol", 1_050_000, 922_000, 128_000),
+            ("openai", "gpt-6.1-terra", 1_050_000, None, 128_000),
+            ("claude", "claude-sonnet-5-5", 1_000_000, None, 128_000),
+            ("deepseek-default", "deepseek-flash", 1_048_576, None, 393_216),
+            ("deepseek-root", "deepseek-v4-pro", 1_048_576, None, 393_216),
+            ("deepseek-root", "deepseek-v4-flash", 1_048_576, None, 393_216),
+        ):
+            saved = model(client, connection, name)
+            capacity = client.get(f"/model-selections/{saved['id']}").json()["capacity"]
+            assert capacity["context_window_tokens"] == window
+            assert capacity["max_input_tokens"] == input_limit
+            assert capacity["max_output_tokens"] == output
+            assert capacity["budget_semantics"] == "shared"
+            assert capacity["fallback_context_window_tokens"] is None
+            assert capacity["sources"]["context_window_tokens"]["kind"] == "catalog"
+        sol = next(
+            row
+            for row in client.get("/model-selections").json()
+            if row["model_name"] == "gpt-6.2-sol"
+        )
+        assert sol["capacity"]["available_input_tokens"] == 912_000
+
+        proxy = model(client, "deepseek-proxy", "deepseek-flash")["capacity"]
+        assert proxy["context_window_tokens"] is None
+        assert proxy["fallback_context_window_tokens"] == 128_000
+        redirected = model(
+            client,
+            "deepseek-default",
+            "deepseek-v4-pro",
+            extra_params={"api_base": "https://api.deepseek.com.example.invalid/v1"},
+        )["capacity"]
+        assert redirected["max_output_tokens"] is None
+
+
 def test_gemini_metadata_keeps_input_and_output_and_uses_documented_semantics(
     temporary_app_config: Config,
     monkeypatch: pytest.MonkeyPatch,
@@ -210,14 +256,19 @@ def test_gemini_metadata_keeps_input_and_output_and_uses_documented_semantics(
         assert headers == {"x-goog-api-key": "google-test-key"}
         requests.append(url)
         name = url.split("/")[-1]
+        input_limit, output_limit = {
+            "gemini-4-carbon": (1_048_576, 1_048_576),
+            "gemini-4-neon": (1_000_000, 63_000),
+            "undocumented": (600_000, 32_000),
+        }.get(name, (600_000, True))
         return httpx.Response(
             200,
             request=httpx.Request("GET", url),
             json={
                 "name": f"models/{name}",
                 "supportedGenerationMethods": ["generateContent"],
-                "inputTokenLimit": 600_000,
-                "outputTokenLimit": 32_000 if name == "undocumented" else True,
+                "inputTokenLimit": input_limit,
+                "outputTokenLimit": output_limit,
             },
         )
 
@@ -251,6 +302,19 @@ def test_gemini_metadata_keeps_input_and_output_and_uses_documented_semantics(
         assert unknown["max_input_tokens"] == 600_000
         assert unknown["available_input_tokens"] == 98_000
         assert unknown["fallback_context_window_tokens"] == 128_000
+        carbon = model(client, "gemini", "models/gemini-4-carbon")["capacity"]
+        assert carbon["budget_semantics"] == "shared"
+        assert carbon["context_window_tokens"] == 1_048_576
+        assert carbon["max_output_tokens"] == 65_536
+        assert carbon["available_input_tokens"] == 1_018_576
+        assert carbon["sources"]["context_window_tokens"]["kind"] == "catalog"
+        assert carbon["sources"]["max_input_tokens"]["kind"] == "provider"
+        assert carbon["sources"]["max_output_tokens"]["kind"] == "catalog"
+        neon = model(client, "gemini", "gemini-4-neon")["capacity"]
+        assert neon["budget_semantics"] == "shared"
+        assert neon["available_input_tokens"] == 990_000
+        assert neon["max_output_tokens"] == 63_000
+        assert neon["sources"]["max_output_tokens"]["kind"] == "provider"
 
 
 def test_anthropic_cache_survives_restart_expires_and_invalidates(

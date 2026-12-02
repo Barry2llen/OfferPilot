@@ -25,7 +25,7 @@ class ModelConnection:
 
     base_url: str | None
     api_key: str | None = field(repr=False)
-    official_api: Literal["openai", "anthropic", "gemini"] | None = None
+    official_api: Literal["openai", "anthropic", "gemini", "deepseek"] | None = None
     api_version: str | None = None
     vertexai: bool | None = None
     project: str | None = None

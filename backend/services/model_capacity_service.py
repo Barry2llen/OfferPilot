@@ -36,6 +36,32 @@ class _CatalogEntry:
 
 # Each ID is scoped to the named native API and the generation method this app uses.
 _CATALOG = {
+    **{
+        ("openai", model_id): _CatalogEntry(
+            CapacityLimits(
+                context_window_tokens=1_050_000,
+                max_input_tokens=922_000,
+                max_output_tokens=128_000,
+            ),
+            "shared",
+            f"https://developers.openai.com/api/docs/models/{model_id}",
+        )
+        for model_id in ("gpt-6.2-astra", "gpt-6.2-sol")
+    },
+    **{
+        ("openai", model_id): _CatalogEntry(
+            CapacityLimits(context_window_tokens=1_050_000, max_output_tokens=128_000),
+            "shared",
+            f"https://developers.openai.com/api/docs/models/{model_id}",
+        )
+        for model_id in (
+            "gpt-6.1-terra",
+            "gpt-6.1-sol",
+            "gpt-6-astra",
+            "gpt-6-sol",
+            "gpt-6-luna",
+        )
+    },
     ("openai", "gpt-4o-mini-2024-07-18"): _CatalogEntry(
         CapacityLimits(context_window_tokens=128_000, max_output_tokens=16_384),
         "shared",
@@ -46,11 +72,39 @@ _CATALOG = {
         "shared",
         "https://developers.openai.com/api/docs/models/gpt-4.1-mini",
     ),
+    **{
+        ("anthropic", model_id): _CatalogEntry(
+            CapacityLimits(context_window_tokens=1_000_000, max_output_tokens=128_000),
+            "shared",
+            f"https://platform.claude.com/docs/en/models/{model_id.removeprefix('claude-')}/overview",
+        )
+        for model_id in (
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+        )
+    },
     ("anthropic", "claude-haiku-4-5-20251001"): _CatalogEntry(
         CapacityLimits(context_window_tokens=200_000, max_output_tokens=64_000),
         "shared",
         "https://platform.claude.com/docs/en/models/haiku-4-5/overview",
     ),
+    # The Google GenAI GenerateContent path uses the regular single-call limit.
+    **{
+        ("gemini", model_id): _CatalogEntry(
+            CapacityLimits(context_window_tokens=1_048_576, max_output_tokens=65_536),
+            "shared",
+            f"https://aistudio.google.com/docs/models/{model_id}",
+        )
+        for model_id in (
+            "gemini-4-carbon",
+            "gemini-4-neon",
+            "gemini-4-hydrogen",
+            "gemini-4-argon",
+        )
+    },
     **{
         ("gemini", model_id): _CatalogEntry(
             CapacityLimits(max_input_tokens=1_048_576, max_output_tokens=65_536),
@@ -65,6 +119,14 @@ _CATALOG = {
             "gemini-3.8-flash",
         )
     },
+    **{
+        ("deepseek", model_id): _CatalogEntry(
+            CapacityLimits(context_window_tokens=1_048_576, max_output_tokens=393_216),
+            "shared",
+            "https://api-docs.deepseek.com/api/list-models/",
+        )
+        for model_id in ("deepseek-flash", "deepseek-v4-pro")
+    },
 }
 _ALIASES = {
     ("openai", "gpt-4o-mini"): "gpt-4o-mini-2024-07-18",
@@ -73,6 +135,9 @@ _ALIASES = {
     # The Gemini model guide documents this legacy routing alias.
     ("gemini", "gemini-2.5-flash"): "gemini-3.5-flash-lite",
     ("gemini", "gemini-2.5-pro"): "gemini-3.8-flash",
+    # Models & Pricing confirms these retired IDs still route to DeepSeek Flash.
+    ("deepseek", "deepseek-v4-flash"): "deepseek-flash",
+    ("deepseek", "deepseek-v4-flash-vision-exp"): "deepseek-flash",
 }
 
 
@@ -146,6 +211,15 @@ class ModelCapacityService:
         observed = cached.observed_at if cached else None
         cached_limits = cached if observed and now - observed <= _STALE_FOR else None
         catalog = _catalog_entry(connection.official_api, selection.model_name)
+        # Gemini 4 discovery may report the long-decode limit. Use the regular
+        # output limit whenever the metadata exceeds what this adapter supports.
+        max_gemini_output = (
+            catalog.limits.max_output_tokens
+            if connection.official_api == "gemini"
+            and catalog
+            and catalog.semantics == "shared"
+            else None
+        )
         sources: dict[str, CapacitySource] = {}
 
         def provider_source(key: str) -> None:
@@ -172,6 +246,11 @@ class ModelCapacityService:
             elif (
                 cached_limits
                 and (value := getattr(cached_limits.limits, field)) is not None
+                and not (
+                    field == "max_output_tokens"
+                    and max_gemini_output is not None
+                    and value > max_gemini_output
+                )
             ):
                 provider_source(field)
                 resolved[field] = value
