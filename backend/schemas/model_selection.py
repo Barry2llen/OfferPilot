@@ -1,9 +1,14 @@
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
-from .model_provider import ModelProvider, ModelProviderResponse
+from .model_capacity import (
+    CapacityDiscovery,
+    ModelCapacityOverrides,
+    ModelCapacityResponse,
+)
+from .model_provider import ModelConnection, ModelProvider, ModelProviderResponse
 
 
 class ThinkingSettings(BaseModel):
@@ -104,6 +109,8 @@ def validate_model_options(
         "callbacks",
         "max_retries",
         "timeout",
+        "context_window_tokens_override",
+        "max_input_tokens_override",
         "google_api_key",
         "openai_api_key",
     }
@@ -191,7 +198,9 @@ def google_extra_params(extra: dict[str, Any]) -> dict[str, Any]:
     return {name: getattr(validated, name) for name in validated.model_fields_set}
 
 
-class ModelSelection(BaseModel):
+class ModelSelection(ModelCapacityOverrides):
+    _prepared_connection: ModelConnection | None = PrivateAttr(default=None)
+
     id: int | None = None
     provider: ModelProvider
     model_name: str
@@ -199,6 +208,9 @@ class ModelSelection(BaseModel):
     api_mode: Literal["auto", "responses", "chat_completions"] = "auto"
     thinking: ThinkingSettings | None = None
     extra_params: dict[str, Any] = Field(default_factory=dict)
+    capacity_discovery: CapacityDiscovery | None = Field(
+        default=None, exclude=True, repr=False
+    )
 
     @model_validator(mode="after")
     def validate_options(self) -> "ModelSelection":
@@ -208,7 +220,7 @@ class ModelSelection(BaseModel):
         return self
 
 
-class ModelSelectionCreate(BaseModel):
+class ModelSelectionCreate(ModelCapacityOverrides):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -252,7 +264,7 @@ class ModelSelectionCreate(BaseModel):
     )
 
 
-class ModelSelectionUpdate(BaseModel):
+class ModelSelectionUpdate(ModelCapacityOverrides):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -301,7 +313,7 @@ class ModelSelectionUpdate(BaseModel):
     )
 
 
-class ModelSelectionResponse(BaseModel):
+class ModelSelectionResponse(ModelCapacityOverrides):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -316,6 +328,21 @@ class ModelSelectionResponse(BaseModel):
                     "model_name": "gpt-4o-mini",
                     "supports_image_input": True,
                     "context_window_tokens": 128000,
+                    "context_window_tokens_override": None,
+                    "max_input_tokens_override": None,
+                    "capacity": {
+                        "context_window_tokens": 128000,
+                        "max_input_tokens": None,
+                        "max_output_tokens": 16384,
+                        "budget_semantics": "shared",
+                        "sources": {"context_window_tokens": {"kind": "catalog"}},
+                        "discovery_status": "unsupported",
+                        "last_checked_at": None,
+                        "uses_stale_cache": False,
+                        "fallback_context_window_tokens": None,
+                        "available_input_tokens": 98000,
+                        "budget_error": None,
+                    },
                 }
             ]
         }
@@ -331,8 +358,12 @@ class ModelSelectionResponse(BaseModel):
         examples=[True],
     )
     context_window_tokens: int = Field(
-        description="Resolved maximum context window for this model in tokens.",
+        description="Legacy numeric projection of the shared window or global default. Use capacity for the actual constraints and input budget.",
         examples=[128000],
+        deprecated=True,
+    )
+    capacity: ModelCapacityResponse = Field(
+        description="Resolved capacity and Supervisor budget."
     )
     api_mode: Literal["auto", "responses", "chat_completions"] = Field(
         default="auto", description="OpenAI API protocol."

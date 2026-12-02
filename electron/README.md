@@ -201,6 +201,13 @@ Set `OFFER_PILOT_RUNTIME_DIR` to select an isolated root: backend files live at
 that root and Electron user data/logs at its `electron/` subdirectory. This is
 used by packaged-app verification and leaves the default paths unchanged.
 
+The packaged backend upgrades the configured database when it starts. Existing
+model selections get empty capacity overrides and discovery caches. In Model
+Settings, save or refresh an Anthropic or Gemini Developer API model to query
+its capacity for the selected connection. Inference reads the locally saved
+capacity, and the fallback settings continue to come from `config.yaml`.
+[Supervisor context compaction](../backend/docs/context-compaction.md)
+
 Application-owned terminal output and new logs use UTF-8. Python development,
 packaged and build processes receive `PYTHONUTF8=1`,
 `PYTHONIOENCODING=utf-8:backslashreplace` and `PYTHONUNBUFFERED=1`; backend

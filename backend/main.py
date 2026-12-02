@@ -15,7 +15,7 @@ from agent.agents.supervisor import (
     get_supervisor_tools,
 )
 from agent.checkpointers import DatabaseCheckpointer
-from agent.compaction import DatabaseCompactionModelResolver
+from agent.compaction import DatabaseCompactionModelResolver, DefaultContextBudgetPolicy
 from agent.interactions import InteractionError
 from agent.tools.analysis import AnalysisToolDependencies
 from api import (
@@ -63,6 +63,9 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         install_windows_connection_reset_filter()
         app.state.config = target_config
+        app.state.context_budget_policy = DefaultContextBudgetPolicy(
+            target_config.context_compaction
+        )
         app.state.database = configure_database_manager(target_config.database)
         app.state.async_database = configure_async_database_manager(
             target_config.database
@@ -97,6 +100,7 @@ def create_app(
             checkpointer=app.state.checkpointer,
             config=target_config,
             tools=supervisor_tools,
+            context_budget_policy=app.state.context_budget_policy,
             compaction_model_resolver=DatabaseCompactionModelResolver(
                 app.state.database
             ),

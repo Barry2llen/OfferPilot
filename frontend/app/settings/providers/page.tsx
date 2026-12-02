@@ -32,7 +32,7 @@ const EMPTY_SELECTIONS: ModelSelectionResponse[] = [];
 
 export default function ProvidersPage() {
   const { t } = useTranslation();
-  const { data, loading, error, refetch } = useAsyncData<ModelConfigData>(
+  const { data, loading, error, refetch, refresh } = useAsyncData<ModelConfigData>(
     async () => {
       const [providers, selections] = await Promise.all([
         modelProvidersApi.list(),
@@ -336,6 +336,12 @@ export default function ProvidersPage() {
           initial={editingSelection ?? undefined}
           providers={providers}
           defaultProviderName={defaultProviderName}
+          selections={selections}
+          onRefreshCapacity={async (id) => {
+            const updated = await modelSelectionsApi.refreshCapacity(id);
+            refresh();
+            return updated;
+          }}
           onSubmit={handleSelectionSubmit}
           onCancel={() => setSelectionDrawerOpen(false)}
           submitting={selectionSubmitting}

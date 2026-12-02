@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ModelProviderResponse, ModelSelectionResponse, ThinkingSettings } from "@/app/lib/api/types";
+import type { ModelCapacity, ModelProviderResponse, ModelSelectionResponse, ThinkingSettings } from "@/app/lib/api/types";
 import i18n from "@/app/lib/i18n";
 import SelectionForm from "./selection-form";
 
@@ -15,11 +15,14 @@ const providers: ModelProviderResponse[] = [
   "OpenAI", "OpenAI Compatible", "Google", "DeepSeek", "Anthropic",
 ].map((provider) => ({ provider, name: provider, base_url: null, has_api_key: false }));
 
-function renderForm(provider: string, initial?: ModelSelectionResponse) {
+function renderForm(provider: string, initial?: ModelSelectionResponse, options?: {
+  selections?: ModelSelectionResponse[];
+  onRefreshCapacity?: (id: number) => Promise<ModelSelectionResponse>;
+}) {
   const onSubmit = vi.fn().mockResolvedValue(undefined);
   const { container } = render(
     <SelectionForm providers={providers} defaultProviderName={provider} initial={initial}
-      onSubmit={onSubmit} onCancel={() => {}} submitting={false} />,
+      onSubmit={onSubmit} onCancel={() => {}} submitting={false} {...options} />,
   );
   fireEvent.click(screen.getByText(i18n.t("settings.advancedTab")));
   if (!initial) {
@@ -55,6 +58,83 @@ function selection(provider: string, thinking?: ThinkingSettings | null): ModelS
 }
 
 afterEach(cleanup);
+
+function capacity(values: Partial<ModelCapacity> = {}): ModelCapacity {
+  return {
+    context_window_tokens: 80_000,
+    max_input_tokens: null,
+    max_output_tokens: 16_384,
+    budget_semantics: "shared",
+    sources: { context_window_tokens: { kind: "override", updated_at: null } },
+    discovery_status: "available",
+    last_checked_at: "2026-12-02T01:00:00Z",
+    uses_stale_cache: false,
+    fallback_context_window_tokens: null,
+    available_input_tokens: 50_000,
+    budget_error: null,
+    ...values,
+  };
+}
+
+describe.each(["en-US", "zh-CN"])("capacity settings in %s", (locale) => {
+  beforeEach(async () => { await i18n.changeLanguage(locale); });
+
+  it("keeps untouched fields omitted and sends null after clearing an override", async () => {
+    const initial = {
+      ...selection("OpenAI"),
+      capacity: capacity(),
+      context_window_tokens_override: 80_000,
+    };
+    const { submit } = renderForm("OpenAI", initial);
+    const window = screen.getByRole("spinbutton", { name: i18n.t("settings.capacityWindowOverride") }) as HTMLInputElement;
+    expect(window.value).toBe("80000");
+    expect((await submit()).context_window_tokens_override).toBeUndefined();
+    fireEvent.change(window, { target: { value: "" } });
+    expect((await submit()).context_window_tokens_override).toBeNull();
+    expect(screen.getByText("50,000")).toBeTruthy();
+  });
+
+  it("changes the displayed model immediately and ignores a late refresh for the prior identity", async () => {
+    const initial = {
+      ...selection("OpenAI"),
+      capacity: capacity(),
+      context_window_tokens_override: 80_000,
+    };
+    const other = {
+      ...selection("Google"),
+      id: 2,
+      capacity: capacity({
+        budget_semantics: "separate",
+        context_window_tokens: null,
+        max_input_tokens: 76_000,
+        available_input_tokens: 66_000,
+      }),
+    };
+    let resolveRefresh!: (response: ModelSelectionResponse) => void;
+    const onRefreshCapacity = vi.fn(() => new Promise<ModelSelectionResponse>((resolve) => {
+      resolveRefresh = resolve;
+    }));
+    const { submit } = renderForm("OpenAI", initial, { onRefreshCapacity, selections: [initial, other] });
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("settings.capacityRefresh") }));
+    expect(onRefreshCapacity).toHaveBeenCalledWith(initial.id);
+    chooseOption(screen.getByRole("combobox", { name: i18n.t("settings.modelProvider") }), "Google");
+    const independent = screen.getByRole("spinbutton", { name: i18n.t("settings.capacityInputOverride") });
+    fireEvent.change(independent, { target: { value: "73000" } });
+    expect(screen.getByText("66,000")).toBeTruthy();
+    resolveRefresh({ ...initial, capacity: capacity({ available_input_tokens: 56_000 }) });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: i18n.t("settings.capacityRefresh") })).toBeTruthy();
+    });
+    expect(screen.queryByText("56,000")).toBeNull();
+    const saved = await submit();
+    expect(saved.max_input_tokens_override).toBe(73_000);
+    expect(saved.context_window_tokens_override).toBeUndefined();
+    fireEvent.change(screen.getByRole("textbox", { name: i18n.t("settings.modelName") }), { target: { value: "unsaved" } });
+    expect(screen.queryByText("66,000")).toBeNull();
+    expect(screen.getByText(i18n.t("settings.capacityAfterSave"))).toBeTruthy();
+    expect((await submit()).max_input_tokens_override).toBeUndefined();
+  });
+});
 
 describe.each(["en-US", "zh-CN"])("nullable thinking settings in %s", (locale) => {
   beforeEach(async () => { await i18n.changeLanguage(locale); });

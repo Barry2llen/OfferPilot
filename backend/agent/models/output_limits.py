@@ -3,11 +3,19 @@
 from copy import deepcopy
 from typing import Any
 
-from schemas.model_selection import ModelSelection, google_extra_params
+from langchain_anthropic.chat_models import (
+    _FALLBACK_MAX_OUTPUT_TOKENS,
+    _get_default_model_profile,
+)
+from langchain_openai.chat_models.base import _model_prefers_responses_api
 
-_OPENAI_PROVIDERS = {"openai", "openai compatible", "openai-compatible"}
+from schemas.model_provider import ModelConnection
+from schemas.model_selection import ModelSelection, google_extra_params
+from utils.model_connection import OPENAI_PROVIDERS
+
 _OPENAI_LIMITS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 _ANTHROPIC_LIMITS = ("max_tokens", "max_tokens_to_sample")
+_GOOGLE_LIMITS = ("max_output_tokens", "maxOutputTokens")
 
 
 class OutputLimitError(ValueError):
@@ -15,7 +23,7 @@ class OutputLimitError(ValueError):
 
 
 def _native_limit_keys(provider: str) -> tuple[str, ...]:
-    if provider in _OPENAI_PROVIDERS or provider == "deepseek":
+    if provider in OPENAI_PROVIDERS or provider == "deepseek":
         return _OPENAI_LIMITS
     if provider == "anthropic":
         return _ANTHROPIC_LIMITS
@@ -32,6 +40,11 @@ def configured_output_limit(selection: ModelSelection) -> int | None:
     provider = selection.provider.provider.lower()
     raw = selection.extra_params
     if provider == "google":
+        for fields in (raw, raw.get("generationConfig"), raw.get("generation_config")):
+            if isinstance(fields, dict):
+                for key in _GOOGLE_LIMITS:
+                    if fields.get(key) is not None:
+                        _positive_limit(key, fields[key])
         params = google_extra_params(raw)
         value = params.get("max_output_tokens")
         return None if value is None else _positive_limit("max_output_tokens", value)
@@ -55,6 +68,64 @@ def configured_output_limit(selection: ModelSelection) -> int | None:
     return min(limits, default=None)
 
 
+def minimum_output_limit(selection: ModelSelection, connection: ModelConnection) -> int:
+    if selection.provider.provider.lower() not in OPENAI_PROVIDERS:
+        return 1
+    if selection.api_mode == "responses" or (
+        selection.api_mode == "auto"
+        and (
+            connection.output_version == "responses/v1"
+            or _model_prefers_responses_api(selection.model_name)
+            or any(
+                selection.extra_params.get(key) is not None
+                for key in (
+                    "context_management",
+                    "include",
+                    "reasoning",
+                    "text",
+                    "truncation",
+                )
+            )
+        )
+    ):
+        return 16
+    return 1
+
+
+def main_output_limit(
+    selection: ModelSelection,
+    connection: ModelConnection,
+    reserve: int,
+    capability: int | None,
+) -> int | None:
+    provider = selection.provider.provider.lower()
+    explicit = configured_output_limit(selection)
+    if explicit is None and provider != "google" and not _native_limit_keys(provider):
+        return None
+    minimum = minimum_output_limit(selection, connection)
+    if explicit is not None:
+        limit = explicit
+    else:
+        limit = max(reserve, minimum)
+        if provider == "anthropic":
+            profile = _get_default_model_profile(selection.model_name)
+            limit = _positive_limit(
+                "max_tokens",
+                profile.get("max_output_tokens", _FALLBACK_MAX_OUTPUT_TOKENS),
+            )
+        if capability is not None:
+            limit = min(limit, capability)
+    if limit < minimum:
+        raise OutputLimitError(
+            f"The output limit must be at least {minimum} for the selected API."
+        )
+    if capability is not None and limit > capability:
+        raise OutputLimitError(
+            f"The requested output limit {limit} exceeds the model maximum of {capability}."
+        )
+    return limit
+
+
 def provider_extra_params(selection: ModelSelection) -> dict[str, Any]:
     provider = selection.provider.provider.lower()
     limit = configured_output_limit(selection)
@@ -69,19 +140,20 @@ def provider_extra_params(selection: ModelSelection) -> dict[str, Any]:
     return params
 
 
-def summary_output_selection(selection: ModelSelection, limit: int) -> ModelSelection:
-    """Apply the summary ceiling to the same native fields used in chat requests."""
-    limit = _positive_limit("Summary generation limit", limit)
+def _with_output_limit(
+    selection: ModelSelection, limit: int, *, summary: bool
+) -> ModelSelection:
+    limit = _positive_limit("Generation limit", limit)
     provider = selection.provider.provider.lower()
     params = deepcopy(selection.extra_params)
     thinking = selection.thinking
     if provider == "google":
-        for key in (
-            "max_output_tokens",
-            "maxOutputTokens",
-            "candidate_count",
-            "candidateCount",
-        ):
+        fields = (
+            (*_GOOGLE_LIMITS, "candidate_count", "candidateCount")
+            if summary
+            else _GOOGLE_LIMITS
+        )
+        for key in fields:
             params.pop(key, None)
             for container in ("generationConfig", "generation_config"):
                 nested = params.get(container)
@@ -89,7 +161,8 @@ def summary_output_selection(selection: ModelSelection, limit: int) -> ModelSele
                     nested.pop(key, None)
         params["max_output_tokens"] = limit
     elif keys := _native_limit_keys(provider):
-        params.pop("n", None)
+        if summary:
+            params.pop("n", None)
         for key in keys:
             params.pop(key, None)
         thinking_budget = _anthropic_thinking_budget(selection)
@@ -107,6 +180,23 @@ def summary_output_selection(selection: ModelSelection, limit: int) -> ModelSele
             "The summary provider does not have a supported generation-limit adapter."
         )
     return selection.model_copy(update={"extra_params": params, "thinking": thinking})
+
+
+def main_output_selection(
+    selection: ModelSelection, limit: int, connection: ModelConnection
+) -> ModelSelection:
+    prepared = (
+        selection.model_copy(deep=True)
+        if configured_output_limit(selection) is not None
+        else _with_output_limit(selection, limit, summary=False)
+    )
+    prepared._prepared_connection = connection
+    return prepared
+
+
+def summary_output_selection(selection: ModelSelection, limit: int) -> ModelSelection:
+    """Apply the ceiling to the same native fields used in chat requests."""
+    return _with_output_limit(selection, limit, summary=True)
 
 
 def summary_thinking_reserve(selection: ModelSelection) -> int:

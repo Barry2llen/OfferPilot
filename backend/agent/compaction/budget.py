@@ -1,83 +1,86 @@
 from __future__ import annotations
 
 from schemas.config.base import ContextCompactionConfig
+from schemas.model_provider import ModelConnection
 from schemas.model_selection import ModelSelection
+from services.model_capacity_service import ModelCapacityService, ResolvedModelCapacity
 from utils.logger import logger
+from utils.model_connection import resolve_model_connection
 
-from ..models.output_limits import configured_output_limit
+from ..models.output_limits import main_output_limit
 from .models import ContextBudget
 from .protocols import ContextBudgetPolicy
 
 
-class DefaultContextBudgetPolicy(ContextBudgetPolicy):
-    """Resolve model-specific windows into a safe input budget."""
+def model_budget_error(selection: ModelSelection) -> str:
+    return f"Invalid model context budget for {selection.provider.name}/{selection.model_name}"
 
-    def __init__(self, config: ContextCompactionConfig) -> None:
+
+class DefaultContextBudgetPolicy(ContextBudgetPolicy):
+    """Freeze the capacity and output settings used to budget one main request."""
+
+    def __init__(
+        self,
+        config: ContextCompactionConfig,
+        capacity_service: ModelCapacityService | None = None,
+    ) -> None:
         self.config = config
+        self.capacity_service = capacity_service or ModelCapacityService(config)
 
     def resolve(self, model_selection: ModelSelection) -> ContextBudget:
-        output_limit = configured_output_limit(model_selection)
+        connection = resolve_model_connection(model_selection)
+        return self.prepare(
+            model_selection,
+            connection,
+            self.capacity_service.resolve(model_selection, connection),
+        )
+
+    def prepare(
+        self,
+        selection: ModelSelection,
+        connection: ModelConnection,
+        capacity: ResolvedModelCapacity,
+    ) -> ContextBudget:
+        output_limit = self.request_output_limit(selection, connection, capacity)
         budget = ContextBudget(
-            max_context_tokens=self.resolve_max_context_tokens(model_selection),
+            max_context_tokens=capacity.limits.context_window_tokens,
             reserved_output_tokens=max(
                 self.config.reserved_output_tokens, output_limit or 0
             ),
             safety_margin_tokens=self.config.safety_margin_tokens,
             trigger_input_ratio=self.config.trigger_input_ratio,
             target_input_ratio=self.config.target_input_ratio,
+            capacity=capacity,
+            request_output_limit=output_limit,
+            connection=connection,
         )
-        provider = getattr(model_selection, "provider", None)
         logger.debug(
-            lambda: (
-                "Compaction budget resolved: "
-                f"provider={getattr(provider, 'provider', 'unknown')}, "
-                f"model={getattr(model_selection, 'model_name', 'unknown')}, "
-                f"max_context={budget.max_context_tokens}, "
-                f"output_limit={output_limit}, output_reserve={budget.reserved_output_tokens}, "
-                f"safety_margin={budget.safety_margin_tokens}, "
-                f"hard={budget.available_input_tokens}, trigger={budget.trigger_input_tokens}, "
-                f"target={budget.target_input_tokens}."
-            )
+            "Compaction budget resolved: connection={}, model={}, semantics={}, output_limit={}, "
+            "output_reserve={}, safety_margin={}, hard={}, trigger={}, target={}",
+            selection.provider.name,
+            selection.model_name,
+            capacity.budget_semantics,
+            output_limit,
+            budget.reserved_output_tokens,
+            budget.safety_margin_tokens,
+            budget.available_input_tokens,
+            budget.trigger_input_tokens,
+            budget.target_input_tokens,
         )
         return budget
 
-    def resolve_summary_input_limit(
-        self, model_selection: ModelSelection, output_limit: int
-    ) -> int:
-        return (
-            self.resolve_max_context_tokens(model_selection)
-            - output_limit
-            - self.config.safety_margin_tokens
+    def request_output_limit(
+        self,
+        selection: ModelSelection,
+        connection: ModelConnection,
+        capacity: ResolvedModelCapacity,
+    ) -> int | None:
+        return main_output_limit(
+            selection,
+            connection,
+            self.config.reserved_output_tokens,
+            capacity.limits.max_output_tokens,
         )
-
-    def resolve_max_context_tokens(self, model_selection: ModelSelection) -> int:
-        model_name = str(getattr(model_selection, "model_name", "") or "")
-        provider = getattr(model_selection, "provider", None)
-        provider_name = str(getattr(provider, "provider", "") or "")
-        provider_config_name = str(getattr(provider, "name", "") or "")
-        windows = self.config.model_context_windows
-
-        for key in (
-            f"{provider_name}:{model_name}",
-            f"{provider_name.lower()}:{model_name}",
-            f"{provider_config_name}:{model_name}",
-            model_name,
-        ):
-            if key and key in windows:
-                logger.debug(
-                    lambda: (
-                        "Compaction context window matched configured key: "
-                        f"key={key}, window={windows[key]}."
-                    )
-                )
-                return windows[key]
-        logger.debug(
-            lambda: (
-                "Compaction context window fell back to default: "
-                f"window={self.config.default_max_context_tokens}."
-            )
-        )
-        return self.config.default_max_context_tokens
 
 
 __all__ = ["DefaultContextBudgetPolicy"]

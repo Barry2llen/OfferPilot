@@ -1,6 +1,14 @@
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base
@@ -16,6 +24,14 @@ class ModelSelectionORM(Base):
             "provider_name",
             "model_name",
             name="uq_tb_model_selection_provider_name_model_name",
+        ),
+        CheckConstraint(
+            "context_window_tokens_override > 0",
+            name="ck_model_selection_context_window_positive",
+        ),
+        CheckConstraint(
+            "max_input_tokens_override > 0",
+            name="ck_model_selection_max_input_positive",
         ),
     )
 
@@ -34,6 +50,11 @@ class ModelSelectionORM(Base):
     api_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
     thinking: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     extra_params: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    context_window_tokens_override: Mapped[int | None] = mapped_column(Integer)
+    max_input_tokens_override: Mapped[int | None] = mapped_column(Integer)
+    capacity_discovery: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON(none_as_null=True)
+    )
 
     provider: Mapped[ModelProviderORM] = relationship(
         back_populates="model_selections",

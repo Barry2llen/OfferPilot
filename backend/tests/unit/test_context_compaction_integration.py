@@ -6,6 +6,7 @@ from typing import Literal
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
@@ -25,6 +26,7 @@ from agent.compaction import (
     ContextBudget,
     ContextCompactionError,
     ContextCompactionSummary,
+    DatabaseCompactionModelResolver,
     DefaultContextBudgetPolicy,
     PipelineCompactor,
     build_supervisor_compactor,
@@ -40,14 +42,21 @@ from agent.interactions import (
     interaction_context,
 )
 from agent.models.chat import load_chat_model
-from agent.models.output_limits import summary_output_selection
+from agent.models.output_limits import configured_output_limit, summary_output_selection
+from agent.models.structured import structured_output_overhead
 from db.engine import DatabaseManager
-from db.repositories import ChatFileRepository, ChatThreadFileRepository
+from db.repositories import (
+    ChatFileRepository,
+    ChatThreadFileRepository,
+    ModelSelectionRepository,
+)
 from exceptions import ModelCallExecutionError
+from main import create_app
 from schemas.config import Config, ContextCompactionConfig
 from schemas.model_provider import ModelProvider
 from schemas.model_selection import ModelSelection, ThinkingSettings
 from services.chat_file_service import ChatFileService, UploadedChatFile
+from services.model_selection_service import ModelSelectionService
 from utils.chat_attachment_content import ATTACHMENT_LAYOUT_KEY, attachment_content
 
 
@@ -133,9 +142,15 @@ def install_summary_model(
     monkeypatch: pytest.MonkeyPatch, model: FakeSummaryModel
 ) -> None:
     def load(
-        selection: ModelSelection, schema: type, *, disable_streaming: bool
+        selection: ModelSelection,
+        schema: type,
+        *,
+        disable_streaming: bool,
+        disable_retries: bool,
     ) -> FakeSummaryModel:
-        assert schema is ContextCompactionSummary and disable_streaming
+        assert (
+            schema is ContextCompactionSummary and disable_streaming and disable_retries
+        )
         assert 0 < int(selection.extra_params["max_tokens"]) <= 4000
         return model
 
@@ -628,7 +643,19 @@ async def test_runtime_preparation_refreshes_after_user_retry_and_for_next_infer
     assert resolved == models
     assert budgets == list(zip(models, (97_000, 13_000, 98_000), strict=True))
     assert len(fake_summary.inputs) == 1
-    assert [item[0] for item in actual] == [models[0], models[0], models[1], models[2]]
+    assert [item[0].model_name for item in actual] == [
+        "first",
+        "first",
+        "second",
+        "third",
+    ]
+    assert [configured_output_limit(item[0]) for item in actual] == [
+        21_000,
+        21_000,
+        22_000,
+        20_000,
+    ]
+    assert models[2].extra_params == {}
     assert actual[0] == actual[1]
     assert prompts == [
         (model.model_name, prompt) for model, prompt, _, _ in (actual[0], *actual[2:])
@@ -883,7 +910,17 @@ async def test_snapshot_reuses_summarized_attachment_duplicate_with_exact_copy(
     assert result.applied_layers == ("historical_attachments", "auto_compact")
     assert len(result.model_messages) == 2 and result.model_messages[-1] == newer
     assert json.loads(str(summarizer.inputs[0][1].content)) == [
-        {"role": "human", "content": old_text}
+        {
+            "role": "human",
+            "content": old_text,
+            "attachment_refs": [
+                {
+                    "file_id": upload.attachments[0].file_id,
+                    "original_filename": "evidence.txt",
+                    "injection_mode": "text",
+                }
+            ],
+        }
     ]
     snapshot = result.build_snapshot()
     follow_up = HumanMessage(content="Continue.", id="follow-up")
@@ -1033,3 +1070,362 @@ async def test_unsupported_summary_adapter_falls_back_without_a_provider_call(
         for warning in result.warnings
     )
     assert not result.auto_compacted and not provider.inputs
+
+
+def _save_capacity_models(
+    client: TestClient, main_window: int, summary_window: int
+) -> tuple[int, int]:
+    response = client.post(
+        "/model-providers",
+        json={
+            "provider": "OpenAI Compatible",
+            "name": "capacity-test",
+            "api_key": "fake",
+            "base_url": "https://provider.invalid/v1",
+        },
+    )
+    assert response.status_code == 200
+    ids = []
+    for name, window in (("main", main_window), ("summary", summary_window)):
+        response = client.post(
+            "/model-selections",
+            json={
+                "provider_name": "capacity-test",
+                "model_name": name,
+                "context_window_tokens_override": window,
+            },
+        )
+        assert response.status_code == 200, response.text
+        ids.append(response.json()["id"])
+    assert (
+        client.patch(
+            "/context-compaction-settings", json={"model_selection_id": ids[1]}
+        ).status_code
+        == 200
+    )
+    return ids[0], ids[1]
+
+
+def _read_selected_model(
+    database: DatabaseManager, selection_id: int
+) -> ModelSelection:
+    with database.session_scope() as session:
+        selected = ModelSelectionService(ModelSelectionRepository(session)).get_by_id(
+            selection_id
+        )
+        assert selected is not None
+        return selected
+
+
+async def test_attachment_constraints_follow_their_message_into_an_accepted_summary(
+    temporary_app_config: Config,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = ContextCompactionConfig(
+        keep_recent_turns=0,
+        reserved_output_tokens=200,
+        safety_margin_tokens=80,
+        summary_max_tokens=1200,
+    )
+    config = temporary_app_config.model_copy(update={"context_compaction": settings})
+    app = create_app(config)
+    seen: list[list[BaseMessage]] = []
+    summarized_records: list[dict] = []
+
+    class BusinessModel:
+        def bind_tools(self, tools):
+            return self
+
+        async def ainvoke(self, messages):
+            seen.append(list(messages))
+            return AIMessage(content="Received")
+
+    class AttachmentSummary:
+        async def ainvoke(self, messages, *, max_repair_attempts):
+            assert max_repair_attempts == 0
+            assert "attachment_refs" in messages[0].content
+            summarized_records.extend(json.loads(messages[1].content))
+            affected = [
+                item for item in summarized_records if item["content"] == "这份附件作废"
+            ]
+            return summary().model_copy(
+                update={
+                    "key_context_and_constraints": [
+                        f"{item['attachment_refs'][0]['file_id']} {item['attachment_refs'][0]['original_filename']} {item['content']}"
+                        for item in affected
+                    ],
+                }
+            )
+
+    monkeypatch.setattr(
+        "agent.graphs.model_call.load_chat_model", lambda _: BusinessModel()
+    )
+    monkeypatch.setattr(
+        "agent.compaction.layers.auto.load_structured_model",
+        lambda *_, **__: AttachmentSummary(),
+    )
+
+    with TestClient(app) as client:
+        main_id, _ = _save_capacity_models(client, 4_000, 22_000)
+        database = app.state.database
+        main = _read_selected_model(database, main_id)
+        with database.session_scope() as session:
+            file_service = ChatFileService(
+                ChatFileRepository(session),
+                ChatThreadFileRepository(session),
+                config.chat_file_upload_dir,
+            )
+            upload = file_service.prepare_prompt(
+                thread_id="attachment-pairs",
+                selection=main,
+                prompt="附件原始证据",
+                uploaded_files=[
+                    UploadedChatFile("A.txt", "text/plain", b"complete evidence A"),
+                    UploadedChatFile("B.txt", "text/plain", b"complete evidence B"),
+                ],
+                file_ids=[],
+            )
+            file_a, file_b = (ref.file_id for ref in upload.attachments)
+
+            def refer(text: str, files: list[str], message_id: str) -> HumanMessage:
+                return file_service.prepare_prompt(
+                    thread_id="attachment-pairs",
+                    selection=main,
+                    prompt=text,
+                    uploaded_files=[],
+                    file_ids=files,
+                ).human_message.model_copy(update={"id": message_id})
+
+            evidence = upload.human_message.model_copy(
+                update={"id": "complete-evidence"}
+            )
+            current = HumanMessage(
+                content="  按照前文约束继续核对。\n", id="current-verbatim"
+            )
+            raw = [
+                evidence,
+                refer("这份附件作废", [file_a], "discard-a"),
+                refer("这份附件作废", [file_b], "discard-b"),
+                refer("", [file_b, file_a], "empty-with-ordered-refs"),
+                HumanMessage(
+                    content=f"I only typed the identifier {file_b}", id="text-ref"
+                ),
+                AIMessage(content="historical text " * 1900, id="old-details"),
+                current,
+            ]
+        saved_history = [message.model_copy(deep=True) for message in raw]
+        supervisor = SupervisorAgent(
+            config=config,
+            checkpointer=InMemorySaver(),
+            compaction_model_resolver=DatabaseCompactionModelResolver(database),
+        ).get_agent()
+        outcome = await supervisor.ainvoke(
+            {"model": main, "messages": raw},
+            {"configurable": {"thread_id": "attachment-pairs"}},
+        )
+
+    assert len(seen) == 1
+    associated = [
+        item for item in summarized_records if item["content"] == "这份附件作废"
+    ]
+    assert [item["attachment_refs"] for item in associated] == [
+        [{"file_id": file_a, "original_filename": "A.txt", "injection_mode": "text"}],
+        [{"file_id": file_b, "original_filename": "B.txt", "injection_mode": "text"}],
+    ]
+    empty = next(item for item in summarized_records if item["content"] == "")
+    assert [ref["file_id"] for ref in empty["attachment_refs"]] == [file_b, file_a]
+    typed = next(
+        item
+        for item in summarized_records
+        if item["content"].startswith("I only typed")
+    )
+    assert "attachment_refs" not in typed
+    snapshot = outcome["context_compaction"]
+    accepted = next(
+        message
+        for message in snapshot["messages"]
+        if str(message.content).startswith(_SUMMARY_ENVELOPE)
+    )
+    constraints = json.loads(str(accepted.content).removeprefix(_SUMMARY_ENVELOPE))[
+        "key_context_and_constraints"
+    ]
+    assert constraints == [
+        f"{file_a} A.txt 这份附件作废",
+        f"{file_b} B.txt 这份附件作废",
+    ]
+    assert seen[0].count(evidence) == 1 and seen[0][-1] == current
+    layout = attachment_content(evidence)
+    assert layout and len(layout.spans) == 2
+    assert all(
+        "complete evidence" in str(layout.payload(span)) for span in layout.spans
+    )
+    assert raw == saved_history == outcome["messages"][:-1]
+
+
+@pytest.mark.parametrize("fail_first", [False, True])
+async def test_emergency_summary_and_pending_recovery_use_persisted_windows(
+    temporary_app_config: Config,
+    monkeypatch: pytest.MonkeyPatch,
+    fail_first: bool,
+) -> None:
+    settings = ContextCompactionConfig(
+        keep_recent_turns=0,
+        reserved_output_tokens=140,
+        safety_margin_tokens=75,
+        summary_max_tokens=1000,
+    )
+    config = temporary_app_config.model_copy(update={"context_compaction": settings})
+    counter = ApproximateTokenCounter()
+    current = HumanMessage(
+        content="  " + "核对原始请求" * 520 + "\n", id="emergency-current"
+    )
+    raw = [AIMessage(content="old evidence " * 1300, id="emergency-old"), current]
+    protected_tokens = await counter.acount(
+        system_prompts=(), messages=(current,), tools=()
+    )
+    raw_tokens = await counter.acount(system_prompts=(), messages=raw, tools=())
+    planned_hard = protected_tokens + 1400
+    assert protected_tokens > int(planned_hard * settings.target_input_ratio)
+    assert raw_tokens > planned_hard
+    summary_calls: list[tuple[ModelSelection, list[BaseMessage]]] = []
+    main_calls: list[list[BaseMessage]] = []
+    events: list[str] = []
+    make_oversize = fail_first
+
+    async def event(name, data, **_):
+        if name == "on_context_compaction":
+            events.append(data["phase"])
+
+    class SummaryModel:
+        def __init__(self, selection):
+            self.selection = selection
+
+        async def ainvoke(self, messages, *, max_repair_attempts):
+            assert max_repair_attempts == 0
+            summary_calls.append((self.selection, list(messages)))
+            if make_oversize:
+                return summary().model_copy(
+                    update={"current_work": "over hard limit " * 5100}
+                )
+            return summary()
+
+    class MainModel:
+        def bind_tools(self, tools):
+            return self
+
+        async def ainvoke(self, messages):
+            main_calls.append(list(messages))
+            return AIMessage(content="Verified")
+
+    def load_summary(selection, schema, *, disable_streaming, disable_retries):
+        assert (
+            schema is ContextCompactionSummary and disable_streaming and disable_retries
+        )
+        assert selection.model_name == "summary"
+        return SummaryModel(selection)
+
+    monkeypatch.setattr(
+        "agent.compaction.layers.auto.load_structured_model", load_summary
+    )
+    monkeypatch.setattr(
+        "agent.compaction.layers.auto.adispatch_custom_event_safely", event
+    )
+    monkeypatch.setattr("agent.graphs.model_call.adispatch_custom_event_safely", event)
+    monkeypatch.setattr(
+        "agent.graphs.model_call.load_chat_model", lambda _: MainModel()
+    )
+    app = create_app(config)
+    with TestClient(app) as client:
+        main_id, summary_id = _save_capacity_models(
+            client,
+            planned_hard
+            + settings.reserved_output_tokens
+            + settings.safety_margin_tokens,
+            13_000,
+        )
+        database = app.state.database
+        main = _read_selected_model(database, main_id)
+        summary_selection = _read_selected_model(database, summary_id)
+        policy = app.state.context_budget_policy
+        compactor = build_supervisor_compactor(
+            config,
+            model_resolver=DatabaseCompactionModelResolver(database),
+            budget_policy=policy,
+        )
+        supervisor = ModelCallGraph(
+            config=config,
+            context_budget_policy=policy,
+            compactor=compactor,
+        ).get_compiled_graph(checkpointer=InMemorySaver())
+        run_config: RunnableConfig = {
+            "configurable": {"thread_id": "emergency-summary"}
+        }
+
+        if fail_first:
+            with pytest.raises(ModelCallExecutionError, match="above the hard limit"):
+                await supervisor.ainvoke({"model": main, "messages": raw}, run_config)
+            pending = (await supervisor.aget_state(run_config)).values[
+                "context_compaction"
+            ]
+            assert pending["status"] == "pending_auto_compact"
+            assert len(summary_calls) == 2 and main_calls == []
+            assert summary_calls[0][0] is summary_calls[1][0]
+            assert summary_calls[0][1][0].content != summary_calls[1][1][0].content
+            assert events == ["started", "failed"]
+            response = client.put(
+                f"/model-selections/{main_id}",
+                json={
+                    "context_window_tokens_override": 2 * raw_tokens
+                    + settings.reserved_output_tokens
+                    + settings.safety_margin_tokens,
+                },
+            )
+            assert response.status_code == 200
+            main = _read_selected_model(database, main_id)
+            assert raw_tokens < policy.resolve(main).trigger_input_tokens
+
+            with pytest.raises(ModelCallExecutionError, match="above the hard limit"):
+                await supervisor.ainvoke({"model": main, "messages": []}, run_config)
+            pending = (await supervisor.aget_state(run_config)).values[
+                "context_compaction"
+            ]
+            assert pending["status"] == "pending_auto_compact"
+            assert len(summary_calls) == 4 and main_calls == []
+            assert events == ["started", "failed", "started", "failed"]
+            make_oversize = False
+            outcome = await supervisor.ainvoke(
+                {"model": main, "messages": []}, run_config
+            )
+        else:
+            outcome = await supervisor.ainvoke(
+                {"model": main, "messages": raw}, run_config
+            )
+
+    assert len(main_calls) == 1
+    actual = await counter.acount(system_prompts=(), messages=main_calls[0], tools=())
+    budget = policy.resolve(main)
+    assert actual <= budget.available_input_tokens
+    if not fail_first:
+        assert budget.target_input_tokens < actual and events == [
+            "started",
+            "completed",
+        ]
+    assert events.count("completed") == 1
+    assert len(summary_calls) == (5 if fail_first else 1)
+    for selected, request_messages in summary_calls:
+        generation_limit = configured_output_limit(selected)
+        assert generation_limit is not None
+        capacity = policy.capacity_service.resolve(summary_selection)
+        adapter_prompts, schemas = structured_output_overhead(
+            selected, ContextCompactionSummary
+        )
+        estimated = await counter.acount(
+            system_prompts=adapter_prompts,
+            messages=request_messages,
+            tools=schemas,
+        )
+        assert estimated <= capacity.input_budget(
+            generation_limit, settings.safety_margin_tokens
+        )
+    assert outcome["context_compaction"]["status"] == "complete"
+    assert outcome["messages"][:-1] == raw and main_calls[0][-1] == current

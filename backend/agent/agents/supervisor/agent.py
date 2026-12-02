@@ -6,6 +6,7 @@ from agent.compaction import (
     CompactionModelResolver,
     Compactor,
     ContextBudgetPolicy,
+    DefaultContextBudgetPolicy,
     build_supervisor_compactor,
 )
 from agent.graphs.model_call import ModelCallGraph
@@ -66,12 +67,18 @@ class SupervisorAgent(BaseAgent[State]):
     ) -> None:
         super().__init__(*args, config=config, **kwargs)
         self.tools = tools or tuple()
+        context_budget_policy = context_budget_policy or DefaultContextBudgetPolicy(
+            self.config.context_compaction
+        )
         resolved_compactor = (
             compactor
             if compactor is not None
             else build_supervisor_compactor(
                 self.config,
                 model_resolver=compaction_model_resolver,
+                budget_policy=context_budget_policy
+                if isinstance(context_budget_policy, DefaultContextBudgetPolicy)
+                else None,
             )
         )
         self._model_call_node = ModelCallGraph(
@@ -82,6 +89,7 @@ class SupervisorAgent(BaseAgent[State]):
             tools=self.tools,
             compactor=resolved_compactor,
             context_budget_policy=context_budget_policy,
+            prepare_output_limit=True,
         ).get_compiled_graph()
 
     @override

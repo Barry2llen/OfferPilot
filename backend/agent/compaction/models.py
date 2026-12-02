@@ -8,6 +8,8 @@ from langchain_core.tools import BaseTool
 from langgraph._internal._typing import StateLike
 
 from schemas.config.base import input_watermarks
+from schemas.model_provider import ModelConnection
+from services.model_capacity_service import ResolvedModelCapacity
 
 from ..base import (
     BaseAgentState,
@@ -46,16 +48,24 @@ class CompactedMessage:
 
 @dataclass(frozen=True, slots=True)
 class ContextBudget:
-    max_context_tokens: int
+    max_context_tokens: int | None
     reserved_output_tokens: int
     safety_margin_tokens: int
     trigger_input_ratio: float = 0.80
     target_input_ratio: float = 0.60
+    capacity: ResolvedModelCapacity | None = None
+    request_output_limit: int | None = None
+    connection: ModelConnection | None = field(default=None, repr=False)
     trigger_input_tokens: int = field(init=False)
     target_input_tokens: int = field(init=False)
 
     @property
     def available_input_tokens(self) -> int:
+        if self.capacity is not None:
+            return self.capacity.input_budget(
+                self.reserved_output_tokens, self.safety_margin_tokens
+            )
+        assert self.max_context_tokens is not None
         return (
             self.max_context_tokens
             - self.reserved_output_tokens
@@ -63,7 +73,9 @@ class ContextBudget:
         )
 
     def __post_init__(self) -> None:
-        if self.max_context_tokens <= 0:
+        if self.capacity is None and (
+            self.max_context_tokens is None or self.max_context_tokens <= 0
+        ):
             raise ValueError("max_context_tokens must be positive.")
         if self.reserved_output_tokens < 0:
             raise ValueError("reserved_output_tokens must be non-negative.")

@@ -134,6 +134,10 @@ MESSAGES: dict[str, dict[Locale, str]] = {
         "zh-CN": "模型上下文预算无效，请检查窗口、输出上限、预留和压缩水位。",
         "en-US": "The model context budget is invalid. Check the window, output limit, reserve, and compaction watermarks.",
     },
+    "contextBudgetInvalidFor": {
+        "zh-CN": "模型 {model} 的上下文预算无效。请在模型设置中检查容量、输出上限和安全余量。",
+        "en-US": "The context budget for {model} is invalid. Check capacity, the output limit, and the safety margin in model settings.",
+    },
     "contextToolExchangeInvalid": {
         "zh-CN": "历史工具调用与结果无法正确配对，模型请求已停止。",
         "en-US": "The model request stopped because historical tool calls and results could not be matched.",
@@ -141,6 +145,10 @@ MESSAGES: dict[str, dict[Locale, str]] = {
     "contextSummaryCapacity": {
         "zh-CN": "摘要模型的上下文窗口无法容纳这次摘要请求。",
         "en-US": "The summary request exceeds the summary model's context window.",
+    },
+    "contextSummaryCapacityFor": {
+        "zh-CN": "这次摘要请求超出了模型 {model} 的可用输入容量。",
+        "en-US": "The summary request exceeds the input capacity of {model}.",
     },
     "contextSummaryOutputLimit": {
         "zh-CN": "无法为摘要模型应用足够的生成额度，请检查压缩配置和摘要模型的输出设置。",
@@ -535,6 +543,12 @@ def _known_error_message(
         return translate("notFound", locale)
 
     for marker, key, parameter in (
+        ("Invalid model context budget for ", "contextBudgetInvalidFor", "model"),
+        (
+            "The summary input exceeds the summary model's context capacity for ",
+            "contextSummaryCapacityFor",
+            "model",
+        ),
         ("Model selection not found:", "modelSelectionNotFound", "id"),
         ("Model provider not found:", "modelProviderNotFound", "name"),
         ("Model provider already exists:", "modelProviderAlreadyExists", "name"),
@@ -558,12 +572,29 @@ def _known_error_message(
         return translate("modelProviderUnsupported", locale)
     if "selection_id is required" in lowered:
         return translate("selectionRequired", locale)
+    if locale == "zh-CN":
+        if limit := re.fullmatch(
+            r"The requested output limit (\d+) exceeds the model maximum of (\d+)\.",
+            raw,
+        ):
+            return f"请求的输出上限 {limit[1]} 超过了模型最大输出量 {limit[2]}。"
+        if limit := re.fullmatch(
+            r"The output limit must be at least (\d+) for the selected API\.", raw
+        ):
+            return f"所选 API 的输出上限至少为 {limit[1]}。"
+        if raw.endswith("must be a positive integer when configured."):
+            return (
+                raw.removesuffix(" must be a positive integer when configured.")
+                + " 必须是正整数。"
+            )
+        if raw == "max_tokens must exceed the Anthropic thinking budget.":
+            return "max_tokens 必须大于 Anthropic 的思考预算。"
     if raw.startswith("Context compaction failed:"):
         marker = "Context compaction failed:"
         return translate(
             "contextCompactionFailed",
             locale,
-            detail=_suffix(raw, marker),
+            detail=localize_error(_suffix(raw, marker), locale),
         )
     if "uploaded chat file is empty" in lowered or "uploaded file is empty" in lowered:
         return translate("emptyFile", locale)
@@ -724,6 +755,13 @@ def public_run_error(
         return localize_error("User input timed out.", locale)
     if raw.startswith("Context compaction failed:"):
         reason = _suffix(raw, "Context compaction failed:")
+        if reason.startswith(
+            (
+                "Invalid model context budget for ",
+                "The summary input exceeds the summary model's context capacity for ",
+            )
+        ):
+            return localize_error(raw, locale)
         key = next(
             (
                 key

@@ -35,10 +35,21 @@ def _upgrade_model_selection(connection: Any) -> None:
         ("api_mode", "VARCHAR(32)"),
         ("thinking", "JSON"),
         ("extra_params", "JSON"),
+        (
+            "context_window_tokens_override",
+            "INTEGER CHECK (context_window_tokens_override > 0)",
+        ),
+        ("max_input_tokens_override", "INTEGER CHECK (max_input_tokens_override > 0)"),
+        ("capacity_discovery", "JSON"),
     ):
         if name not in columns:
+            if_missing = (
+                "IF NOT EXISTS " if connection.dialect.name == "postgresql" else ""
+            )
             connection.execute(
-                text(f"ALTER TABLE tb_model_selection ADD COLUMN {name} {sql_type}")
+                text(
+                    f"ALTER TABLE tb_model_selection ADD COLUMN {if_missing}{name} {sql_type}"
+                )
             )
 
 

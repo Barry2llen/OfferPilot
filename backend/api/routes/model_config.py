@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from agent.compaction import DefaultContextBudgetPolicy
+from agent.compaction.budget import model_budget_error
 from db.repositories import (
     ContextCompactionSettingsRepository,
     ModelProviderRepository,
@@ -23,6 +24,7 @@ from schemas.context_compaction import (
     ContextCompactionSettingsResponse,
     ContextCompactionSettingsUpdate,
 )
+from schemas.model_capacity import CapacityDiscovery, ModelCapacityResponse
 from schemas.model_provider import (
     ModelProvider,
     ModelProviderCreate,
@@ -40,6 +42,8 @@ from services import (
     ModelProviderService,
     ModelSelectionService,
 )
+from utils.i18n import localize_error, request_locale
+from utils.model_connection import resolve_model_connection
 
 router = APIRouter(tags=["model-config"])
 
@@ -91,6 +95,19 @@ def _selection_response(
     if selection.id is None:
         raise ValueError("Persisted model selection id is required.")
 
+    policy: DefaultContextBudgetPolicy = request.app.state.context_budget_policy
+    connection = resolve_model_connection(selection)
+    capacity = policy.capacity_service.resolve(selection, connection)
+    available_input_tokens = None
+    budget_error = None
+    try:
+        budget = policy.prepare(selection, connection, capacity)
+        available_input_tokens = budget.available_input_tokens
+    except ValueError:
+        budget_error = localize_error(
+            model_budget_error(selection), request_locale(request)
+        )
+
     return ModelSelectionResponse(
         id=selection.id,
         provider=_provider_response(selection.provider),
@@ -99,9 +116,87 @@ def _selection_response(
         api_mode=selection.api_mode,
         thinking=selection.thinking,
         extra_params=selection.extra_params,
-        context_window_tokens=DefaultContextBudgetPolicy(
-            request.app.state.config.context_compaction
-        ).resolve_max_context_tokens(selection),
+        context_window_tokens=(
+            capacity.limits.context_window_tokens
+            or policy.config.default_max_context_tokens
+        ),
+        context_window_tokens_override=selection.context_window_tokens_override,
+        max_input_tokens_override=selection.max_input_tokens_override,
+        capacity=ModelCapacityResponse(
+            **capacity.limits.model_dump(),
+            budget_semantics=capacity.budget_semantics,
+            sources=capacity.sources,
+            discovery_status=capacity.discovery_status,
+            last_checked_at=capacity.last_checked_at,
+            uses_stale_cache=capacity.uses_stale_cache,
+            fallback_context_window_tokens=capacity.fallback_context_window_tokens,
+            available_input_tokens=available_input_tokens,
+            budget_error=budget_error,
+        ),
+    )
+
+
+def _validate_selection_output(
+    request: Request,
+    selection: ModelSelection,
+    discovery: CapacityDiscovery | None = None,
+) -> ModelSelection:
+    policy: DefaultContextBudgetPolicy = request.app.state.context_budget_policy
+    connection = resolve_model_connection(selection)
+    if discovery and discovery.fingerprint == policy.capacity_service.fingerprint(
+        selection, connection
+    ):
+        cached = selection.capacity_discovery
+        if cached is None or cached.checked_at < discovery.checked_at:
+            selection = selection.model_copy(update={"capacity_discovery": discovery})
+    capacity = policy.capacity_service.resolve(selection, connection)
+    policy.request_output_limit(selection, connection, capacity)
+    return selection
+
+
+def _selection_provider(service: ModelProviderService, name: str) -> ModelProvider:
+    provider = service.get_by_name(name)
+    if provider is None:
+        raise ModelProviderNotFoundError(f"Model provider not found: {name}")
+    return provider
+
+
+def _existing_selection(
+    service: ModelSelectionService, selection_id: int
+) -> ModelSelection:
+    selection = service.get_by_id(selection_id)
+    if selection is None:
+        raise ModelSelectionNotFoundError(f"Model selection not found: {selection_id}")
+    return selection
+
+
+def _apply_selection_update(
+    existing: ModelSelection,
+    payload: ModelSelectionUpdate,
+    provider: ModelProvider,
+) -> ModelSelection:
+    options = payload.model_dump(
+        exclude_unset=True, exclude={"provider_name", "model_name"}
+    )
+    for field in ("supports_image_input", "api_mode", "extra_params"):
+        if options.get(field) is None:
+            options.pop(field, None)
+    model_name = payload.model_name or existing.model_name
+    same_model = (provider.name, model_name) == (
+        existing.provider.name,
+        existing.model_name,
+    )
+    values = existing.model_dump(exclude={"provider", "model_name"})
+    if not same_model:
+        values.update(
+            context_window_tokens_override=None, max_input_tokens_override=None
+        )
+    values.update(options)
+    return ModelSelection(
+        provider=provider,
+        model_name=model_name,
+        capacity_discovery=existing.capacity_discovery if same_model else None,
+        **values,
     )
 
 
@@ -425,7 +520,7 @@ async def get_model_selection(
     summary="Create a model selection",
     description=(
         "Create a model selection that can be referenced by AI services. "
-        "Set thinking to null to use the provider default."
+        "Set thinking or a capacity override to null to use automatic resolution."
     ),
     response_description="Returns the new model selection with its resolved context window capacity.",
     responses={
@@ -451,22 +546,19 @@ async def create_model_selection(
 ) -> ModelSelectionResponse:
     provider_service = ModelProviderService(ModelProviderRepository(session))
     selection_service = ModelSelectionService(ModelSelectionRepository(session))
-    provider = provider_service.get_by_name(payload.provider_name)
-    if provider is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Model provider not found: {payload.provider_name}",
-        )
-
+    policy: DefaultContextBudgetPolicy = request.app.state.context_budget_policy
     try:
+        provider = _selection_provider(provider_service, payload.provider_name)
+        values = payload.model_dump(exclude={"provider_name"})
+        draft = _validate_selection_output(
+            request, ModelSelection(provider=provider, **values)
+        )
+        session.rollback()
+        discovery = await policy.capacity_service.discover(draft)
+        provider = _selection_provider(provider_service, payload.provider_name)
         created = selection_service.create(
-            ModelSelection(
-                provider=provider,
-                model_name=payload.model_name,
-                supports_image_input=payload.supports_image_input,
-                api_mode=payload.api_mode,
-                thinking=payload.thinking,
-                extra_params=payload.extra_params,
+            _validate_selection_output(
+                request, ModelSelection(provider=provider, **values), discovery
             )
         )
         _commit_or_rollback(session)
@@ -497,7 +589,8 @@ async def create_model_selection(
     summary="Update a model selection",
     description=(
         "Update a model selection. Omitted fields keep their current values. "
-        "Set thinking to null to clear it and use the provider default."
+        "Set thinking or a capacity override to null to clear it. Moving to another provider connection "
+        "or model clears overrides omitted from this request."
     ),
     response_description="Returns the updated model selection with its resolved context window capacity.",
     responses={
@@ -528,41 +621,24 @@ async def update_model_selection(
 ) -> ModelSelectionResponse:
     provider_service = ModelProviderService(ModelProviderRepository(session))
     selection_service = ModelSelectionService(ModelSelectionRepository(session))
-    existing = selection_service.get_by_id(selection_id)
-    if existing is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Model selection not found: {selection_id}",
-        )
-
-    provider_name = payload.provider_name or existing.provider.name
-    provider = provider_service.get_by_name(provider_name)
-    if provider is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Model provider not found: {provider_name}",
-        )
-
+    policy: DefaultContextBudgetPolicy = request.app.state.context_budget_policy
     try:
+        existing = _existing_selection(selection_service, selection_id)
+        provider = _selection_provider(
+            provider_service, payload.provider_name or existing.provider.name
+        )
+        draft = _validate_selection_output(
+            request, _apply_selection_update(existing, payload, provider)
+        )
+        session.rollback()
+        discovery = await policy.capacity_service.discover(draft)
+        existing = _existing_selection(selection_service, selection_id)
+        provider = _selection_provider(
+            provider_service, payload.provider_name or existing.provider.name
+        )
         updated = selection_service.update(
-            ModelSelection(
-                id=selection_id,
-                provider=provider,
-                model_name=payload.model_name or existing.model_name,
-                supports_image_input=(
-                    payload.supports_image_input
-                    if payload.supports_image_input is not None
-                    else existing.supports_image_input
-                ),
-                api_mode=payload.api_mode
-                if payload.api_mode is not None
-                else existing.api_mode,
-                thinking=payload.thinking
-                if "thinking" in payload.model_fields_set
-                else existing.thinking,
-                extra_params=payload.extra_params
-                if payload.extra_params is not None
-                else existing.extra_params,
+            _validate_selection_output(
+                request, _apply_selection_update(existing, payload, provider), discovery
             )
         )
         _commit_or_rollback(session)
@@ -570,7 +646,7 @@ async def update_model_selection(
     except ModelSelectionAlreadyExistsError as error:
         session.rollback()
         raise HTTPException(status_code=409, detail=str(error)) from error
-    except ModelSelectionNotFoundError as error:
+    except (ModelSelectionNotFoundError, ModelProviderNotFoundError) as error:
         session.rollback()
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValidationError as error:
@@ -585,6 +661,46 @@ async def update_model_selection(
     except ValueError as error:
         session.rollback()
         raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.post(
+    "/model-selections/{selection_id}/capacity/refresh",
+    response_model=ModelSelectionResponse,
+    summary="Refresh model capacity",
+    description=(
+        "Refresh the saved model's capacity from supported provider APIs. "
+        "Return resolved capacity and discovery status after the lookup, including fallback on failure. "
+        "The lookup uses a two-second deadline and preserves saved overrides."
+    ),
+    response_description="The current model selection and resolved capacity.",
+    responses={
+        404: _error_response(
+            "The model selection was not found.", example="Model selection not found: 1"
+        ),
+    },
+)
+async def refresh_model_capacity(
+    request: Request,
+    selection_id: int = Path(
+        ..., description="Model selection record ID.", examples=[1]
+    ),
+    session: Session = Depends(_get_request_db_session),
+) -> ModelSelectionResponse:
+    service = ModelSelectionService(ModelSelectionRepository(session))
+    policy: DefaultContextBudgetPolicy = request.app.state.context_budget_policy
+    capacity_service = policy.capacity_service
+    try:
+        selection = _existing_selection(service, selection_id)
+        session.rollback()
+        discovery = await capacity_service.discover(selection, force=True)
+        if discovery is not None:
+            service.store_discovery(
+                selection_id, discovery, capacity_service.fingerprint
+            )
+            _commit_or_rollback(session)
+        return _selection_response(_existing_selection(service, selection_id), request)
+    except ModelSelectionNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
 
 
 @router.delete(

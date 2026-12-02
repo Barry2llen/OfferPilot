@@ -72,6 +72,15 @@ class ContextCompactionConfig(BaseModel):
     compact_historical_attachments: bool = True
     model_context_windows: dict[str, int] = Field(default_factory=dict)
 
+    @field_validator("model_context_windows", mode="before")
+    @classmethod
+    def _reject_boolean_windows(cls, value: Any) -> Any:
+        if isinstance(value, dict) and any(
+            type(window) is bool for window in value.values()
+        ):
+            raise ValueError("model_context_windows values must be positive integers.")
+        return value
+
     @field_validator("model_context_windows")
     @classmethod
     def _validate_model_context_windows(cls, value: dict[str, int]) -> dict[str, int]:

@@ -11,14 +11,17 @@ from openai import LengthFinishReasonError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from schemas.model_selection import ModelSelection
+from services.model_capacity_service import ResolvedModelCapacity
 from utils.chat_attachment_content import attachment_content
 from utils.custom_events import adispatch_custom_event_safely
 from utils.logger import logger
 from utils.message_content import extract_text_content
+from utils.model_connection import resolve_model_connection
 
 from ...models.output_limits import (
     OutputLimitError,
     configured_output_limit,
+    minimum_output_limit,
     summary_output_selection,
     summary_thinking_reserve,
 )
@@ -141,6 +144,13 @@ the same order:
 
 Use historical assistant and tool records to infer progress and evidence. Preserve
 important outcomes, errors, and key facts. A truncated tool result is a preview.
+A user record's attachment_refs identify the files that accompanied that specific
+message. When its text assigns a constraint, decision, or status to an attachment,
+record the corresponding file ID and filename with that constraint in
+key_context_and_constraints and identify the file in relevant_resources_and_artifacts.
+Keep distinct files distinct even when two messages have identical text. A list of
+references identifies the attached files in order. Preserve any ambiguity about
+which one the user meant. Reference metadata does not provide the original file.
 A source identifier alone provides attribution. Do not claim access to omitted
 contents or ask the main model to retrieve them. Keep the source language
 of the conversation where practical. Return every required field, use "None"
@@ -162,13 +172,18 @@ _SUMMARY_ENVELOPE = (
 class _SummaryPlan:
     retained: tuple[CompactedMessage, ...]
     history: tuple[CompactedMessage, ...]
+    history_input: HumanMessage
     output_limit: int
+    input_limit: int
+    emergency: bool
 
 
 def _load_summary_model(
     selection: ModelSelection, schema: type[ContextCompactionSummary]
 ) -> StructuredModel[ContextCompactionSummary]:
-    return load_structured_model(selection, schema, disable_streaming=True)
+    return load_structured_model(
+        selection, schema, disable_streaming=True, disable_retries=True
+    )
 
 
 class AutoCompactLayer:
@@ -200,7 +215,14 @@ class AutoCompactLayer:
         has_history = any(
             entry.kind != "summary" and not entry.protected for entry in context.entries
         )
-        if pending and prior_summary and fits and not has_history:
+        if (
+            pending
+            and context.snapshot
+            and context.snapshot["auto_compacted"]
+            and prior_summary
+            and fits
+            and not has_history
+        ):
             return context
 
         started = False
@@ -209,25 +231,35 @@ class AutoCompactLayer:
                 raise ContextCompactionError(
                     "Auto-compaction has no eligible history to summarize."
                 )
-            selection = await self.model_resolver.aresolve(context.request.runtime)
+            selection = (
+                await self.model_resolver.aresolve(context.request.runtime)
+            ).model_copy(deep=True)
+            connection = resolve_model_connection(selection)
+            capacity = self.budget_policy.capacity_service.resolve(
+                selection, connection
+            )
             ceiling = self.budget_policy.config.summary_max_tokens
-            explicit_limit = configured_output_limit(selection)
-            if explicit_limit is not None:
-                ceiling = min(ceiling, explicit_limit)
-            minimum = await self._minimum_summary_tokens() + summary_thinking_reserve(
-                selection
+            for cap in (
+                configured_output_limit(selection),
+                capacity.limits.max_output_tokens,
+            ):
+                if cap is not None:
+                    ceiling = min(ceiling, cap)
+            minimum = max(
+                minimum_output_limit(selection, connection),
+                await self._minimum_summary_tokens()
+                + summary_thinking_reserve(selection),
             )
             if ceiling < minimum:
                 raise ContextCompactionError(
                     "The summary model output limit is too small for all nine fields."
                 )
-            plan = await self._plan(context, ceiling=ceiling, minimum=minimum)
-            selection = summary_output_selection(selection, plan.output_limit)
-            history = _summary_input(plan.history)
-            prompt = _summary_prompt(plan.output_limit)
-            await self._validate_summary_input(
-                selection, plan.output_limit, prompt, history
+            plan = await self._plan(
+                context, selection, capacity, ceiling=ceiling, minimum=minimum
             )
+            selection = summary_output_selection(selection, plan.output_limit)
+            selection._prepared_connection = connection
+            prompt = _summary_prompt(plan.output_limit)
             summarizer = self.structured_model_loader(
                 selection, ContextCompactionSummary
             )
@@ -236,7 +268,7 @@ class AutoCompactLayer:
             )
             started = True
             return await self._generate(
-                context, plan, selection, summarizer, history, prompt, pending=pending
+                context, plan, selection, summarizer, prompt, pending=pending
             )
         except Exception as error:
             if isinstance(error, ContextCompactionError):
@@ -265,7 +297,6 @@ class AutoCompactLayer:
         plan: _SummaryPlan,
         selection: ModelSelection,
         summarizer: StructuredModel[ContextCompactionSummary],
-        history: HumanMessage,
         prompt: SystemMessage,
         *,
         pending: bool,
@@ -276,12 +307,14 @@ class AutoCompactLayer:
         for attempt in range(2):
             if attempt:
                 prompt = _summary_prompt(plan.output_limit, repair)
-                await self._validate_summary_input(
-                    selection, plan.output_limit, prompt, history
-                )
+            if (
+                await self._count_summary(selection, prompt, plan.history_input)
+                > plan.input_limit
+            ):
+                raise ContextCompactionError(self._summary_input_error(selection))
             try:
                 result = await summarizer.ainvoke(
-                    [prompt, history], max_repair_attempts=0
+                    [prompt, plan.history_input], max_repair_attempts=0
                 )
                 summary = ContextCompactionSummary.model_validate(result)
             except (
@@ -300,16 +333,8 @@ class AutoCompactLayer:
                 ) from error
 
             entry = _summary_entry(summary, plan.history)
-            retained = list(plan.retained)
-            index = next(
-                (
-                    i
-                    for i, item in enumerate(retained)
-                    if not isinstance(item.rendered, SystemMessage)
-                ),
-                len(retained),
-            )
-            retained.insert(index, entry)
+            retained = _with_summary(plan.retained, entry)
+            message_groups([item.rendered for item in retained])
             compacted_tokens = await self._count_main(context, retained)
             logger.debug(
                 "Summary candidate counted: attempt={}, tokens={}, hard={}, target={}.",
@@ -326,12 +351,16 @@ class AutoCompactLayer:
                 raise ContextCompactionError(
                     "Auto-compaction did not reduce estimated model input."
                 )
-            return context.with_entries(tuple(retained)).add_actions(
+            return context.with_entries(retained).add_actions(
                 CompactionAction(
                     layer=self.name,
                     kind="summarize",
                     sources=entry.sources,
-                    reason="Summarized historical messages and complete tool exchanges.",
+                    reason=(
+                        "Summarized historical messages and complete tool exchanges within the hard limit."
+                        if plan.emergency
+                        else "Summarized historical messages and complete tool exchanges."
+                    ),
                 )
             )
 
@@ -340,21 +369,24 @@ class AutoCompactLayer:
     async def _plan(
         self,
         context: CompactionContext,
+        selection: ModelSelection,
+        capacity: ResolvedModelCapacity,
         *,
         ceiling: int,
         minimum: int,
     ) -> _SummaryPlan:
         groups = message_groups(context.model_messages)
-        hard: set[int] = set()
+        mandatory: set[int] = set()
         recent: list[range] = []
         for group in groups:
-            if context.entries[group.start].kind == "summary":
+            first = context.entries[group.start]
+            if first.kind == "summary":
                 continue
-            if context.entries[group.start].protected:
-                hard.update(group)
-            elif context.entries[group.start].recent:
+            if first.protected:
+                mandatory.update(group)
+            elif first.recent:
                 recent.append(group)
-        if len(hard) == len(context.entries):
+        if len(mandatory) == len(context.entries):
             raise ContextCompactionError(
                 "Auto-compaction has no eligible history to summarize."
             )
@@ -365,45 +397,98 @@ class AutoCompactLayer:
             kind="summary",
             layer=self.name,
         )
-        retained_indexes = hard.union(*recent)
-        while True:
-            retained = tuple(
-                context.entries[index] for index in sorted(retained_indexes)
+        minimal = _summary_entry(_MINIMUM_SUMMARY, ())
+        budget = context.request.budget
+        attempted_summary_preflight = False
+        for target in (budget.target_input_tokens, budget.available_input_tokens):
+            retained_indexes = mandatory.union(*recent)
+            for next_release in (*recent, None):
+                if len(retained_indexes) < len(context.entries):
+                    retained = tuple(
+                        context.entries[index] for index in sorted(retained_indexes)
+                    )
+                    wrapper_tokens = await self._count_main(
+                        context, _with_summary(retained, wrapper)
+                    )
+                    limit = min(ceiling, target - wrapper_tokens)
+                    if (
+                        limit >= minimum
+                        and await self._count_main(
+                            context, _with_summary(retained, minimal)
+                        )
+                        <= target
+                    ):
+                        history = tuple(
+                            entry
+                            for index, entry in enumerate(context.entries)
+                            if index not in retained_indexes
+                        )
+                        history_input = _summary_input(history)
+                        attempted_summary_preflight = True
+                        bound = await self._fit_summary_request(
+                            selection, capacity, history_input, minimum, limit
+                        )
+                        if bound is not None:
+                            output_limit, input_limit = bound
+                            return _SummaryPlan(
+                                retained,
+                                history,
+                                history_input,
+                                output_limit,
+                                input_limit,
+                                emergency=target == budget.available_input_tokens,
+                            )
+                if next_release is not None:
+                    retained_indexes.difference_update(next_release)
+        if attempted_summary_preflight:
+            raise ContextCompactionError(self._summary_input_error(selection))
+        raise ContextCompactionError(
+            "Required content and the summary wrapper leave too little room at the hard limit."
+        )
+
+    async def _fit_summary_request(
+        self,
+        selection: ModelSelection,
+        capacity: ResolvedModelCapacity,
+        history: HumanMessage,
+        minimum: int,
+        maximum: int,
+    ) -> tuple[int, int] | None:
+        async def fits(limit: int) -> tuple[int, int] | None:
+            input_limit = capacity.input_budget(
+                limit, self.budget_policy.config.safety_margin_tokens
             )
-            retained_tokens = await self._count_main(context, (*retained, wrapper))
-            limit = min(
-                ceiling,
-                context.request.budget.target_input_tokens - retained_tokens,
-            )
-            if len(retained) < len(context.entries) and limit >= minimum:
-                history = tuple(
-                    entry
-                    for index, entry in enumerate(context.entries)
-                    if index not in retained_indexes
-                )
-                return _SummaryPlan(retained, history, limit)
-            if not recent:
-                raise ContextCompactionError(
-                    "Required content and the summary wrapper leave too little room at the target."
-                )
-            retained_indexes.difference_update(recent.pop(0))
+            if (
+                await self._count_summary(selection, _summary_prompt(limit), history)
+                <= input_limit
+            ):
+                return limit, input_limit
+            return None
+
+        best = await fits(maximum)
+        if best is not None or minimum == maximum:
+            return best
+        best = await fits(minimum)
+        if best is None:
+            return None
+        # With fixed history, increasing the ceiling cannot reduce the estimated
+        # prompt size or raise the available input budget.
+        low, high = minimum + 1, maximum - 1
+        while low <= high:
+            candidate = (low + high) // 2
+            match = await fits(candidate)
+            if match is None:
+                high = candidate - 1
+            else:
+                best = match
+                low = candidate + 1
+        return best
 
     async def _minimum_summary_tokens(self) -> int:
-        # This is a capacity probe for the JSON structure, never a model result.
-        minimal = ContextCompactionSummary(
-            primary_request_and_intent="x",
-            key_context_and_constraints=[],
-            relevant_resources_and_artifacts=[],
-            issues_and_resolutions=[],
-            progress_and_decisions=[],
-            user_message_summaries=[],
-            pending_tasks=[],
-            current_work="x",
-            optional_next_step="None",
-        )
         params = dict(system_prompts=(), tools=())
         return await self.token_counter.acount(
-            messages=(HumanMessage(content=_render_summary(minimal)),), **params
+            messages=(HumanMessage(content=_render_summary(_MINIMUM_SUMMARY)),),
+            **params,
         ) - await self.token_counter.acount(
             messages=(HumanMessage(content=_SUMMARY_ENVELOPE),), **params
         )
@@ -417,34 +502,24 @@ class AutoCompactLayer:
             tools=context.request.tools,
         )
 
-    async def _validate_summary_input(
+    async def _count_summary(
         self,
         selection: ModelSelection,
-        output_limit: int,
         prompt: SystemMessage,
         history: HumanMessage,
-    ) -> None:
+    ) -> int:
         adapter_prompts, schemas = structured_output_overhead(
             selection, ContextCompactionSummary
         )
-        tokens = await self.token_counter.acount(
+        return await self.token_counter.acount(
             system_prompts=(*adapter_prompts, prompt),
             messages=(history,),
             tools=schemas,
         )
-        capacity = self.budget_policy.resolve_summary_input_limit(
-            selection, output_limit
-        )
-        logger.debug(
-            "Summary input counted: tokens={}, available={}, output_limit={}.",
-            tokens,
-            capacity,
-            output_limit,
-        )
-        if tokens > capacity:
-            raise ContextCompactionError(
-                "The summary input exceeds the summary model's context capacity."
-            )
+
+    @staticmethod
+    def _summary_input_error(selection: ModelSelection) -> str:
+        return f"The summary input exceeds the summary model's context capacity for {selection.provider.name}/{selection.model_name}"
 
 
 def _summary_prompt(limit: int, repair: str = "") -> SystemMessage:
@@ -475,6 +550,8 @@ def _summary_input(entries: Sequence[CompactedMessage]) -> HumanMessage:
         }
         if isinstance(message, AIMessage) and message.tool_calls:
             record["tool_calls"] = message.tool_calls
+        if layout is not None:
+            record["attachment_refs"] = layout.refs
         if isinstance(message, ToolMessage):
             record.update(
                 name=message.name,
@@ -504,6 +581,35 @@ def _summary_entry(
         layer="auto_compact",
         protected=True,
     )
+
+
+def _with_summary(
+    retained: tuple[CompactedMessage, ...],
+    summary: CompactedMessage,
+) -> tuple[CompactedMessage, ...]:
+    index = next(
+        (
+            i
+            for i, item in enumerate(retained)
+            if not isinstance(item.rendered, SystemMessage)
+        ),
+        len(retained),
+    )
+    return (*retained[:index], summary, *retained[index:])
+
+
+# Capacity probe for the nine-field structure.
+_MINIMUM_SUMMARY = ContextCompactionSummary(
+    primary_request_and_intent="x",
+    key_context_and_constraints=[],
+    relevant_resources_and_artifacts=[],
+    issues_and_resolutions=[],
+    progress_and_decisions=[],
+    user_message_summaries=[],
+    pending_tasks=[],
+    current_work="x",
+    optional_next_step="None",
+)
 
 
 def _render_summary(summary: ContextCompactionSummary) -> str:

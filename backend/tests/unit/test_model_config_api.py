@@ -246,12 +246,12 @@ def test_model_config_openapi_metadata(temporary_app_config: Config) -> None:
         payload["paths"]["/model-selections"]["post"]["summary"]
         == "Create a model selection"
     )
-    assert (
-        payload["components"]["schemas"]["ModelSelectionResponse"]["properties"][
-            "context_window_tokens"
-        ]["description"]
-        == "Resolved maximum context window for this model in tokens."
-    )
+    selection_properties = payload["components"]["schemas"]["ModelSelectionResponse"][
+        "properties"
+    ]
+    assert selection_properties["context_window_tokens"]["deprecated"] is True
+    assert selection_properties["capacity"]["$ref"].endswith("/ModelCapacityResponse")
+    assert "/model-selections/{selection_id}/capacity/refresh" in payload["paths"]
     assert "ModelProviderResponse" in payload["components"]["schemas"]
     assert (
         "incompatible"
@@ -265,7 +265,7 @@ def test_model_config_openapi_metadata(temporary_app_config: Config) -> None:
     ):
         operation = payload["paths"][path][method]
         assert "credentials" in operation["responses"]["422"]["description"]
-        assert "thinking to null" in operation["description"]
+        assert "null" in operation["description"]
     for name in ("ModelSelectionCreate", "ModelSelectionUpdate"):
         properties = payload["components"]["schemas"][name]["properties"]
         assert "camelCase" in properties["extra_params"]["description"]

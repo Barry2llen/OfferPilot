@@ -1,7 +1,7 @@
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from db.models import ModelProviderORM
+from db.models import ModelProviderORM, ModelSelectionORM
 from exceptions import (
     ModelProviderAlreadyExistsError,
     ModelProviderNotFoundError,
@@ -38,6 +38,16 @@ class ModelProviderRepository:
                 f"Model provider not found: {provider.name}"
             )
 
+        if (orm_provider.provider, orm_provider.base_url, orm_provider.api_key) != (
+            provider.provider,
+            provider.base_url,
+            provider.api_key,
+        ):
+            self._session.execute(
+                update(ModelSelectionORM)
+                .where(ModelSelectionORM.provider_name == provider.name)
+                .values(capacity_discovery=None)
+            )
         orm_provider.provider = provider.provider
         orm_provider.base_url = provider.base_url
         orm_provider.api_key = provider.api_key

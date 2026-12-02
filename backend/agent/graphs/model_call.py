@@ -24,6 +24,7 @@ from schemas.model_selection import ModelSelection
 from utils.custom_events import adispatch_custom_event_safely
 from utils.logger import logger
 from utils.message_content import extract_message_reasoning
+from utils.model_connection import resolve_model_connection
 from utils.tool_outputs import ANALYSIS_TOOL_NAMES, is_tool_output_error
 
 from ..base import BaseAgentState, BaseGraph, InputRequest
@@ -31,14 +32,17 @@ from ..compaction import (
     ApproximateTokenCounter,
     CompactionRequest,
     Compactor,
+    ContextBudget,
     ContextBudgetPolicy,
     ContextCompactionError,
     DefaultContextBudgetPolicy,
     PipelineCompactor,
 )
+from ..compaction.budget import model_budget_error
 from ..compaction.protection import message_groups, tool_call_names
 from ..events import ModelCallErrorEvent, ModelLoadErrorEvent, ToolCallErrorEvent
 from ..models import load_chat_model
+from ..models.output_limits import main_output_selection
 from ..prompts import (
     PromptBuilder,
     PromptMessageBuilder,
@@ -51,6 +55,8 @@ from ..tools.base import Tools, ToolsBuilder, normalize_tools, resolve_tools
 @dataclass(frozen=True, slots=True)
 class _PreparedModelCall:
     selection: ModelSelection
+    request_selection: ModelSelection
+    budget: ContextBudget
     tools: tuple[BaseTool, ...]
     messages: tuple[BaseMessage, ...]
 
@@ -147,11 +153,13 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
         tools: Tools | ToolsBuilder[State] | None = None,
         compactor: Compactor[State] | None = None,
         context_budget_policy: ContextBudgetPolicy | None = None,
+        prepare_output_limit: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, config=config, **kwargs)
         self.tools = normalize_tools(tools)
         self.compactor = compactor
+        self.prepare_output_limit = prepare_output_limit
         self.token_counter = (
             compactor.token_counter
             if isinstance(compactor, PipelineCompactor)
@@ -211,9 +219,20 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 budget = self.context_budget_policy.resolve(selection)
             except ValueError as error:
                 logger.warning("Invalid context compaction budget: {}", error)
-                raise ContextCompactionError(
-                    "Invalid model context budget configuration."
-                ) from error
+                detail = (
+                    model_budget_error(selection)
+                    if isinstance(selection, ModelSelection)
+                    else "Invalid model context budget configuration."
+                )
+                raise ContextCompactionError(detail) from error
+            request_selection = selection
+            if (
+                budget.request_output_limit is not None
+                and budget.connection is not None
+            ):
+                request_selection = main_output_selection(
+                    selection, budget.request_output_limit, budget.connection
+                )
             result = await self.compactor.acompact(
                 CompactionRequest(
                     runtime=runtime,
@@ -232,7 +251,11 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                     "Model input exceeds the hard limit with required content preserved."
                 )
             prepared = _PreparedModelCall(
-                selection, tools, (*system_prompts, *messages)
+                selection,
+                request_selection,
+                budget,
+                tools,
+                (*system_prompts, *messages),
             )
         except ContextCompactionError as error:
             message = f"Context compaction failed: {error}"
@@ -540,7 +563,21 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             try:
                 tools = await resolve_tools(self.tools, self.get_runtime(state))
                 prompts = self.system_prompts(self.get_runtime(state))
-                model = load_chat_model(selection).bind_tools(tools)
+                request_selection = selection
+                policy = self.context_budget_policy
+                if (
+                    self.prepare_output_limit
+                    and isinstance(selection, ModelSelection)
+                    and isinstance(policy, DefaultContextBudgetPolicy)
+                ):
+                    connection = resolve_model_connection(selection)
+                    capacity = policy.capacity_service.resolve(selection, connection)
+                    limit = policy.request_output_limit(selection, connection, capacity)
+                    if limit is not None:
+                        request_selection = main_output_selection(
+                            selection, limit, connection
+                        )
+                model = load_chat_model(request_selection).bind_tools(tools)
                 break
             except Exception as error:
                 await self._report_model_load_error(error, selection)
@@ -557,7 +594,9 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             # Checkpoint restore drops runtime-only values and requires a fresh budget check.
             return Command(goto="compact")
         try:
-            model = load_chat_model(prepared.selection).bind_tools(list(prepared.tools))
+            model = load_chat_model(prepared.request_selection).bind_tools(
+                list(prepared.tools)
+            )
         except Exception as error:
             await self._report_model_load_error(error, prepared.selection)
             return Command(goto="compact")

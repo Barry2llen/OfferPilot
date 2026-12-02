@@ -1,3 +1,4 @@
+from dataclasses import dataclass, field
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,6 +17,22 @@ class ModelProvider(BaseModel):
     name: str
     base_url: str | None = None
     api_key: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ModelConnection:
+    """The provider route used by a prepared generation request."""
+
+    base_url: str | None
+    api_key: str | None = field(repr=False)
+    official_api: Literal["openai", "anthropic", "gemini"] | None = None
+    api_version: str | None = None
+    vertexai: bool | None = None
+    project: str | None = None
+    location: str | None = None
+    organization: str | None = None
+    output_version: str | None = None
+    default_stream_usage: bool = False
 
 
 class ModelProviderCreate(BaseModel):

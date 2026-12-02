@@ -3,13 +3,17 @@ import { useTranslation } from "react-i18next";
 import Button from "@/app/components/ui/button";
 import Select from "@/app/components/ui/select";
 import ThinkingControl from "@/app/components/settings/thinking-control";
+import ModelCapacityFields from "./model-capacity-fields";
 import { defaultThinkingType } from "@/app/lib/thinking";
 import { modelProvidersApi } from "@/app/lib/api/model-providers";
+import { capacityOverrideKeys, maxCapacityOverride } from "@/app/lib/api/model-selections";
 import type {
   ModelSelectionCreate,
   ModelSelectionResponse,
   ModelProviderResponse,
   ModelSelectionUpdate,
+  ModelCapacityOverrides,
+  CapacityOverrideKey,
   ApiMode,
   ThinkingSettings,
 } from "@/app/lib/api/types";
@@ -18,6 +22,8 @@ interface SelectionFormProps {
   initial?: ModelSelectionResponse;
   providers?: ModelProviderResponse[];
   defaultProviderName?: string;
+  selections?: readonly ModelSelectionResponse[];
+  onRefreshCapacity?: (id: number) => Promise<ModelSelectionResponse>;
   onSubmit: (data: ModelSelectionCreate | ModelSelectionUpdate) => Promise<void>;
   onCancel: () => void;
   submitting: boolean;
@@ -27,6 +33,8 @@ export default function SelectionForm({
   initial,
   providers: providedProviders,
   defaultProviderName,
+  selections,
+  onRefreshCapacity,
   onSubmit,
   onCancel,
   submitting,
@@ -43,6 +51,11 @@ export default function SelectionForm({
   const [thinking, setThinking] = useState<ThinkingSettings | null>(initial?.thinking ?? null);
   const [extraJson, setExtraJson] = useState(JSON.stringify(initial?.extra_params ?? {}, null, 2));
   const [jsonError, setJsonError] = useState(false);
+  const [capacityOverrides, setCapacityOverrides] = useState<Partial<Record<CapacityOverrideKey, string>>>({});
+  const [capacityInvalid, setCapacityInvalid] = useState(false);
+  const [refreshingId, setRefreshingId] = useState<number | null>(null);
+  const [refreshError, setRefreshError] = useState<{ id: number; message: string } | null>(null);
+  const [refreshedSelection, setRefreshedSelection] = useState<ModelSelectionResponse | null>(null);
   const [fetchedProviders, setFetchedProviders] = useState<
     ModelProviderResponse[]
   >([]);
@@ -51,6 +64,33 @@ export default function SelectionForm({
   const providers = providedProviders ?? fetchedProviders;
   const selectedProvider = providers.find((provider) => provider.name === providerName)?.provider ?? initial?.provider.provider ?? "";
   const thinkingValue = thinking ?? { type: defaultThinkingType(selectedProvider), value: null };
+  const matchesModel = (item: ModelSelectionResponse) => (
+    item.provider.name === providerName && item.model_name === modelName
+  );
+  const savedSelection = selections?.find(matchesModel) ?? (initial && matchesModel(initial) ? initial : undefined);
+  const capacitySelection = savedSelection && ((savedSelection.api_mode ?? "auto") === apiMode)
+    ? (refreshedSelection?.id === savedSelection.id && matchesModel(refreshedSelection) && (refreshedSelection.api_mode ?? "auto") === apiMode
+      ? refreshedSelection : savedSelection)
+    : undefined;
+
+  const clearCapacityDraft = () => {
+    setCapacityOverrides({});
+    setCapacityInvalid(false);
+    setRefreshError(null);
+  };
+
+  const refreshCapacity = async (id: number) => {
+    if (!onRefreshCapacity) return;
+    setRefreshingId(id);
+    setRefreshError(null);
+    try {
+      setRefreshedSelection(await onRefreshCapacity(id));
+    } catch (error) {
+      setRefreshError({ id, message: error instanceof Error ? error.message : t("settings.operationFailed") });
+    } finally {
+      setRefreshingId(null);
+    }
+  };
 
   useEffect(() => {
     if (providedProviders) {
@@ -74,6 +114,18 @@ export default function SelectionForm({
       setJsonError(true);
       return;
     }
+    const changedOverrides: ModelCapacityOverrides = {};
+    for (const key of capacityOverrideKeys) {
+      const draft = capacityOverrides[key];
+      if (draft === undefined) continue;
+      const value = draft === "" ? null : Number(draft);
+      if (value !== null && (!Number.isSafeInteger(value) || value < 1 || value > maxCapacityOverride)) {
+        setCapacityInvalid(true);
+        return;
+      }
+      changedOverrides[key] = value;
+    }
+    setCapacityInvalid(false);
     await onSubmit({
       provider_name: providerName,
       model_name: modelName,
@@ -81,6 +133,7 @@ export default function SelectionForm({
       api_mode: apiMode,
       thinking: thinking === null || thinking.value === null ? null : thinking,
       extra_params: extraParams as Record<string, unknown>,
+      ...changedOverrides,
     });
   };
 
@@ -94,7 +147,13 @@ export default function SelectionForm({
           aria-label={t("settings.modelProvider")}
           disabled={submitting}
           value={providerName}
-          onChange={(value) => { setProviderName(value); setThinking(null); setApiMode("auto"); }}
+          onChange={(value) => {
+            if (value === providerName) return;
+            setProviderName(value);
+            setThinking(null);
+            setApiMode("auto");
+            clearCapacityDraft();
+          }}
           className="w-full"
           triggerClassName="h-[42px] rounded-xl px-3.5"
           placeholder={t("settings.chooseProvider")}
@@ -124,7 +183,10 @@ export default function SelectionForm({
           aria-label={t("settings.modelName")}
           disabled={submitting}
           value={modelName}
-          onChange={(e) => setModelName(e.target.value)}
+          onChange={(e) => {
+            setModelName(e.target.value);
+            clearCapacityDraft();
+          }}
           placeholder={t("settings.modelNamePlaceholder")}
           required
           className="w-full rounded-xl border border-border-default px-3.5 py-2.5 text-sm bg-surface-primary"
@@ -151,6 +213,21 @@ export default function SelectionForm({
           </span>
         </label>
       </div>
+
+      <ModelCapacityFields
+        capacity={capacitySelection?.capacity}
+        saved={savedSelection}
+        values={capacityOverrides}
+        onChange={(key, value) => {
+          setCapacityOverrides((previous) => ({ ...previous, [key]: value }));
+          setCapacityInvalid(false);
+        }}
+        onRefresh={capacitySelection && onRefreshCapacity ? () => void refreshCapacity(capacitySelection.id) : undefined}
+        refreshing={refreshingId !== null}
+        disabled={submitting}
+        error={capacitySelection && refreshError?.id === capacitySelection.id ? refreshError.message : null}
+        invalid={capacityInvalid}
+      />
 
       <details
         className="rounded-xl border border-border-default p-4"

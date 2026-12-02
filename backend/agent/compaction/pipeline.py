@@ -494,13 +494,14 @@ def build_supervisor_compactor(
     *,
     model_resolver: CompactionModelResolver | None = None,
     token_counter: TokenCounter | None = None,
+    budget_policy: DefaultContextBudgetPolicy | None = None,
 ) -> Compactor | None:
     settings: ContextCompactionConfig = config.context_compaction
     if not settings.enabled:
         return None
 
     counter = token_counter if token_counter is not None else ApproximateTokenCounter()
-    budget_policy = DefaultContextBudgetPolicy(settings)
+    budget_policy = budget_policy or DefaultContextBudgetPolicy(settings)
     return PipelineCompactor(
         token_counter=counter,
         keep_recent_turns=settings.keep_recent_turns,

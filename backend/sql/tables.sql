@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS tb_model_selection (
     api_mode VARCHAR(32),
     thinking JSON,
     extra_params JSON,
+    context_window_tokens_override INTEGER CHECK (context_window_tokens_override > 0),
+    max_input_tokens_override INTEGER CHECK (max_input_tokens_override > 0),
+    capacity_discovery JSON,
     UNIQUE (provider_name, model_name),
     FOREIGN KEY (provider_name) REFERENCES tb_model_provider(name)
 );

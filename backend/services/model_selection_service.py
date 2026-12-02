@@ -1,6 +1,11 @@
+from collections.abc import Callable
+
+from pydantic import ValidationError
+
 from db.models import ModelSelectionORM
 from db.repositories import ModelSelectionRepository
 from exceptions import ModelSelectionValidationError
+from schemas.model_capacity import CapacityDiscovery
 from schemas.model_selection import ModelSelection
 
 from .model_provider_mapping import model_provider_from_orm, provider_to_database_value
@@ -37,8 +42,35 @@ class ModelSelectionService:
     def delete(self, selection_id: int) -> bool:
         return self._repository.delete(selection_id)
 
+    def store_discovery(
+        self,
+        selection_id: int,
+        discovery: CapacityDiscovery,
+        fingerprint: Callable[[ModelSelection], str],
+    ) -> None:
+        current = self._repository.get_by_id(selection_id)
+        if current is None:
+            return
+        selection = self._to_schema(current)
+        if fingerprint(selection) != discovery.fingerprint:
+            return
+        cached = selection.capacity_discovery
+        if cached is None or cached.checked_at < discovery.checked_at:
+            self._repository.store_discovery(
+                current,
+                discovery.model_dump(mode="json"),
+            )
+
     @staticmethod
     def _to_schema(selection: ModelSelectionORM) -> ModelSelection:
+        discovery = None
+        if selection.capacity_discovery is not None:
+            try:
+                discovery = CapacityDiscovery.model_validate(
+                    selection.capacity_discovery
+                )
+            except ValidationError:
+                pass  # Cached external data may be absent, malformed, or from an older format.
         return ModelSelection.model_validate(
             {
                 "id": selection.id,
@@ -48,6 +80,9 @@ class ModelSelectionService:
                 "api_mode": selection.api_mode or "auto",
                 "thinking": selection.thinking,
                 "extra_params": selection.extra_params or {},
+                "context_window_tokens_override": selection.context_window_tokens_override,
+                "max_input_tokens_override": selection.max_input_tokens_override,
+                "capacity_discovery": discovery,
             }
         )
 
@@ -62,6 +97,13 @@ class ModelSelectionService:
             api_mode=selection.api_mode,
             thinking=selection.thinking.model_dump() if selection.thinking else None,
             extra_params=selection.extra_params,
+            context_window_tokens_override=selection.context_window_tokens_override,
+            max_input_tokens_override=selection.max_input_tokens_override,
+            capacity_discovery=(
+                selection.capacity_discovery.model_dump(mode="json")
+                if selection.capacity_discovery
+                else None
+            ),
         )
 
 

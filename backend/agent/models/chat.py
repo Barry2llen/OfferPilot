@@ -12,8 +12,10 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field, SecretStr
 
 from exceptions import ChatModelLoadError
+from schemas.model_provider import ModelConnection
 from schemas.model_selection import ModelSelection, google_extra_params
 from utils.logger import logger
+from utils.model_connection import resolve_model_connection
 
 from .output_limits import provider_extra_params
 
@@ -265,8 +267,8 @@ def load_chat_model(
     return _load_chat_model_cached(
         provider_name=model_selection.provider.provider,
         model_name=model_selection.model_name,
-        base_url=model_selection.provider.base_url,
-        api_key=model_selection.provider.api_key,
+        connection=model_selection._prepared_connection
+        or resolve_model_connection(model_selection),
         options_json=json.dumps(
             {
                 "api_mode": model_selection.api_mode,
@@ -286,17 +288,13 @@ def _load_chat_model_cached(
     *,
     provider_name: str,
     model_name: str,
-    base_url: str | None,
-    api_key: str | None,
+    connection: ModelConnection,
     options_json: str = "{}",
     _omit_default_temperature: bool = False,
     **kwargs: Any,
 ) -> BaseChatModel:
 
-    from dotenv import load_dotenv
-
-    load_dotenv(override=True)
-
+    base_url, api_key = connection.base_url, connection.api_key
     required_base_and_key = False
 
     model_provider = provider_name.lower()
@@ -321,6 +319,25 @@ def _load_chat_model_cached(
             DeepSeekThinkingChatModel if model_provider == "deepseek" else ChatOpenAI
         )
         options_kwargs = _openai_model_options(extra_params, model_class)
+    if model_provider == "openai":
+        options_kwargs.pop("openai_api_base", None)
+        options_kwargs.pop("openai_organization", None)
+        if connection.organization:
+            options_kwargs["organization"] = connection.organization
+        if connection.output_version:
+            options_kwargs["output_version"] = connection.output_version
+        if connection.default_stream_usage:
+            options_kwargs["stream_usage"] = True
+    elif model_provider == "anthropic":
+        options_kwargs.pop("anthropic_api_url", None)
+    elif model_provider == "deepseek":
+        options_kwargs.pop("api_base", None)
+    elif model_provider == "google_genai":
+        options_kwargs["vertexai"] = connection.vertexai
+        if connection.project:
+            options_kwargs["project"] = connection.project
+        if connection.location:
+            options_kwargs["location"] = connection.location
     thinking = options.get("thinking")
     mode = options.get("api_mode", "auto")
     if model_provider == "openai" and mode != "auto":
@@ -368,6 +385,7 @@ def _load_chat_model_cached(
                 request_options=google_extra_params(extra_params),
                 forced_temperature=kwargs.get("temperature"),
                 omit_default_temperature=_omit_default_temperature,
+                client_options=base_url,
                 **options_kwargs,
             )
         if model_provider == "deepseek":
@@ -386,7 +404,7 @@ def _load_chat_model_cached(
                 api_key=api_key,
                 **options_kwargs,
             )
-            if required_base_and_key
+            if required_base_and_key or base_url is not None
             else init_chat_model(
                 model_provider=model_provider,
                 model=model_name,

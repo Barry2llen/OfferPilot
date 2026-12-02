@@ -16,12 +16,19 @@ class AttachmentSpan(TypedDict):
     end: int
 
 
+class AttachmentReference(TypedDict):
+    file_id: str
+    original_filename: str
+    injection_mode: str
+
+
 @dataclass(frozen=True, slots=True)
 class AttachmentContent:
     prompt: str
     visible_block: dict
     blocks: list[str | dict]
     spans: list[AttachmentSpan]
+    refs: tuple[AttachmentReference, ...]
 
     def payload(self, span: AttachmentSpan) -> list[str | dict]:
         return self.blocks[span["start"] : span["end"]]
@@ -53,6 +60,7 @@ def attachment_content(message: HumanMessage) -> AttachmentContent | None:
 
     identities: set[tuple[str, str]] = set()
     lines: list[str] = []
+    references: list[AttachmentReference] = []
     for ref in refs:
         if not isinstance(ref, dict):
             return None
@@ -67,6 +75,13 @@ def attachment_content(message: HumanMessage) -> AttachmentContent | None:
             return None
         identities.add((file_id, mode))
         lines.append(f"- {file_id} ({filename}, mode={mode})")
+        references.append(
+            AttachmentReference(
+                file_id=file_id,
+                original_filename=filename,
+                injection_mode=mode,
+            )
+        )
 
     visible_block = blocks[0]
     if not isinstance(visible_block, dict) or visible_block != {
@@ -105,4 +120,4 @@ def attachment_content(message: HumanMessage) -> AttachmentContent | None:
         cursor = end
     if cursor != len(blocks):
         return None
-    return AttachmentContent(prompt, visible_block, blocks, spans)
+    return AttachmentContent(prompt, visible_block, blocks, spans, tuple(references))

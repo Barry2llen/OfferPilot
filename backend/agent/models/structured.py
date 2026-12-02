@@ -166,6 +166,7 @@ def load_structured_model[T: BaseModel](
     *,
     method: StructuredOutputMethod | None = None,
     disable_streaming: bool = False,
+    disable_retries: bool = False,
 ) -> StructuredModel[T]: ...
 
 
@@ -176,6 +177,7 @@ def load_structured_model(
     *,
     method: StructuredOutputMethod | None = None,
     disable_streaming: bool = False,
+    disable_retries: bool = False,
 ) -> StructuredModel[dict[str, Any]]: ...
 
 
@@ -185,18 +187,24 @@ def load_structured_model[T: BaseModel](
     *,
     method: StructuredOutputMethod | None = None,
     disable_streaming: bool = False,
+    disable_retries: bool = False,
 ) -> StructuredModel[T] | StructuredModel[dict[str, Any]]:
     structured_kwargs: dict[str, Any] = {}
     if method is not None:
         structured_kwargs["method"] = method
     # LangChain's Google adapter otherwise supplies its own temperature default.
-    model_kwargs = (
+    model_kwargs: dict[str, Any] = (
         {"_omit_default_temperature": True}
         if model_selection and model_selection.provider.provider.lower() == "google"
         else {}
     )
     if disable_streaming:
         model_kwargs["disable_streaming"] = True
+    if disable_retries:
+        # Google counts the initial request as an attempt. OpenAI and Anthropic count retries.
+        model_kwargs["max_retries"] = (
+            1 if model_selection.provider.provider.lower() == "google" else 0
+        )
     chat_model = load_chat_model(model_selection, **model_kwargs)
     structured_model = chat_model.with_structured_output(
         schema,

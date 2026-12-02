@@ -10,6 +10,7 @@ graph_recursion_limit: 100
 
 context_compaction:
   enabled: true
+  # Shared-window fallback when the model or its budget semantics are unknown.
   default_max_context_tokens: 128000
   reserved_output_tokens: 20000
   safety_margin_tokens: 10000
@@ -19,6 +20,8 @@ context_compaction:
   keep_recent_turns: 4
   tool_result_max_characters: 6000
   compact_historical_attachments: true
+  # Legacy shared windows by "connection:model", "provider:model", or "model".
+  # Per-model overrides in Model Settings take precedence.
   model_context_windows: {}
 
 cors:

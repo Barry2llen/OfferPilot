@@ -1350,13 +1350,13 @@ async def test_recent_four_turns_yield_older_complete_exchanges_first() -> None:
     assert messages == before
 
 
-@pytest.mark.parametrize("size", [9_000, 10_001])
+@pytest.mark.parametrize("size", [9_950, 10_001])
 async def test_insufficient_summary_allowance_does_not_override_provider_or_lose_user(
     size: int,
 ) -> None:
     previous, current = (
-        AIMessage(content="x" * (size - 5_900)),
-        HumanMessage(content="c" * 5_900),
+        AIMessage(content="x" * (size - 9_900)),
+        HumanMessage(content="c" * 9_900),
     )
     runnable = FakeStructuredRunnable(summary_result())
     compact_request = make_request(

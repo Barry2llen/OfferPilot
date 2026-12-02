@@ -247,6 +247,9 @@ Backend configuration is documented in `backend/config.example.yaml`:
   conversation model or use the model selected in Model Settings. The starting
   trigger and target are 80% and 60% of the hard input limit. Summaries receive
   up to 4,000 generation tokens per request, subject to the remaining budget.
+  Model Settings shows shared and independent limits, their sources, and the
+  effective budget for each connection and model. The backend adds the nullable
+  override and discovery columns to existing SQLite and PostgreSQL databases at startup.
   [Supervisor context compaction](backend/docs/context-compaction.md)
 
 Frontend and static-hosting runtime settings:
