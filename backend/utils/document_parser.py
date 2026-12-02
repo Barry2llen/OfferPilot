@@ -182,3 +182,12 @@ def _get_ocr_engine() -> object:
 
     _ocr_engine = rapid_ocr()
     return _ocr_engine
+
+
+__all__ = [
+    "decode_image_data_url",
+    "extract_image_data_url_ocr",
+    "extract_text",
+    "extract_text_ocr",
+    "is_image_data_url",
+]

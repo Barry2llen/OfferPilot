@@ -60,3 +60,6 @@ class JobDescriptionAnalysisRepository:
 
     def rollback(self) -> None:
         self._session.rollback()
+
+
+__all__ = ["JobDescriptionAnalysisRepository"]

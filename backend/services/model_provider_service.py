@@ -1,20 +1,10 @@
 from db.models import ModelProviderORM
 from db.repositories import ModelProviderRepository
-from exceptions import ModelSelectionValidationError, UnsupportedModelProviderError
+from exceptions import ModelSelectionValidationError
 from schemas.model_provider import ModelProvider
 from schemas.model_selection import ModelSelection
 
-_DOMAIN_TO_DATABASE_PROVIDER = {
-    "OpenAI": "openai",
-    "Google": "google",
-    "Anthropic": "anthropic",
-    "DeepSeek": "deepseek",
-    "OpenAI Compatible": "openai compatible",
-}
-_DATABASE_TO_DOMAIN_PROVIDER = {
-    database_value: domain_value
-    for domain_value, database_value in _DOMAIN_TO_DATABASE_PROVIDER.items()
-}
+from .model_provider_mapping import model_provider_from_orm, provider_to_database_value
 
 
 class ModelProviderService:
@@ -24,17 +14,20 @@ class ModelProviderService:
         self._repository = repository
 
     def list_all(self) -> list[ModelProvider]:
-        return [self._to_schema(provider) for provider in self._repository.list_all()]
+        return [
+            model_provider_from_orm(provider)
+            for provider in self._repository.list_all()
+        ]
 
     def get_by_name(self, name: str) -> ModelProvider | None:
         provider = self._repository.get_by_name(name)
         if provider is None:
             return None
-        return self._to_schema(provider)
+        return model_provider_from_orm(provider)
 
     def create(self, provider: ModelProvider) -> ModelProvider:
         created = self._repository.create(self._to_orm(provider))
-        return self._to_schema(created)
+        return model_provider_from_orm(created)
 
     def update(self, provider: ModelProvider) -> ModelProvider:
         orm_provider = self._to_orm(provider)
@@ -57,35 +50,19 @@ class ModelProviderService:
                         "selections; update or remove them first."
                     ) from error
         updated = self._repository.update(orm_provider)
-        return self._to_schema(updated)
+        return model_provider_from_orm(updated)
 
     def delete(self, name: str) -> bool:
         return self._repository.delete(name)
 
-    def _to_schema(self, provider: ModelProviderORM) -> ModelProvider:
-        domain_provider = _DATABASE_TO_DOMAIN_PROVIDER.get(provider.provider)
-        if domain_provider is None:
-            raise UnsupportedModelProviderError(
-                f"Unsupported provider value: {provider.provider}"
-            )
-
-        return ModelProvider(
-            provider=domain_provider,
-            name=provider.name,
-            base_url=provider.base_url,
-            api_key=provider.api_key,
-        )
-
-    def _to_orm(self, provider: ModelProvider) -> ModelProviderORM:
-        database_provider = _DOMAIN_TO_DATABASE_PROVIDER.get(provider.provider)
-        if database_provider is None:
-            raise UnsupportedModelProviderError(
-                f"Unsupported provider value: {provider.provider}"
-            )
-
+    @staticmethod
+    def _to_orm(provider: ModelProvider) -> ModelProviderORM:
         return ModelProviderORM(
             name=provider.name,
-            provider=database_provider,
+            provider=provider_to_database_value(provider.provider),
             base_url=provider.base_url,
             api_key=provider.api_key,
         )
+
+
+__all__ = ["ModelProviderService"]

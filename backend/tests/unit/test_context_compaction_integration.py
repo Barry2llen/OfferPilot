@@ -458,9 +458,9 @@ async def test_soft_and_hard_failure_gate_the_real_model_graph(
     monkeypatch.setattr(
         "agent.graphs.model_call.load_chat_model", lambda _: BusinessModel()
     )
-    monkeypatch.setattr("agent.graphs.model_call._adispatch_custom_event_safely", event)
+    monkeypatch.setattr("agent.graphs.model_call.adispatch_custom_event_safely", event)
     monkeypatch.setattr(
-        "agent.compaction.layers.auto._adispatch_custom_event_safely", event
+        "agent.compaction.layers.auto.adispatch_custom_event_safely", event
     )
     model = selection("main")
     settings = ContextCompactionConfig(model_context_windows={model.model_name: 40_000})

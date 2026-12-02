@@ -22,7 +22,7 @@ class ResumeDocumentRepository:
             ResumeDocumentORM.upload_time.desc(),
             ResumeDocumentORM.id.desc(),
         )
-        return self._session.scalars(statement).all()
+        return list(self._session.scalars(statement))
 
     def get_by_id(self, document_id: int) -> ResumeDocumentORM | None:
         return self._session.get(ResumeDocumentORM, document_id)
@@ -53,3 +53,6 @@ class ResumeDocumentRepository:
 
     def rollback(self) -> None:
         self._session.rollback()
+
+
+__all__ = ["ResumeDocumentRepository"]

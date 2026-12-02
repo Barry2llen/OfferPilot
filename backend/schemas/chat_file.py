@@ -74,3 +74,6 @@ class StoredChatFile:
     path: str
     media_type: str | None
     filename: str
+
+
+__all__ = ["ChatAttachmentRef", "ChatFileDetail", "ChatFileListItem", "StoredChatFile"]

@@ -753,8 +753,11 @@ async def test_legacy_interrupt_checkpoint_is_closed_without_replay(manager):
     assert snapshot.values["messages"][-1].status == "error"
     assert snapshot.values["messages"][-1].content != "[INTERRUPT_TOOL_CALLED]"
 
+
 @pytest.mark.parametrize("status", ["complete", "pending_auto_compact"])
-async def test_closing_child_checkpoint_preserves_compatible_compaction_sidecar(manager, status):
+async def test_closing_child_checkpoint_preserves_compatible_compaction_sidecar(
+    manager, status
+):
     from langgraph.types import interrupt
 
     user = HumanMessage(content="  current user text\n", id="user")
@@ -765,6 +768,7 @@ async def test_closing_child_checkpoint_preserves_compatible_compaction_sidecar(
         "status": status,
         "auto_compacted": status == "complete",
     }
+
     def wait_for_user(state):
         interrupt({"type": "error"})
         return state

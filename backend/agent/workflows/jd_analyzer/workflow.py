@@ -11,7 +11,7 @@ from ...base import BaseWorkflow
 
 
 class JdAnalysisWorkflow(BaseWorkflow[JobDescription, State]):
-    def __init__(self, config: Config | None = None):
+    def __init__(self, config: Config | None = None) -> None:
         super().__init__(JdAnalyzerAgent(config=config))
 
     @override

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import override
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, Response
@@ -28,6 +29,7 @@ SPA_NAVIGATION_PATHS = {
 class SpaStaticFiles(StaticFiles):
     """Serve built SPA assets and fall back to the entry document for navigation."""
 
+    @override
     async def get_response(self, path: str, scope: dict) -> Response:
         try:
             response = await super().get_response(path, scope)
@@ -145,3 +147,6 @@ def _mark_spa_entry(response: Response) -> Response:
     response.headers["Cache-Control"] = "no-store"
     response.headers["Vary"] = "Accept, Content-Type, Sec-Fetch-Dest, Sec-Fetch-Mode"
     return response
+
+
+__all__ = ["SpaStaticFiles", "mount_frontend", "resolve_frontend_dist"]

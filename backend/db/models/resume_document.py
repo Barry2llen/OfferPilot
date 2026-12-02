@@ -20,3 +20,6 @@ class ResumeDocumentORM(Base):
     )
     original_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     media_type: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+__all__ = ["ResumeDocumentORM"]

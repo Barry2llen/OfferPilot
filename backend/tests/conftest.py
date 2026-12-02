@@ -68,11 +68,11 @@ def temporary_app_config(
     temporary_chat_file_upload_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Config:
-    async def offline_web_search_tools() -> list[BaseTool]:
+    async def empty_mcp_search_tools() -> list[BaseTool]:
         return []
 
     monkeypatch.setattr(
-        "agent.mcps.web_search.get_web_search_mcp_tools", offline_web_search_tools
+        "agent.mcps.web_search.get_web_search_mcp_tools", empty_mcp_search_tools
     )
     return Config(
         database=temporary_sqlite_config,

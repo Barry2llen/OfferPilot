@@ -25,7 +25,7 @@ class ModelSelectionRepository:
                 ModelSelectionORM.id.asc(),
             )
         )
-        return self._session.scalars(statement).all()
+        return list(self._session.scalars(statement))
 
     def get_by_id(self, selection_id: int) -> ModelSelectionORM | None:
         statement = (
@@ -102,3 +102,6 @@ class ModelSelectionRepository:
         raise ModelSelectionAlreadyExistsError(
             f"Model selection already exists: {provider_name}/{model_name}"
         )
+
+
+__all__ = ["ModelSelectionRepository"]

@@ -242,3 +242,6 @@ class ResumeListItem(BaseModel):
         description="Number of parsed facts.",
         examples=[12],
     )
+
+
+__all__ = ["ResumeDetail", "ResumeDocument", "ResumeListItem", "ResumeParseStatus"]

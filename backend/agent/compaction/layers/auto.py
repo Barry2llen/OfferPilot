@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from schemas.model_selection import ModelSelection
 from utils.chat_attachment_content import attachment_content
-from utils.custom_events import _adispatch_custom_event_safely
+from utils.custom_events import adispatch_custom_event_safely
 from utils.logger import logger
 from utils.message_content import extract_text_content
 
@@ -231,7 +231,7 @@ class AutoCompactLayer:
             summarizer = self.structured_model_loader(
                 selection, ContextCompactionSummary
             )
-            await _adispatch_custom_event_safely(
+            await adispatch_custom_event_safely(
                 "on_context_compaction", {"phase": "started"}
             )
             started = True
@@ -254,7 +254,7 @@ class AutoCompactLayer:
                     raise
                 raise failure from error
             if started:
-                await _adispatch_custom_event_safely(
+                await adispatch_custom_event_safely(
                     "on_context_compaction", {"phase": "failed"}
                 )
             return context.add_warnings(f"soft_degraded: {failure}")

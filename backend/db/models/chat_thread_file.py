@@ -23,3 +23,6 @@ class ChatThreadFileORM(Base):
         server_default=func.current_timestamp(),
         nullable=False,
     )
+
+
+__all__ = ["ChatThreadFileORM"]

@@ -378,3 +378,6 @@ async def preview_resume_file(
         media_type=stored_file.media_type,
         headers=headers,
     )
+
+
+__all__ = ["router"]

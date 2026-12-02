@@ -19,7 +19,7 @@ from services.analysis_service import (
     AnalysisStartCancelled,
     AnalysisStartError,
 )
-from utils.custom_events import _adispatch_custom_event_safely
+from utils.custom_events import adispatch_custom_event_safely
 from utils.i18n import Locale, localize_error, resolve_locale
 
 AnalysisToolDependencies = AnalysisService
@@ -85,7 +85,7 @@ async def _run_analysis(
             handle.manager.events(handle.resource_id, handle.job_id)
         ) as events:
             async for event in events:
-                await _adispatch_custom_event_safely(
+                await adispatch_custom_event_safely(
                     "on_analysis_job_event",
                     {
                         **event.localized(locale),
@@ -280,3 +280,6 @@ def get_analysis_tools(dependencies: AnalysisToolDependencies) -> list[BaseTool]
         build_resume_analysis_tool(dependencies),
         build_job_description_analysis_tool(dependencies),
     ]
+
+
+__all__ = ["AnalysisToolDependencies", "get_analysis_tools"]

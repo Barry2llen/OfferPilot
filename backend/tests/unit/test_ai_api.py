@@ -682,7 +682,11 @@ def test_ai_chat_history_keeps_assistant_content_and_reasoning_separate(
         },
         {"type": "reasoning", "text": "先分析问题。"},
         {"type": "reasoning", "reasoning": "先分析问题。"},
-        {"type": "thinking", "thinking": "先分析问题。", "signature": "opaque-signature"},
+        {
+            "type": "thinking",
+            "thinking": "先分析问题。",
+            "signature": "opaque-signature",
+        },
         {"type": "reasoning_text", "text": "先分析问题。"},
         {"type": "summary_text", "text": "先分析问题。"},
     ],
@@ -691,11 +695,11 @@ def test_ai_chat_history_keeps_assistant_content_and_reasoning_separate(
 def test_ai_chat_history_restores_content_block_reasoning_and_duration(
     temporary_app_config: Config, reasoning_block: dict[str, Any], serialized: bool
 ) -> None:
-    from agent.graphs.model_call import _record_reasoning_duration
+    from agent.graphs.model_call import ModelCallGraph
 
     content = [reasoning_block, {"type": "text", "text": "这是答案。"}]
     assistant = AIMessage(content=content)
-    assert _record_reasoning_duration(assistant, 1350)
+    assert ModelCallGraph._record_reasoning_duration(assistant, 1350)
     saved_message = assistant.model_dump() if serialized else assistant
     with TestClient(create_app(temporary_app_config)) as client:
         checkpointer = cast(FastAPI, client.app).state.checkpointer
@@ -2599,9 +2603,10 @@ def test_ai_chat_history_openapi_documents_history_endpoints(
         == "Get AI conversation history"
     )
     history_message_schema = payload["components"]["schemas"]["AIChatHistoryMessage"]
-    assert "provider content blocks" in history_message_schema["properties"][
-        "reasoning"
-    ]["description"]
+    assert (
+        "provider content blocks"
+        in history_message_schema["properties"]["reasoning"]["description"]
+    )
     assert "reasoning_duration_ms" in history_message_schema["properties"]
     history_summary_schema = payload["components"]["schemas"]["AIChatHistorySummary"]
     assert "context_compacted" in history_summary_schema["properties"]

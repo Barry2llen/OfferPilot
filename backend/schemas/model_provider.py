@@ -116,3 +116,12 @@ class ModelProviderResponse(BaseModel):
         description="Whether an API key is configured. The key is never returned in plaintext.",
         examples=[True],
     )
+
+
+__all__ = [
+    "ModelProvider",
+    "ModelProviderCreate",
+    "ModelProviderResponse",
+    "ModelProviderUpdate",
+    "Provider",
+]

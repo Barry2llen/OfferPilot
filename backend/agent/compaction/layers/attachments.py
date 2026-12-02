@@ -90,3 +90,6 @@ class HistoricalAttachmentCompactor:
         return context.with_entries(tuple(reversed(rewritten))).add_actions(
             *reversed(actions)
         )
+
+
+__all__ = ["HistoricalAttachmentCompactor"]

@@ -54,9 +54,9 @@ Use `uv` for dependency management and command execution:
 - `uv sync`: install and lock dependencies.
 - `uv run python run_server.py --reload`: start the local FastAPI server with the Windows-compatible Psycopg event loop.
 - `uv run pytest`: run the complete test suite.
-- `uv run pyright -p ../pyrightconfig.json`: run repository-wide Python basic
-  type checking. Pass explicit file paths to check a scoped change, including
-  its tests; do not disable diagnostics to make a change pass.
+- `uv run --frozen pyright -p ../pyrightconfig.json`: inspect the full backend
+  type-check baseline. For changes, pass explicit Python file paths and
+  apply the check scope in [Python code style](STYLE.md#checks-and-submission).
 - `uv run pytest tests/unit/test_resume_api.py`: test resume APIs and
   OpenAPI documentation.
 - `uv run pytest tests/unit/test_model_config_api.py`: test provider and
@@ -78,9 +78,8 @@ cross-database compatibility check.
 
 ## Coding style and naming
 
-The target Python version is `>=3.13`. Use complete type annotations, PEP 8,
-four-space indentation, `snake_case` for modules/functions, and
-`PascalCase` for classes.
+Follow [Python code style](STYLE.md) for module organization, typing, naming,
+formatting, and review. The current minimum runtime version is Python 3.13.
 
 - Use Pydantic v2 validators, `ConfigDict`, and
   `Field(description=..., examples=...)`.
@@ -98,9 +97,6 @@ four-space indentation, `snake_case` for modules/functions, and
   `response_description`, and the main error responses.
 - Public schema fields must provide `Field(..., description=..., examples=...)`
   so Swagger does not expose bare field names.
-
-Keep comments concise. Explain only non-obvious constraints, state
-transitions, or compatibility decisions.
 
 ## API, locale, and Agent behavior
 

@@ -99,3 +99,6 @@ def detect_garbled_text(
     }
 
     return GarbleResult(score >= threshold, score, reasons)
+
+
+__all__ = ["GarbleResult", "detect_garbled_text"]

@@ -305,7 +305,7 @@ async def test_get_jd_source_tools_includes_marker_tools_when_web_fetch_unavaila
 
     monkeypatch.setattr(jd_agent_module, "get_tools", fake_get_tools)
 
-    tools = await jd_agent_module._get_jd_source_tools(None)
+    tools = await jd_agent_module.JdAnalyzerAgent._get_jd_source_tools(None)
 
     assert [tool.name for tool in tools] == [
         "mark_jd_extraction_success",
@@ -383,8 +383,8 @@ async def test_get_jd_source_tools_can_be_called_repeatedly(
 
     monkeypatch.setattr(jd_agent_module, "get_tools", fake_get_tools)
 
-    first = await jd_agent_module._get_jd_source_tools(None)
-    second = await jd_agent_module._get_jd_source_tools(None)
+    first = await jd_agent_module.JdAnalyzerAgent._get_jd_source_tools(None)
+    second = await jd_agent_module.JdAnalyzerAgent._get_jd_source_tools(None)
 
     assert calls == 2
     assert [tool.name for tool in first] == [

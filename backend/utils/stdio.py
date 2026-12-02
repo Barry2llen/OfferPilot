@@ -19,7 +19,9 @@ def configure_utf8_stdio() -> None:
         reconfigure = getattr(stream, "reconfigure", None)
         if callable(reconfigure):
             try:
-                reconfigure(encoding="utf-8", errors="backslashreplace", write_through=True)
+                reconfigure(
+                    encoding="utf-8", errors="backslashreplace", write_through=True
+                )
             except (OSError, ValueError):
                 # Closed streams and test capture objects need no replacement.
                 pass
@@ -43,3 +45,6 @@ def prepare_utf8_log(path: Path) -> Path | None:
     archive = path.with_name(f"{path.name}.legacy-{uuid4().hex}")
     path.rename(archive)
     return archive
+
+
+__all__ = ["configure_utf8_stdio", "prepare_utf8_log"]

@@ -30,7 +30,7 @@ from utils.stream import StreamEventHandler, render_stream_events
 
 from .annotations.types import Displace, MaybeCallable
 
-ContextCompactionStatus = Literal["complete", "pending_auto_compact"]
+type ContextCompactionStatus = Literal["complete", "pending_auto_compact"]
 
 
 class ContextCompactionSnapshot(TypedDict):
@@ -66,7 +66,7 @@ class BaseGraph[State: StateLike = BaseAgentState](ABC):
     additional_args: Sequence[Any]
     additional_keywords: dict[str, Any]
 
-    def __init__(self, *args, config: Config | None = None, **kwargs):
+    def __init__(self, *args: Any, config: Config | None = None, **kwargs: Any) -> None:
         self.additional_args = args or ()
         self.additional_keywords = kwargs or {}
         self.config = config if config is not None else load_config()
@@ -119,7 +119,7 @@ class BaseAgent[State: StateLike = BaseAgentState](BaseGraph[State]):
         interrupt_after: All | list[str] | None = None,
         debug: bool = False,
         name: str | None = None,
-    ):
+    ) -> None:
         super().__init__(config=config)
         self.checkpointer = checkpointer
         self.cache = cache
@@ -146,7 +146,7 @@ class BaseWorkflow[Result = Any, State: StateLike = BaseAgentState](ABC):
     Base class for all workflows.
     """
 
-    def __init__(self, agent: BaseAgent[State]):
+    def __init__(self, agent: BaseAgent[State]) -> None:
         self.config = agent.config
         self.agent = agent.get_agent()
 
@@ -154,7 +154,7 @@ class BaseWorkflow[Result = Any, State: StateLike = BaseAgentState](ABC):
         return RunnableConfig(recursion_limit=self.config.graph_recursion_limit)
 
     @abstractmethod
-    def _construct_initial_state(self, *args, **kwargs) -> State:
+    def _construct_initial_state(self, *args: Any, **kwargs: Any) -> State:
         """
         Construct the initial state for the workflow based on the provided arguments.
         """
@@ -167,7 +167,7 @@ class BaseWorkflow[Result = Any, State: StateLike = BaseAgentState](ABC):
         """
         ...
 
-    def invoke(self, *args, **kwargs) -> Result:
+    def invoke(self, *args: Any, **kwargs: Any) -> Result:
         """
         Run the workflow and return the result.
         """
@@ -175,7 +175,7 @@ class BaseWorkflow[Result = Any, State: StateLike = BaseAgentState](ABC):
             "Synchronous workflow invocation is no longer supported. Use ainvoke()."
         )
 
-    async def ainvoke(self, *args, **kwargs) -> Result:
+    async def ainvoke(self, *args: Any, **kwargs: Any) -> Result:
         """
         Asynchronously run the workflow and return the result.
         """
@@ -186,7 +186,10 @@ class BaseWorkflow[Result = Any, State: StateLike = BaseAgentState](ABC):
         return self._get_result(cast(State, result))
 
     async def astream_events(
-        self, *args, handlers: dict[str, StreamEventHandler] | None = None, **kwargs
+        self,
+        *args: Any,
+        handlers: dict[str, StreamEventHandler] | None = None,
+        **kwargs: Any,
     ) -> Result:
         """
         Run the workflow and stream events using the provided event handler.

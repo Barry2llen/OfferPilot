@@ -57,7 +57,7 @@ class CheckpointRepository:
             GraphCheckpointORM.checkpoint_ns.asc(),
             GraphCheckpointORM.checkpoint_id.desc(),
         )
-        return self._session.scalars(statement).all()
+        return list(self._session.scalars(statement))
 
     def list_latest_checkpoints_by_thread(
         self,
@@ -90,7 +90,7 @@ class CheckpointRepository:
             .offset(offset)
             .limit(limit)
         )
-        return self._session.scalars(statement).all()
+        return list(self._session.scalars(statement))
 
     def list_checkpoints_for_run_ids(
         self, run_ids: Sequence[str]
@@ -101,7 +101,7 @@ class CheckpointRepository:
         statement = select(GraphCheckpointORM).where(
             GraphCheckpointORM.run_id.in_(run_ids)
         )
-        return self._session.scalars(statement).all()
+        return list(self._session.scalars(statement))
 
     def list_writes(
         self,
@@ -118,7 +118,7 @@ class CheckpointRepository:
             )
             .order_by(GraphCheckpointWriteORM.id.asc())
         )
-        return self._session.scalars(statement).all()
+        return list(self._session.scalars(statement))
 
     def get_existing_write_keys(
         self,
@@ -142,7 +142,8 @@ class CheckpointRepository:
                 GraphCheckpointWriteORM.write_idx,
             ).in_(keys),
         )
-        return set(self._session.execute(statement).all())
+        rows = self._session.execute(statement)
+        return {(task_id, index) for task_id, index in rows.tuples()}
 
     def list_blobs(
         self,
@@ -162,7 +163,7 @@ class CheckpointRepository:
                 GraphCheckpointBlobORM.version,
             ).in_(pairs),
         )
-        return self._session.scalars(statement).all()
+        return list(self._session.scalars(statement))
 
     def list_blobs_for_threads(
         self, thread_ids: Sequence[str]
@@ -173,7 +174,7 @@ class CheckpointRepository:
         statement = select(GraphCheckpointBlobORM).where(
             GraphCheckpointBlobORM.thread_id.in_(thread_ids)
         )
-        return self._session.scalars(statement).all()
+        return list(self._session.scalars(statement))
 
     def save_checkpoint(self, checkpoint: GraphCheckpointORM) -> None:
         self._session.merge(checkpoint)
@@ -307,7 +308,7 @@ class AsyncCheckpointRepository:
             GraphCheckpointORM.checkpoint_ns.asc(),
             GraphCheckpointORM.checkpoint_id.desc(),
         )
-        return (await self._session.scalars(statement)).all()
+        return list(await self._session.scalars(statement))
 
     async def list_checkpoints_for_run_ids(
         self, run_ids: Sequence[str]
@@ -318,7 +319,7 @@ class AsyncCheckpointRepository:
         statement = select(GraphCheckpointORM).where(
             GraphCheckpointORM.run_id.in_(run_ids)
         )
-        return (await self._session.scalars(statement)).all()
+        return list(await self._session.scalars(statement))
 
     async def list_writes(
         self,
@@ -335,7 +336,7 @@ class AsyncCheckpointRepository:
             )
             .order_by(GraphCheckpointWriteORM.id.asc())
         )
-        return (await self._session.scalars(statement)).all()
+        return list(await self._session.scalars(statement))
 
     async def get_existing_write_keys(
         self,
@@ -359,7 +360,8 @@ class AsyncCheckpointRepository:
                 GraphCheckpointWriteORM.write_idx,
             ).in_(keys),
         )
-        return set((await self._session.execute(statement)).all())
+        rows = await self._session.execute(statement)
+        return {(task_id, index) for task_id, index in rows.tuples()}
 
     async def list_blobs(
         self,
@@ -379,7 +381,7 @@ class AsyncCheckpointRepository:
                 GraphCheckpointBlobORM.version,
             ).in_(pairs),
         )
-        return (await self._session.scalars(statement)).all()
+        return list(await self._session.scalars(statement))
 
     async def list_blobs_for_threads(
         self, thread_ids: Sequence[str]
@@ -390,7 +392,7 @@ class AsyncCheckpointRepository:
         statement = select(GraphCheckpointBlobORM).where(
             GraphCheckpointBlobORM.thread_id.in_(thread_ids)
         )
-        return (await self._session.scalars(statement)).all()
+        return list(await self._session.scalars(statement))
 
     async def save_checkpoint(self, checkpoint: GraphCheckpointORM) -> None:
         await self._session.merge(checkpoint)
@@ -476,3 +478,6 @@ class AsyncCheckpointRepository:
             )
         )
         await self._session.flush()
+
+
+__all__ = ["AsyncCheckpointRepository", "CheckpointRepository"]

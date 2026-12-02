@@ -76,3 +76,6 @@ def run_self_check() -> int:
     ok = all(result["ok"] for result in results.values())
     print(json.dumps({"ok": ok, "checks": results}, ensure_ascii=False))
     return 0 if ok else 1
+
+
+__all__ = ["run_self_check"]

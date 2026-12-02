@@ -10,7 +10,7 @@ def _is_missing_parent_run_error(error: RuntimeError) -> bool:
     return "parent run id" in str(error)
 
 
-def _dispatch_custom_event_safely(name: str, data: object) -> None:
+def dispatch_custom_event_safely(name: str, data: object) -> None:
     try:
         dispatch_custom_event(name, data)
     except RuntimeError as error:
@@ -20,7 +20,7 @@ def _dispatch_custom_event_safely(name: str, data: object) -> None:
         logger.debug(lambda: f"Skipping custom event {name}: {error_message}")
 
 
-async def _adispatch_custom_event_safely(name: str, data: object) -> None:
+async def adispatch_custom_event_safely(name: str, data: object) -> None:
     try:
         await adispatch_custom_event(name, data)
     except RuntimeError as error:
@@ -28,3 +28,6 @@ async def _adispatch_custom_event_safely(name: str, data: object) -> None:
             raise
         error_message = str(error)
         logger.debug(lambda: f"Skipping custom event {name}: {error_message}")
+
+
+__all__ = ["adispatch_custom_event_safely", "dispatch_custom_event_safely"]

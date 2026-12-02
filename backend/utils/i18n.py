@@ -512,9 +512,17 @@ def _known_error_message(
         return model_option_messages[raw] if locale == "zh-CN" else raw
     marker = "Advanced parameters conflict with managed fields: "
     if raw.startswith(marker):
-        return ("高级参数与应用管理的字段冲突：" if locale == "zh-CN" else marker) + raw.removeprefix(marker)
-    if raw in {"reasoning contains managed request fields", "output_config contains managed request fields", "text contains managed request fields"}:
-        return f"{raw.split()[0]} 包含由应用管理的请求字段" if locale == "zh-CN" else raw
+        return (
+            "高级参数与应用管理的字段冲突：" if locale == "zh-CN" else marker
+        ) + raw.removeprefix(marker)
+    if raw in {
+        "reasoning contains managed request fields",
+        "output_config contains managed request fields",
+        "text contains managed request fields",
+    }:
+        return (
+            f"{raw.split()[0]} 包含由应用管理的请求字段" if locale == "zh-CN" else raw
+        )
     run_error_key = _RUN_ERROR_KEYS.get(raw)
     if run_error_key is not None:
         return translate(run_error_key, locale)
@@ -694,6 +702,67 @@ def localize_validation_message(message: str, locale: Locale) -> str:
     return translate("validation", locale)
 
 
+def public_run_error(
+    error: BaseException | str, locale: Locale = DEFAULT_LOCALE
+) -> str:
+    """Expose known domain errors; retain unknown diagnostics only in server logs."""
+    raw = str(error)
+    from exceptions.agent import ModelRequestConfigurationError
+
+    if isinstance(error, ModelRequestConfigurationError):
+        prefix = (
+            "模型请求配置错误，请检查模型设置"
+            if locale == "zh-CN"
+            else "Model request configuration error; check model settings"
+        )
+        return f"{prefix}: {raw}"
+    if raw in _RUN_ERROR_KEYS or raw.startswith(
+        ("Model selection not found:", "Chat file not found:")
+    ):
+        return localize_error(raw, locale)
+    if isinstance(error, TimeoutError):
+        return localize_error("User input timed out.", locale)
+    if raw.startswith("Context compaction failed:"):
+        reason = _suffix(raw, "Context compaction failed:")
+        key = next(
+            (
+                key
+                for prefix, key in (
+                    ("Model input exceeds the hard limit", "contextInputTooLarge"),
+                    ("Auto-compaction has no eligible history", "contextInputTooLarge"),
+                    (
+                        "Required content and the summary wrapper",
+                        "contextInputTooLarge",
+                    ),
+                    ("Auto-compaction produced input above", "contextInputTooLarge"),
+                    ("Invalid model context budget", "contextBudgetInvalid"),
+                    ("Invalid tool exchange", "contextToolExchangeInvalid"),
+                    ("The summary input exceeds", "contextSummaryCapacity"),
+                    ("The summary model output limit", "contextSummaryOutputLimit"),
+                    (
+                        "Cannot apply the summary output limit",
+                        "contextSummaryOutputLimit",
+                    ),
+                )
+                if reason.startswith(prefix)
+            ),
+            None,
+        )
+        return translate(
+            "contextCompactionFailed",
+            locale,
+            detail=translate(key, locale)
+            if key
+            else localize_error(
+                "Chat execution failed. See server logs for details.", locale
+            ),
+        )
+    localized = _known_error_message(error, locale)
+    if localized is not None:
+        return localized
+    return localize_error("Chat execution failed. See server logs for details.", locale)
+
+
 __all__ = [
     "DEFAULT_LOCALE",
     "Locale",
@@ -708,50 +777,3 @@ __all__ = [
     "resolve_locale",
     "translate",
 ]
-
-
-def public_run_error(
-    error: BaseException | str, locale: Locale = DEFAULT_LOCALE
-) -> str:
-    """Expose known domain errors; retain unknown diagnostics only in server logs."""
-    raw = str(error)
-    from exceptions.agent import ModelRequestConfigurationError
-    if isinstance(error, ModelRequestConfigurationError):
-        prefix = "模型请求配置错误，请检查模型设置" if locale == "zh-CN" else "Model request configuration error; check model settings"
-        return f"{prefix}: {raw}"
-    if raw in _RUN_ERROR_KEYS or raw.startswith(
-        ("Model selection not found:", "Chat file not found:")
-    ):
-        return localize_error(raw, locale)
-    if isinstance(error, TimeoutError):
-        return localize_error("User input timed out.", locale)
-    if raw.startswith("Context compaction failed:"):
-        reason = _suffix(raw, "Context compaction failed:")
-        key = next(
-            (
-                key for prefix, key in (
-                    ("Model input exceeds the hard limit", "contextInputTooLarge"),
-                    ("Auto-compaction has no eligible history", "contextInputTooLarge"),
-                    ("Required content and the summary wrapper", "contextInputTooLarge"),
-                    ("Auto-compaction produced input above", "contextInputTooLarge"),
-                    ("Invalid model context budget", "contextBudgetInvalid"),
-                    ("Invalid tool exchange", "contextToolExchangeInvalid"),
-                    ("The summary input exceeds", "contextSummaryCapacity"),
-                    ("The summary model output limit", "contextSummaryOutputLimit"),
-                    ("Cannot apply the summary output limit", "contextSummaryOutputLimit"),
-                )
-                if reason.startswith(prefix)
-            ),
-            None,
-        )
-        return translate(
-            "contextCompactionFailed",
-            locale,
-            detail=translate(key, locale) if key else localize_error(
-                "Chat execution failed. See server logs for details.", locale
-            ),
-        )
-    localized = _known_error_message(error, locale)
-    if localized is not None:
-        return localized
-    return localize_error("Chat execution failed. See server logs for details.", locale)

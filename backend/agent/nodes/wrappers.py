@@ -1,6 +1,7 @@
+from collections.abc import Callable
 from functools import wraps
 from inspect import iscoroutinefunction
-from typing import Callable
+from typing import Any
 
 from utils.logger import logger
 
@@ -8,13 +9,13 @@ from utils.logger import logger
 def require_fields(
     *required_fields: str,
     index: int | str = 0,
-) -> Callable:
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """
     Decorator to ensure that the specified fields are present in the state before executing the node function.
     """
 
-    def decorator(func: Callable):
-        def _validate_fields(*args, **kwargs) -> None:
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        def _validate_fields(*args: Any, **kwargs: Any) -> None:
             if isinstance(index, int):
                 state = args[index]
             elif isinstance(index, str):
@@ -42,14 +43,14 @@ def require_fields(
         if iscoroutinefunction(func):
 
             @wraps(func)
-            async def async_wrapper(*args, **kwargs):
+            async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 _validate_fields(*args, **kwargs)
                 return await func(*args, **kwargs)
 
             return async_wrapper
 
         @wraps(func)
-        def wrapper(*args, **kwargs):
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
             _validate_fields(*args, **kwargs)
             return func(*args, **kwargs)
 
@@ -58,17 +59,20 @@ def require_fields(
     return decorator
 
 
-def requires_permission():
+def requires_permission() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """
     Decorate a tool call function to check for necessary permissions before execution.
     """
 
-    def decorator(func):
+    def decorator[**P, R](func: Callable[P, R]) -> Callable[P, R]:
         @wraps(func)
-        def wrapper(*args, **kwargs):
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
 
             return func(*args, **kwargs)
 
         return wrapper
 
     return decorator
+
+
+__all__ = ["require_fields", "requires_permission"]

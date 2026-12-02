@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, cast
+from typing import Any, cast, override
 
 from langchain_core.messages import (
     BaseMessage,
@@ -12,7 +12,7 @@ from langchain_core.messages import (
 
 from schemas.config.base import Config, ContextCompactionConfig
 from utils.chat_attachment_content import attachment_content
-from utils.custom_events import _adispatch_custom_event_safely
+from utils.custom_events import adispatch_custom_event_safely
 from utils.logger import logger
 
 from ..base import ContextCompactionSnapshot, ContextCompactionStatus
@@ -41,11 +41,7 @@ from .token_counter import ApproximateTokenCounter
 
 
 def _message_ref(index: int, message: BaseMessage) -> MessageRef:
-    message_id = getattr(message, "id", None)
-    return MessageRef(
-        index=index,
-        message_id=message_id if isinstance(message_id, str) else None,
-    )
+    return MessageRef(index=index, message_id=_message_id(message))
 
 
 def _message_id(message: BaseMessage) -> str | None:
@@ -282,6 +278,7 @@ class PipelineCompactor(Compactor):
         self.keep_recent_turns = keep_recent_turns
         self.layers = tuple(layers)
 
+    @override
     async def acompact(self, request: CompactionRequest) -> CompactionResult:
         raw_messages = tuple(
             message
@@ -431,7 +428,7 @@ class PipelineCompactor(Compactor):
                     <= context.request.budget.available_input_tokens
                 ):
                     if verify_summary:
-                        await _adispatch_custom_event_safely(
+                        await adispatch_custom_event_safely(
                             "on_context_compaction", {"phase": "failed"}
                         )
                     reason = (

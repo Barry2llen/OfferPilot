@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
+from typing import Literal, TypedDict
 
 import fitz
 
@@ -54,6 +55,15 @@ _CHAT_SUPPORTED_SUFFIXES = {
 }
 
 
+class _ImageURL(TypedDict):
+    url: str
+
+
+class ImageURLContentBlock(TypedDict):
+    type: Literal["image_url"]
+    image_url: _ImageURL
+
+
 @dataclass(frozen=True, slots=True)
 class RenderedDocumentImage:
     mime_type: str
@@ -62,7 +72,7 @@ class RenderedDocumentImage:
     def to_data_url(self) -> str:
         return f"data:{self.mime_type};base64,{self.base64_data}"
 
-    def to_content_block(self) -> dict[str, object]:
+    def to_content_block(self) -> ImageURLContentBlock:
         return {
             "type": "image_url",
             "image_url": {"url": self.to_data_url()},
@@ -187,3 +197,15 @@ def _decode_bytes(payload: bytes) -> str:
             continue
 
     raise ResumeParsingError("Failed to decode text file content.")
+
+
+__all__ = [
+    "ImageURLContentBlock",
+    "RenderedDocumentImage",
+    "decode_text_file",
+    "extract_ocr_text",
+    "is_chat_image_document",
+    "is_supported_chat_file_suffix",
+    "is_textual_chat_file",
+    "render_file_to_images",
+]

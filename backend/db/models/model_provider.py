@@ -28,3 +28,6 @@ class ModelProviderORM(Base):
         back_populates="provider",
         passive_deletes=True,
     )
+
+
+__all__ = ["ModelProviderORM"]

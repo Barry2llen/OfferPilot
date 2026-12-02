@@ -1,7 +1,7 @@
 import json
 from functools import lru_cache
 from inspect import signature
-from typing import Any, Literal
+from typing import Any, Literal, override
 
 from langchain.chat_models import BaseChatModel, init_chat_model
 from langchain_core.language_models import LanguageModelInput
@@ -25,6 +25,7 @@ class GoogleConfiguredChatModel(ChatGoogleGenerativeAI):
     forced_temperature: float | None = Field(default=None, exclude=True)
     omit_default_temperature: bool = Field(default=False, exclude=True)
 
+    @override
     def _prepare_request(self, messages: Any, **kwargs: Any) -> dict[str, Any]:
         request = super()._prepare_request(messages, **kwargs)
         config = request["config"]
@@ -32,7 +33,9 @@ class GoogleConfiguredChatModel(ChatGoogleGenerativeAI):
             setattr(config, key, value)
         if self.forced_temperature is not None:
             config.temperature = self.forced_temperature
-        elif self.omit_default_temperature and "temperature" not in self.request_options:
+        elif (
+            self.omit_default_temperature and "temperature" not in self.request_options
+        ):
             config.temperature = None
         return request
 
@@ -40,6 +43,7 @@ class GoogleConfiguredChatModel(ChatGoogleGenerativeAI):
 class DeepSeekThinkingChatModel(ChatDeepSeek):
     """DeepSeek chat model that preserves thinking-mode reasoning history."""
 
+    @override
     def with_structured_output(
         self,
         schema: Any | None = None,
@@ -76,6 +80,7 @@ class DeepSeekThinkingChatModel(ChatDeepSeek):
             | structured_model
         )
 
+    @override
     def _get_request_payload(
         self,
         input_: LanguageModelInput,
@@ -240,7 +245,9 @@ def _openai_model_options(
     )
     native_fields.update(signature(Completions.create).parameters)
     native_fields.update(signature(Responses.create).parameters)
-    options = {key: value for key, value in extra_params.items() if key in native_fields}
+    options = {
+        key: value for key, value in extra_params.items() if key in native_fields
+    }
     extensions = {
         key: value for key, value in extra_params.items() if key not in native_fields
     }
@@ -249,7 +256,9 @@ def _openai_model_options(
     return options
 
 
-def load_chat_model(model_selection: ModelSelection | None, **kwargs) -> BaseChatModel:
+def load_chat_model(
+    model_selection: ModelSelection | None, **kwargs: Any
+) -> BaseChatModel:
     if model_selection is None:
         raise ChatModelLoadError("Model selection is required to load a chat model.")
     extra_params = provider_extra_params(model_selection)
@@ -302,7 +311,9 @@ def _load_chat_model_cached(
 
     options = json.loads(options_json)
     extra_params = options.get("extra_params") or {}
-    options_kwargs = {} if model_provider == "google_genai" and extra_params else dict(extra_params)
+    options_kwargs = (
+        {} if model_provider == "google_genai" and extra_params else dict(extra_params)
+    )
     if extra_params and model_provider in {"openai", "deepseek"}:
         from langchain_openai import ChatOpenAI
 
@@ -318,11 +329,16 @@ def _load_chat_model_cached(
         value, kind = thinking.get("value"), thinking["type"]
         if model_provider == "openai" and value is not None:
             if isinstance(options_kwargs.get("reasoning"), dict):
-                options_kwargs["reasoning"] = {**options_kwargs["reasoning"], "effort": value}
+                options_kwargs["reasoning"] = {
+                    **options_kwargs["reasoning"],
+                    "effort": value,
+                }
             else:
                 options_kwargs["reasoning_effort"] = value
         elif model_provider == "google_genai" and value is not None:
-            options_kwargs["thinking_level" if kind == "level" else "thinking_budget"] = value
+            options_kwargs[
+                "thinking_level" if kind == "level" else "thinking_budget"
+            ] = value
         elif model_provider == "deepseek" and value is not None:
             options_kwargs["extra_body"] = {
                 **options_kwargs.get("extra_body", {}),
@@ -333,7 +349,10 @@ def _load_chat_model_cached(
         elif model_provider == "anthropic":
             if kind == "adaptive" and value is not None:
                 options_kwargs["thinking"] = {"type": "adaptive"}
-                options_kwargs["output_config"] = {**options_kwargs.get("output_config", {}), "effort": value}
+                options_kwargs["output_config"] = {
+                    **options_kwargs.get("output_config", {}),
+                    "effort": value,
+                }
             elif kind == "budget" and value is not None:
                 options_kwargs["thinking"] = {"type": "enabled", "budget_tokens": value}
                 options_kwargs.setdefault("max_tokens", thinking["max_tokens"])
@@ -369,7 +388,10 @@ def _load_chat_model_cached(
             )
             if required_base_and_key
             else init_chat_model(
-                model_provider=model_provider, model=model_name, api_key=api_key, **options_kwargs
+                model_provider=model_provider,
+                model=model_name,
+                api_key=api_key,
+                **options_kwargs,
             )
         )
     except Exception as e:
@@ -380,3 +402,6 @@ def _load_chat_model_cached(
 
 
 load_chat_model.cache_clear = _load_chat_model_cached.cache_clear
+
+
+__all__ = ["load_chat_model"]

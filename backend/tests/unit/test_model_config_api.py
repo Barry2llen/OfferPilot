@@ -253,9 +253,12 @@ def test_model_config_openapi_metadata(temporary_app_config: Config) -> None:
         == "Resolved maximum context window for this model in tokens."
     )
     assert "ModelProviderResponse" in payload["components"]["schemas"]
-    assert "incompatible" in payload["paths"]["/model-providers/{provider_name}"][
-        "put"
-    ]["responses"]["422"]["description"]
+    assert (
+        "incompatible"
+        in payload["paths"]["/model-providers/{provider_name}"]["put"]["responses"][
+            "422"
+        ]["description"]
+    )
     for path, method in (
         ("/model-selections", "post"),
         ("/model-selections/{selection_id}", "put"),
