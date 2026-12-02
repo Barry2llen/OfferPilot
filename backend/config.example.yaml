@@ -12,6 +12,7 @@ context_compaction:
   enabled: true
   # Shared-window fallback when the model or its budget semantics are unknown.
   default_max_context_tokens: 128000
+  # Reserve used for input budgeting. An unknown model keeps its generation default.
   reserved_output_tokens: 20000
   safety_margin_tokens: 10000
   trigger_input_ratio: 0.80

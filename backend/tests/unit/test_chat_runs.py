@@ -20,6 +20,7 @@ from langgraph.graph import END, START, StateGraph
 from sqlalchemy import Table
 
 from agent.base import BaseAgentState
+from agent.compaction import build_supervisor_compactor
 from agent.graphs.model_call import ModelCallGraph
 from agent.interactions import (
     InteractionBroker,
@@ -28,6 +29,8 @@ from agent.interactions import (
     ask_user,
 )
 from schemas.config import Config
+from schemas.model_provider import ModelProvider
+from schemas.model_selection import ModelSelection
 from services.chat_runs import ChatRunManager
 
 
@@ -676,6 +679,94 @@ async def test_real_graph_cancel_closes_tools_before_next_prompt(manager, monkey
     tools = [m for m in snapshot.values["messages"] if isinstance(m, ToolMessage)]
     assert {m.tool_call_id for m in tools} == {"write", "ask"}
     assert next(m for m in tools if m.tool_call_id == "write").content == "written"
+
+
+@pytest.mark.parametrize("legacy_history", [False, True])
+async def test_malformed_tool_reply_does_not_block_the_next_run(
+    manager, monkeypatch, legacy_history: bool
+) -> None:
+    malformed = AIMessage(
+        content="",
+        id="rejected",
+        invalid_tool_calls=[
+            {"id": "broken", "name": "lookup", "args": "{", "error": "invalid JSON"}
+        ],
+    )
+    received = []
+
+    class Model:
+        def bind_tools(self, tools):
+            return self
+
+        async def ainvoke(self, messages):
+            received.append(messages)
+            if messages[-1].content == "malformed":
+                return malformed
+            return AIMessage(content="finished")
+
+    async def selection(_):
+        return ModelSelection(
+            provider=ModelProvider(name="test", provider="OpenAI", api_key="test"),
+            model_name="fake",
+        )
+
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", lambda _: Model())
+    monkeypatch.setattr(manager, "_selection", selection)
+    config = Config()
+    inner = ModelCallGraph(
+        config=config, compactor=build_supervisor_compactor(config)
+    ).get_compiled_graph()
+    manager.agent = (
+        StateGraph(BaseAgentState)
+        .add_node("model_call", inner)
+        .add_edge(START, "model_call")
+        .add_edge("model_call", END)
+        .compile(checkpointer=InMemorySaver())
+    )
+    thread = {"configurable": {"thread_id": "thread"}}
+    if legacy_history:
+        await manager.agent.aupdate_state(
+            thread,
+            {
+                "messages": [
+                    HumanMessage(content="previous message"),
+                    malformed.model_copy(
+                        update={
+                            "id": "old-rejected",
+                            "content": "Earlier assistant text",
+                            "additional_kwargs": {"tool_calls": [{"id": "broken"}]},
+                        }
+                    ),
+                    malformed.model_copy(update={"id": "old-empty"}),
+                ]
+            },
+            as_node="model_call",
+        )
+
+    failed = await submit(manager, "malformed", interactive=False)
+    following = await submit(manager, "next", interactive=False)
+    await asyncio.wait_for(manager.runs[following["run_id"]].done.wait(), 5)
+    assert (await manager.get(failed["run_id"]))["status"] == "failed"
+    assert (await manager.get(following["run_id"]))["status"] == "completed"
+    assert await manager.result(following["run_id"]) == "finished"
+    assert [messages[-1].content for messages in received] == ["malformed", "next"]
+    assert all(
+        not message.invalid_tool_calls
+        for messages in received
+        for message in messages
+        if isinstance(message, AIMessage)
+    )
+
+    snapshot = await manager.agent.aget_state(thread)
+    by_id = {message.id: message for message in snapshot.values["messages"]}
+    assert "rejected" not in by_id
+    if legacy_history:
+        assert by_id["old-rejected"].invalid_tool_calls
+        assert by_id["old-empty"].invalid_tool_calls
+        model_view = {message.id: message for message in received[-1]}
+        assert model_view["old-rejected"].content == "Earlier assistant text"
+        assert "tool_calls" not in model_view["old-rejected"].additional_kwargs
+        assert "old-empty" not in model_view
 
 
 async def test_slow_subscriber_is_detached_and_reconnects_with_snapshot(manager):

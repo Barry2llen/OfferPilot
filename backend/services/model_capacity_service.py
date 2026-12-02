@@ -62,6 +62,14 @@ _CATALOG = {
             "gpt-6-luna",
         )
     },
+    **{
+        ("openai", model_id): _CatalogEntry(
+            CapacityLimits(context_window_tokens=128_000, max_output_tokens=16_384),
+            "shared",
+            "https://developers.openai.com/api/docs/models/gpt-4o",
+        )
+        for model_id in ("gpt-4o-2024-08-06", "gpt-4o-2024-11-20")
+    },
     ("openai", "gpt-4o-mini-2024-07-18"): _CatalogEntry(
         CapacityLimits(context_window_tokens=128_000, max_output_tokens=16_384),
         "shared",
@@ -129,6 +137,7 @@ _CATALOG = {
     },
 }
 _ALIASES = {
+    ("openai", "gpt-4o"): "gpt-4o-2024-08-06",
     ("openai", "gpt-4o-mini"): "gpt-4o-mini-2024-07-18",
     ("openai", "gpt-4.1-mini"): "gpt-4.1-mini-2025-04-14",
     ("anthropic", "claude-haiku-4-5"): "claude-haiku-4-5-20251001",
@@ -157,6 +166,33 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _anthropic_beta_header(selection: ModelSelection) -> str | None:
+    betas = selection.extra_params.get("betas")
+    if (
+        isinstance(betas, list)
+        and betas
+        and all(isinstance(beta, str) for beta in betas)
+    ):
+        return ",".join(betas)
+    return None
+
+
+def _legacy_fingerprint(selection: ModelSelection, connection: ModelConnection) -> str:
+    route = asdict(connection)
+    route["base_url"] = (connection.base_url or "").rstrip("/")
+    key = (
+        1,
+        selection.provider.name,
+        selection.provider.provider,
+        selection.model_name,
+        selection.api_mode,
+        selection.extra_params,
+        selection.thinking.model_dump() if selection.thinking else None,
+        route,
+    )
+    return sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+
+
 @dataclass(frozen=True, slots=True)
 class ResolvedModelCapacity:
     limits: CapacityLimits
@@ -182,23 +218,42 @@ class ModelCapacityService:
     def __init__(self, config: ContextCompactionConfig) -> None:
         self.config = config
 
+    @staticmethod
     def fingerprint(
-        self, selection: ModelSelection, connection: ModelConnection | None = None
+        selection: ModelSelection, connection: ModelConnection | None = None
     ) -> str:
         connection = connection or resolve_model_connection(selection)
-        route = asdict(connection)
-        route["base_url"] = (connection.base_url or "").rstrip("/")
         key = (
-            1,
             selection.provider.name,
             selection.provider.provider,
             selection.model_name,
-            selection.api_mode,
-            selection.extra_params,
-            selection.thinking.model_dump() if selection.thinking else None,
-            route,
+            connection.official_api,
+            (connection.base_url or "").rstrip("/"),
+            connection.api_key,
+            connection.api_version,
+            _anthropic_beta_header(selection)
+            if connection.official_api == "anthropic"
+            else None,
         )
-        return sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+        return "v2:" + sha256(json.dumps(key).encode()).hexdigest()
+
+    @classmethod
+    def matching_discovery(
+        cls, selection: ModelSelection, connection: ModelConnection | None = None
+    ) -> CapacityDiscovery | None:
+        cached = selection.capacity_discovery
+        if cached is None:
+            return None
+        connection = connection or resolve_model_connection(selection)
+        fingerprint = cls.fingerprint(selection, connection)
+        if cached.fingerprint == fingerprint:
+            return cached
+        # Match older snapshots against the saved settings before applying edits.
+        if not cached.fingerprint.startswith("v2:") and (
+            cached.fingerprint == _legacy_fingerprint(selection, connection)
+        ):
+            return cached.model_copy(update={"fingerprint": fingerprint})
+        return None
 
     def resolve(
         self,
@@ -206,7 +261,7 @@ class ModelCapacityService:
         connection: ModelConnection | None = None,
     ) -> ResolvedModelCapacity:
         connection = connection or resolve_model_connection(selection)
-        cached = self._matching_cache(selection, connection)
+        cached = self.matching_discovery(selection, connection)
         now = _utc_now()
         observed = cached.observed_at if cached else None
         cached_limits = cached if observed and now - observed <= _STALE_FOR else None
@@ -311,23 +366,11 @@ class ModelCapacityService:
                 return windows[key]
         return None
 
-    def _matching_cache(
-        self,
-        selection: ModelSelection,
-        connection: ModelConnection,
-    ) -> CapacityDiscovery | None:
-        cached = selection.capacity_discovery
-        return (
-            cached
-            if cached and cached.fingerprint == self.fingerprint(selection, connection)
-            else None
-        )
-
     async def discover(
         self, selection: ModelSelection, *, force: bool = False
     ) -> CapacityDiscovery | None:
         connection = resolve_model_connection(selection)
-        cached = self._matching_cache(selection, connection)
+        cached = self.matching_discovery(selection, connection)
         checked_at = _utc_now()
         api = connection.official_api
         if api not in {"anthropic", "gemini"} or (
@@ -338,22 +381,23 @@ class ModelCapacityService:
         try:
             limits, semantics = await _fetch_capacity(connection, selection)
         except (httpx.HTTPError, TimeoutError, ValueError):
+            limits, semantics = CapacityLimits(), "unknown"
+        if any(value is not None for value in limits.model_dump().values()):
             return CapacityDiscovery(
                 fingerprint=fingerprint,
                 checked_at=checked_at,
-                available=False,
-                observed_at=cached.observed_at if cached else None,
-                limits=cached.limits if cached else CapacityLimits(),
-                budget_semantics=cached.budget_semantics if cached else "unknown",
+                available=True,
+                observed_at=_utc_now(),
+                limits=limits,
+                budget_semantics=semantics,
             )
-        available = any(value is not None for value in limits.model_dump().values())
         return CapacityDiscovery(
             fingerprint=fingerprint,
             checked_at=checked_at,
-            available=available,
-            observed_at=_utc_now() if available else None,
-            limits=limits,
-            budget_semantics=semantics,
+            available=False,
+            observed_at=cached.observed_at if cached else None,
+            limits=cached.limits if cached else limits,
+            budget_semantics=cached.budget_semantics if cached else "unknown",
         )
 
 
@@ -366,14 +410,12 @@ async def _fetch_capacity(
     if connection.official_api == "anthropic":
         if not key:
             raise ValueError("Missing Anthropic credentials")
-        headers = {"anthropic-version": connection.api_version or "", "x-api-key": key}
-        betas = selection.extra_params.get("betas")
-        if (
-            isinstance(betas, list)
-            and betas
-            and all(isinstance(beta, str) for beta in betas)
-        ):
-            headers["anthropic-beta"] = ",".join(betas)
+        headers = {
+            "anthropic-version": connection.api_version or "",
+            "authorization": f"Bearer {key}",
+        }
+        if betas := _anthropic_beta_header(selection):
+            headers["anthropic-beta"] = betas
         path = f"v1/models/{quote(model, safe='')}"
         base = connection.base_url or "https://api.anthropic.com"
     else:

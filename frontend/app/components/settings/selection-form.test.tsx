@@ -82,6 +82,17 @@ function capacity(values: Partial<ModelCapacity> = {}): ModelCapacity {
 describe.each(["en-US", "zh-CN"])("capacity settings in %s", (locale) => {
   beforeEach(async () => { await i18n.changeLanguage(locale); });
 
+  it("explains and submits the Chat Completions limit field for compatible models", async () => {
+    const { submit } = renderForm("OpenAI Compatible");
+    fireEvent.click(screen.getByText(i18n.t("settings.advancedRequestSettings")));
+    expect(screen.getByText(i18n.t("settings.advancedCompatibleHelp"))).toBeTruthy();
+    const extraParams = { chat_completions_output_limit_field: "max_tokens" };
+    fireEvent.change(screen.getByRole("textbox", { name: i18n.t("settings.advancedParams") }), {
+      target: { value: JSON.stringify(extraParams) },
+    });
+    expect((await submit()).extra_params).toEqual(extraParams);
+  });
+
   it("keeps untouched fields omitted and sends null after clearing an override", async () => {
     const initial = {
       ...selection("OpenAI"),

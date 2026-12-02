@@ -35,6 +35,7 @@ from services.chat_events import (
     extract_event_output,
 )
 from services.chat_file_service import ChatFileService
+from services.model_capacity_service import ModelCapacityService
 from services.model_selection_service import ModelSelectionService
 from utils.i18n import localize_error, public_run_error
 from utils.logger import logger
@@ -66,7 +67,11 @@ def apply_thinking_override(
     )
     updated = thinking.model_copy(update={"value": override.get("value")})
     return ModelSelection.model_validate(
-        {**selection.model_dump(), "thinking": updated.model_dump()}
+        {
+            **selection.model_dump(),
+            "thinking": updated.model_dump(),
+            "capacity_discovery": ModelCapacityService.matching_discovery(selection),
+        }
     )
 
 

@@ -6,11 +6,12 @@ from dotenv import load_dotenv
 from google.genai._base_url import get_base_url
 from google.genai.types import HttpOptions
 from langchain_core.utils._gateway import _resolve_gateway_config
+from pydantic import SecretStr
 
-from schemas.model_provider import ModelConnection
+from schemas.model_provider import OPENAI_COMPATIBLE_PROVIDERS, ModelConnection
 from schemas.model_selection import ModelSelection
 
-OPENAI_PROVIDERS = {"openai", "openai compatible", "openai-compatible"}
+OPENAI_PROVIDERS = {"openai", *OPENAI_COMPATIBLE_PROVIDERS}
 _OPENAI_BASE = "https://api.openai.com/v1"
 _GEMINI_BASE = "https://generativelanguage.googleapis.com"
 
@@ -74,9 +75,12 @@ def resolve_model_connection(selection: ModelSelection) -> ModelConnection:
             api_key_env="ANTHROPIC_API_KEY",
             default_base_url="https://api.anthropic.com",
         )
+        route_key = route.api_key
         return ModelConnection(
             route.base_url,
-            _first_string(route.api_key),
+            route_key.get_secret_value()
+            if isinstance(route_key, SecretStr)
+            else _first_string(route_key),
             official_api="anthropic"
             if _is_official(route.base_url, "api.anthropic.com")
             else None,

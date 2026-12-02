@@ -269,6 +269,10 @@ def test_model_config_openapi_metadata(temporary_app_config: Config) -> None:
     for name in ("ModelSelectionCreate", "ModelSelectionUpdate"):
         properties = payload["components"]["schemas"][name]["properties"]
         assert "camelCase" in properties["extra_params"]["description"]
+        assert (
+            "chat_completions_output_limit_field"
+            in properties["extra_params"]["description"]
+        )
         assert "provider default" in properties["thinking"]["description"]
     assert "DeepSeek" in json.dumps(
         payload["components"]["schemas"]["ModelProviderCreate"],
@@ -280,6 +284,36 @@ def test_model_config_openapi_metadata(temporary_app_config: Config) -> None:
             "has_api_key"
         ]["description"]
     )
+
+
+def test_compatible_chat_limit_field_is_saved_and_validated(
+    temporary_app_config: Config,
+) -> None:
+    field = "chat_completions_output_limit_field"
+    with TestClient(create_app(temporary_app_config)) as client:
+        for provider in ("OpenAI", "OpenAI Compatible"):
+            response = client.post(
+                "/model-providers", json={"name": provider, "provider": provider}
+            )
+            assert response.status_code == 200
+        model = {"model_name": "local-model", "extra_params": {field: "max_tokens"}}
+        invalid_provider = client.post(
+            "/model-selections", json={**model, "provider_name": "OpenAI"}
+        )
+        assert invalid_provider.status_code == 422
+        saved = client.post(
+            "/model-selections", json={**model, "provider_name": "OpenAI Compatible"}
+        )
+        assert saved.status_code == 200
+        assert saved.json()["extra_params"] == {field: "max_tokens"}
+        invalid = client.put(
+            f"/model-selections/{saved.json()['id']}",
+            json={"extra_params": {field: "max_output_tokens"}},
+            headers={"Accept-Language": "zh-CN"},
+        )
+        assert invalid.status_code == 422
+        assert invalid.headers["Content-Language"] == "zh-CN"
+        assert "必须为 max_tokens 或 max_completion_tokens" in invalid.json()["detail"]
 
 
 @pytest.mark.parametrize(

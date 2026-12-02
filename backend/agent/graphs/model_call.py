@@ -226,10 +226,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 )
                 raise ContextCompactionError(detail) from error
             request_selection = selection
-            if (
-                budget.request_output_limit is not None
-                and budget.connection is not None
-            ):
+            if budget.connection is not None:
                 request_selection = main_output_selection(
                     selection, budget.request_output_limit, budget.connection
                 )
@@ -511,6 +508,12 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
         )
         await ask_user(InputRequest(type="error", message=message))
 
+    @staticmethod
+    def _record_model_response(response: AIMessage) -> None:
+        context = interaction_context.get()
+        if context and context.source == "supervisor":
+            context.messages.append(response)
+
     async def _invoke_model(
         self,
         model: Runnable[LanguageModelInput, AIMessage],
@@ -545,9 +548,6 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 await adispatch_custom_event_safely(
                     "on_reasoning_done", {"duration_ms": duration_ms}
                 )
-            context = interaction_context.get()
-            if context and context.source == "supervisor":
-                context.messages.append(response)
             return response
 
         message = f"Model call failed after {max_retries} retries."
@@ -573,10 +573,9 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                     connection = resolve_model_connection(selection)
                     capacity = policy.capacity_service.resolve(selection, connection)
                     limit = policy.request_output_limit(selection, connection, capacity)
-                    if limit is not None:
-                        request_selection = main_output_selection(
-                            selection, limit, connection
-                        )
+                    request_selection = main_output_selection(
+                        selection, limit, connection
+                    )
                 model = load_chat_model(request_selection).bind_tools(tools)
                 break
             except Exception as error:
@@ -586,6 +585,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
         while True:
             response = await self._invoke_model(model, model_input)
             if response is not None:
+                self._record_model_response(response)
                 return cast(State, {"messages": [response]})
 
     async def _compacted_model_node(self, state: _PreparedState) -> Command:
@@ -610,6 +610,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             raise ModelCallExecutionError(
                 f"Context compaction failed: {error}"
             ) from error
+        self._record_model_response(response)
         return Command(update={"messages": [response]}, goto="tool" if calls else END)
 
     async def _compacted_tool_node(

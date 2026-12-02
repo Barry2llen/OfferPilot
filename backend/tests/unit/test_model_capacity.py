@@ -1,6 +1,9 @@
 import asyncio
 import json
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from typing import Literal
 
 import httpx
 import httpx2
@@ -16,9 +19,11 @@ from db.repositories import ModelSelectionRepository
 from main import create_app
 from schemas.config import Config, ContextCompactionConfig
 from schemas.model_provider import ModelProvider
-from schemas.model_selection import ModelSelection
+from schemas.model_selection import ModelSelection, ThinkingSettings
+from services.chat_runs import apply_thinking_override
 from services.model_capacity_service import ModelCapacityService
 from services.model_selection_service import ModelSelectionService
+from utils.model_connection import resolve_model_connection
 
 
 def provider(
@@ -61,6 +66,8 @@ def use_native_default_routes(monkeypatch: pytest.MonkeyPatch) -> None:
         "ANTHROPIC_BASE_URL",
         "ANTHROPIC_API_KEY",
         "LANGSMITH_GATEWAY",
+        "LANGSMITH_GATEWAY_API_KEY",
+        "LANGSMITH_API_KEY",
         "GOOGLE_GENAI_USE_VERTEXAI",
         "GOOGLE_GEMINI_BASE_URL",
         "GOOGLE_VERTEX_BASE_URL",
@@ -69,6 +76,62 @@ def use_native_default_routes(monkeypatch: pytest.MonkeyPatch) -> None:
         "DEEPSEEK_API_BASE",
     ):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize("gateway", [False, True])
+async def test_anthropic_uses_the_resolved_environment_credentials(
+    monkeypatch: pytest.MonkeyPatch, gateway: bool
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "native-test-key")
+    if gateway:
+        monkeypatch.setenv("LANGSMITH_GATEWAY", "https://gateway.invalid")
+        monkeypatch.setenv("LANGSMITH_GATEWAY_API_KEY", "gateway-test-key")
+
+    requests: list[httpx.Request | httpx2.Request] = []
+
+    async def send(_http, request: httpx.Request | httpx2.Request, **_options):
+        requests.append(request)
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                request=request,
+                json={"max_input_tokens": 180_000, "max_tokens": 3_500},
+            )
+        body = {"error": {"message": "synthetic transport response"}}
+        if isinstance(request, httpx2.Request):
+            return httpx2.Response(400, request=request, json=body)
+        return httpx.Response(400, request=request, json=body)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    monkeypatch.setattr(httpx2.AsyncClient, "send", send)
+    selected = ModelSelection(
+        provider=ModelProvider(provider="Anthropic", name="env"),
+        model_name="uncatalogued-model",
+    )
+    policy = DefaultContextBudgetPolicy(ContextCompactionConfig())
+    discovered = await policy.capacity_service.discover(selected, force=True)
+    if gateway:
+        assert discovered is None
+    else:
+        assert discovered and discovered.available
+    selected.capacity_discovery = discovered
+    budget = policy.resolve(selected)
+    assert budget.connection is not None
+    prepared = main_output_selection(
+        selected, budget.request_output_limit, budget.connection
+    )
+    client = load_chat_model(prepared, disable_streaming=True)
+    with pytest.raises(Exception, match="synthetic transport response"):
+        await client.ainvoke([HumanMessage(content="Resolve the correct credentials.")])
+
+    target = "gateway.invalid" if gateway else "api.anthropic.com"
+    key = "gateway-test-key" if gateway else "native-test-key"
+    assert [call.method for call in requests] == (
+        ["POST"] if gateway else ["GET", "POST"]
+    )
+    assert all(call.url.host == target for call in requests)
+    assert all(call.headers["authorization"] == f"Bearer {key}" for call in requests)
+    load_chat_model.cache_clear()
 
 
 def test_override_lifecycle_isolated_by_connection_and_model(
@@ -326,11 +389,12 @@ def test_anthropic_cache_survives_restart_expires_and_invalidates(
     monkeypatch.setattr("services.model_capacity_service._DISCOVERY_TIMEOUT", 0.05)
     requests: list[tuple[str, str | None]] = []
     fail = False
+    empty = False
 
     async def get(_http, url, *, headers):
         assert url == "https://api.anthropic.com/v1/models/claude-test"
         assert headers["anthropic-version"]
-        key = headers["x-api-key"]
+        key = headers["authorization"].removeprefix("Bearer ")
         requests.append((key, headers.get("anthropic-beta")))
         if fail:
             await asyncio.sleep(0.2)
@@ -340,8 +404,10 @@ def test_anthropic_cache_survives_restart_expires_and_invalidates(
             json={
                 "id": "claude-test",
                 "type": "model",
-                "max_input_tokens": 194_000 if key == "first" else 156_000,
-                "max_tokens": 3_500,
+                "max_input_tokens": None
+                if empty
+                else (194_000 if key == "first" else 156_000),
+                "max_tokens": None if empty else 3_500,
             },
         )
 
@@ -367,6 +433,15 @@ def test_anthropic_cache_survives_restart_expires_and_invalidates(
     with TestClient(create_app(config)) as client:
         assert client.get(a_url).json()["capacity"] == a["capacity"]
         assert len(client.get("/model-selections").json()) == 2
+        changed_generation = client.put(
+            b_url,
+            json={
+                "thinking": {"type": "adaptive", "value": "low"},
+                "extra_params": {"temperature": 0.4},
+            },
+        )
+        assert changed_generation.status_code == 200
+        assert changed_generation.json()["capacity"] == b["capacity"]
         assert len(requests) == 2
         now += timedelta(hours=25)
         stale = client.get(a_url).json()["capacity"]
@@ -384,9 +459,20 @@ def test_anthropic_cache_survives_restart_expires_and_invalidates(
         assert timed_out["capacity"]["uses_stale_cache"]
         assert timed_out["capacity"]["max_output_tokens"] == 3_500
         assert "first" not in timed_out["capacity"].values()
+        fail = False
+        empty = True
+        empty_lookup = client.post(f"{b_url}/capacity/refresh").json()["capacity"]
+        assert empty_lookup == client.get(b_url).json()["capacity"]
+        assert empty_lookup["discovery_status"] == "unavailable"
+        assert empty_lookup["uses_stale_cache"]
+        assert empty_lookup["context_window_tokens"] == 156_000
+        assert empty_lookup["max_output_tokens"] == 3_500
+        assert empty_lookup["sources"] == b["capacity"]["sources"]
+        assert empty_lookup["last_checked_at"] != b["capacity"]["last_checked_at"]
         now += timedelta(days=8)
         assert client.get(a_url).json()["capacity"]["max_output_tokens"] is None
-        fail = False
+        assert client.get(b_url).json()["capacity"]["max_output_tokens"] is None
+        empty = False
         updated = client.put(
             a_url, json={"extra_params": {"betas": ["test-beta"]}}
         ).json()
@@ -401,7 +487,7 @@ def test_anthropic_cache_survives_restart_expires_and_invalidates(
         assert changed["capacity"]["last_checked_at"] is None
         assert (
             client.get(b_url).json()["capacity"]["last_checked_at"]
-            == b["capacity"]["last_checked_at"]
+            == empty_lookup["last_checked_at"]
         )
         assert (
             client.post(f"{a_url}/capacity/refresh").json()["capacity"][
@@ -456,6 +542,51 @@ async def test_late_discovery_cannot_publish_after_credentials_change(
         capacity = client.get(f"/model-selections/{saved['id']}").json()["capacity"]
         assert capacity["last_checked_at"] is None
         assert capacity["context_window_tokens"] is None
+
+
+@pytest.mark.parametrize("legacy_fingerprint", [False, True])
+async def test_thinking_override_keeps_discovered_limits(
+    monkeypatch: pytest.MonkeyPatch, legacy_fingerprint: bool
+) -> None:
+    async def get(_http, url, *, headers):
+        assert headers["x-goog-api-key"] == "test-key"
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            json={"inputTokenLimit": 40_000, "outputTokenLimit": 8_192},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    selected = ModelSelection(
+        provider=ModelProvider(provider="Google", name="google", api_key="test-key"),
+        model_name="uncatalogued-model",
+        thinking=ThinkingSettings(type="level", value="low"),
+    )
+    policy = DefaultContextBudgetPolicy(ContextCompactionConfig())
+    discovery = await policy.capacity_service.discover(selected, force=True)
+    assert discovery and discovery.available
+    if legacy_fingerprint:
+        # Reproduce the key written by the previous version using the saved settings.
+        key = (
+            1,
+            "google",
+            "Google",
+            "uncatalogued-model",
+            "auto",
+            {},
+            {"type": "level", "value": "low", "max_tokens": None},
+            asdict(resolve_model_connection(selected)),
+        )
+        value = sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+        discovery = discovery.model_copy(update={"fingerprint": value})
+    selected.capacity_discovery = discovery
+    override = apply_thinking_override(selected, {"value": "high"})
+    assert override.thinking and override.thinking.value == "high"
+    assert selected.thinking and selected.thinking.value == "low"
+    budget = policy.resolve(override)
+    assert budget.capacity and budget.capacity.discovery_status == "available"
+    assert budget.available_input_tokens == 30_000
+    assert budget.request_output_limit == 8_192
 
 
 def test_unknown_and_shared_budgets_enforce_both_applicable_limits() -> None:
@@ -514,6 +645,22 @@ def test_model_without_a_usable_main_budget_is_identified(
         ),
         (
             "OpenAI",
+            "gpt-4o-2024-08-06",
+            "chat_completions",
+            "api.openai.com",
+            "max_completion_tokens",
+            16_384,
+        ),
+        (
+            "OpenAI",
+            "uncatalogued-model",
+            "chat_completions",
+            "api.openai.com",
+            "max_completion_tokens",
+            None,
+        ),
+        (
+            "OpenAI",
             "gpt-4.1-mini",
             "responses",
             "api.openai.com",
@@ -526,9 +673,16 @@ def test_model_without_a_usable_main_budget_is_identified(
             "responses",
             "compatible.invalid",
             "max_output_tokens",
+            None,
+        ),
+        (
+            "DeepSeek",
+            "deepseek-flash",
+            "auto",
+            "api.deepseek.com",
+            "max_tokens",
             20_000,
         ),
-        ("DeepSeek", "deepseek-chat", "auto", "api.deepseek.com", "max_tokens", 20_000),
         (
             "Anthropic",
             "capacity-fixture",
@@ -585,7 +739,7 @@ async def test_prepared_main_budget_limit_matches_the_native_http_request(
         api_mode=mode,
     )
     budget = DefaultContextBudgetPolicy(ContextCompactionConfig()).resolve(selection)
-    assert budget.connection is not None and budget.request_output_limit is not None
+    assert budget.connection is not None
     assert budget.request_output_limit == expected
     request_model = main_output_selection(
         selection, budget.request_output_limit, budget.connection
@@ -599,8 +753,89 @@ async def test_prepared_main_budget_limit_matches_the_native_http_request(
     sent = json.loads(calls[0].content)
     if kind == "Google":
         sent = sent["generationConfig"]
-    assert sent[parameter] == budget.request_output_limit
+    if expected is None:
+        assert parameter not in sent
+        assert budget.reserved_output_tokens == 20_000
+    else:
+        assert sent[parameter] == budget.request_output_limit
     assert selection.extra_params == {}
+    load_chat_model.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("base_url", "field", "mode", "wire_field"),
+    [
+        ("http://127.0.0.1:11434/v1", None, "auto", "max_tokens"),
+        ("https://proxy.invalid/v1", "max_tokens", "chat_completions", "max_tokens"),
+        (
+            "http://localhost:11434/v1",
+            "max_completion_tokens",
+            "chat_completions",
+            "max_completion_tokens",
+        ),
+        ("https://proxy.invalid/v1", "max_tokens", "responses", "max_output_tokens"),
+    ],
+)
+async def test_compatible_output_limits_reach_both_chat_and_summary_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    base_url: str,
+    field: str | None,
+    mode: Literal["auto", "chat_completions", "responses"],
+    wire_field: str,
+) -> None:
+    requests: list[httpx.Request] = []
+
+    async def send(_http, request: httpx.Request, **_options):
+        requests.append(request)
+        return httpx.Response(
+            400,
+            request=request,
+            json={"error": {"message": "synthetic transport response"}},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    extra_params: dict[str, object] = {"max_tokens": 1600}
+    if field is not None:
+        extra_params["chat_completions_output_limit_field"] = field
+    selection = ModelSelection(
+        provider=ModelProvider(
+            provider="OpenAI Compatible", name="wire", api_key="test", base_url=base_url
+        ),
+        model_name="local-model",
+        api_mode=mode,
+        extra_params=extra_params,
+    )
+    budget = DefaultContextBudgetPolicy(ContextCompactionConfig()).resolve(selection)
+    assert budget.connection is not None
+    main_model = load_chat_model(
+        main_output_selection(
+            selection, budget.request_output_limit, budget.connection
+        ),
+        disable_streaming=True,
+    )
+    summary_model = load_structured_model(
+        summary_output_selection(selection, 800),
+        ContextCompactionSummary,
+        disable_streaming=True,
+        disable_retries=True,
+    )
+    for model_client in (main_model, summary_model):
+        with pytest.raises(Exception, match="synthetic transport response"):
+            await model_client.ainvoke(
+                [HumanMessage(content="Check the output limit.")]
+            )
+    assert len(requests) == 2
+    for wire_request, expected in zip(requests, (1600, 800), strict=True):
+        assert wire_request.url.path == (
+            "/v1/responses" if mode == "responses" else "/v1/chat/completions"
+        )
+        sent = json.loads(wire_request.content)
+        assert {
+            key: sent[key]
+            for key in sent
+            if key in {"max_tokens", "max_completion_tokens", "max_output_tokens"}
+        } == {wire_field: expected}
+        assert "chat_completions_output_limit_field" not in sent
     load_chat_model.cache_clear()
 
 

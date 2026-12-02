@@ -206,6 +206,9 @@ model selections get empty capacity overrides and discovery caches. In Model
 Settings, save or refresh an Anthropic or Gemini Developer API model to query
 its capacity for the selected connection. Inference reads the locally saved
 capacity, and the fallback settings continue to come from `config.yaml`.
+OpenAI Compatible connections on the default local Ollama port use
+`max_tokens`. For a custom endpoint, select the server's Chat Completions
+limit field with `chat_completions_output_limit_field` in Advanced Request Settings.
 [Supervisor context compaction](../backend/docs/context-compaction.md)
 
 Application-owned terminal output and new logs use UTF-8. Python development,

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any, cast, override
 
 from langchain_core.messages import (
+    AIMessage,
     BaseMessage,
     HumanMessage,
     SystemMessage,
@@ -237,18 +239,48 @@ def _view_entries(
     raw_messages: Sequence[BaseMessage],
     snapshot: ContextCompactionSnapshot | None,
 ) -> tuple[tuple[CompactedMessage, ...], bool]:
+    rebuilt = False
     if snapshot is None:
-        return _identity_entries(raw_messages), False
-    if not _snapshot_preserves_required_content(snapshot, raw_messages):
+        entries = _identity_entries(raw_messages)
+    elif not _snapshot_preserves_required_content(snapshot, raw_messages):
         logger.debug(
             "Rebuilt a legacy compaction view from raw history to preserve required content."
         )
-        return _identity_entries(raw_messages), True
-    count = snapshot["source_message_count"]
-    return (
-        *_snapshot_entries(snapshot, raw_messages),
-        *_identity_entries(raw_messages[count:], start_index=count),
-    ), False
+        entries, rebuilt = _identity_entries(raw_messages), True
+    else:
+        count = snapshot["source_message_count"]
+        entries = (
+            *_snapshot_entries(snapshot, raw_messages),
+            *_identity_entries(raw_messages[count:], start_index=count),
+        )
+    repaired = _repair_legacy_tool_calls(entries)
+    return repaired, rebuilt or repaired != entries
+
+
+def _repair_legacy_tool_calls(
+    entries: tuple[CompactedMessage, ...],
+) -> tuple[CompactedMessage, ...]:
+    """Exclude rejected tool calls from old text replies in the model view."""
+    repaired = []
+    for entry in entries:
+        message = entry.rendered
+        if (
+            isinstance(message, AIMessage)
+            and message.invalid_tool_calls
+            and (isinstance(message.content, str) or not message.content)
+        ):
+            if not message.content and not message.tool_calls:
+                continue
+            kwargs = dict(message.additional_kwargs)
+            kwargs.pop("tool_calls", None)
+            entry = replace(
+                entry,
+                rendered=message.model_copy(
+                    update={"invalid_tool_calls": [], "additional_kwargs": kwargs}
+                ),
+            )
+        repaired.append(entry)
+    return tuple(repaired)
 
 
 def model_messages_for_state(state: Mapping[str, Any]) -> list[BaseMessage]:

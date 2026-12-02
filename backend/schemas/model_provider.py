@@ -3,6 +3,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+OPENAI_COMPATIBLE_PROVIDERS = {"openai compatible", "openai-compatible"}
+
 type Provider = Literal[
     "OpenAI",
     "Google",
@@ -136,6 +138,7 @@ class ModelProviderResponse(BaseModel):
 
 
 __all__ = [
+    "OPENAI_COMPATIBLE_PROVIDERS",
     "ModelProvider",
     "ModelProviderCreate",
     "ModelProviderResponse",

@@ -510,6 +510,8 @@ def _known_error_message(
         "Invalid thinking token budget": "思考 token 预算无效",
         "Anthropic budget requires max_tokens greater than the budget": "Anthropic 的输出 token 上限必须大于思考预算",
         "Invalid thinking value": "思考设置的值无效",
+        "chat_completions_output_limit_field is only supported for OpenAI Compatible models": "只有 OpenAI 兼容模型支持 chat_completions_output_limit_field",
+        "chat_completions_output_limit_field must be max_tokens or max_completion_tokens": "chat_completions_output_limit_field 必须为 max_tokens 或 max_completion_tokens",
         "Credentials cannot be stored in advanced parameters": "高级参数中不能保存凭据",
         "max_tokens is managed by the Anthropic budget setting": "Anthropic 思考预算模式的输出上限由专门的设置管理",
         "Google advanced parameters contain managed fields": "Google 高级参数包含由应用管理的字段",

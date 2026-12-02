@@ -100,21 +100,24 @@ def main_output_limit(
 ) -> int | None:
     provider = selection.provider.provider.lower()
     explicit = configured_output_limit(selection)
-    if explicit is None and provider != "google" and not _native_limit_keys(provider):
-        return None
     minimum = minimum_output_limit(selection, connection)
     if explicit is not None:
         limit = explicit
-    else:
-        limit = max(reserve, minimum)
-        if provider == "anthropic":
-            profile = _get_default_model_profile(selection.model_name)
-            limit = _positive_limit(
-                "max_tokens",
-                profile.get("max_output_tokens", _FALLBACK_MAX_OUTPUT_TOKENS),
-            )
+    elif provider == "anthropic":
+        profile = _get_default_model_profile(selection.model_name)
+        limit = _positive_limit(
+            "max_tokens",
+            profile.get("max_output_tokens", _FALLBACK_MAX_OUTPUT_TOKENS),
+        )
         if capability is not None:
             limit = min(limit, capability)
+    elif capability is not None and (
+        provider == "google" or _native_limit_keys(provider)
+    ):
+        limit = min(max(reserve, minimum), capability)
+    else:
+        # An input estimate cannot establish an accepted wire limit for this model.
+        return None
     if limit < minimum:
         raise OutputLimitError(
             f"The output limit must be at least {minimum} for the selected API."
@@ -183,11 +186,11 @@ def _with_output_limit(
 
 
 def main_output_selection(
-    selection: ModelSelection, limit: int, connection: ModelConnection
+    selection: ModelSelection, limit: int | None, connection: ModelConnection
 ) -> ModelSelection:
     prepared = (
         selection.model_copy(deep=True)
-        if configured_output_limit(selection) is not None
+        if limit is None or configured_output_limit(selection) is not None
         else _with_output_limit(selection, limit, summary=False)
     )
     prepared._prepared_connection = connection

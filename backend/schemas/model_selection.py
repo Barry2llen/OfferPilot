@@ -8,7 +8,22 @@ from .model_capacity import (
     ModelCapacityOverrides,
     ModelCapacityResponse,
 )
-from .model_provider import ModelConnection, ModelProvider, ModelProviderResponse
+from .model_provider import (
+    OPENAI_COMPATIBLE_PROVIDERS,
+    ModelConnection,
+    ModelProvider,
+    ModelProviderResponse,
+)
+
+CHAT_COMPLETIONS_OUTPUT_LIMIT_FIELD = "chat_completions_output_limit_field"
+_EXTRA_PARAMS_DESCRIPTION = (
+    "Advanced model options and additional provider request body parameters. "
+    "For OpenAI Compatible models, chat_completions_output_limit_field selects "
+    "max_tokens or max_completion_tokens for Chat Completions. Omit it or set "
+    "it to null for automatic selection. Credential aliases (including camelCase "
+    "token, password, and API key fields) at any nesting level and "
+    "application-managed request fields are rejected."
+)
 
 
 class ThinkingSettings(BaseModel):
@@ -34,10 +49,7 @@ def validate_model_options(
     extra: dict[str, Any],
 ) -> None:
     provider = provider.lower()
-    if (
-        provider not in {"openai", "openai compatible", "openai-compatible"}
-        and api_mode != "auto"
-    ):
+    if provider not in {"openai", *OPENAI_COMPATIBLE_PROVIDERS} and api_mode != "auto":
         raise ValueError(
             "API mode is only supported by OpenAI and OpenAI Compatible providers"
         )
@@ -75,6 +87,19 @@ def validate_model_options(
                 )
         elif value is not None and value not in values[thinking.type]:
             raise ValueError("Invalid thinking value")
+    if CHAT_COMPLETIONS_OUTPUT_LIMIT_FIELD in extra:
+        if provider not in OPENAI_COMPATIBLE_PROVIDERS:
+            raise ValueError(
+                "chat_completions_output_limit_field is only supported for OpenAI Compatible models"
+            )
+        if extra[CHAT_COMPLETIONS_OUTPUT_LIMIT_FIELD] not in (
+            None,
+            "max_tokens",
+            "max_completion_tokens",
+        ):
+            raise ValueError(
+                "chat_completions_output_limit_field must be max_tokens or max_completion_tokens"
+            )
     forbidden = {
         "model",
         "api_key",
@@ -255,12 +280,8 @@ class ModelSelectionCreate(ModelCapacityOverrides):
     )
     extra_params: dict[str, Any] = Field(
         default_factory=dict,
-        description=(
-            "Additional provider request body parameters, including OpenAI-compatible "
-            "extensions. Credential aliases (including camelCase token, password, "
-            "and API key fields) at any nesting level and application-managed "
-            "fields are rejected."
-        ),
+        description=_EXTRA_PARAMS_DESCRIPTION,
+        examples=[{"chat_completions_output_limit_field": "max_tokens"}],
     )
 
 
@@ -304,12 +325,8 @@ class ModelSelectionUpdate(ModelCapacityOverrides):
     )
     extra_params: dict[str, Any] | None = Field(
         default=None,
-        description=(
-            "Additional provider request body parameters, including OpenAI-compatible "
-            "extensions. Credential aliases (including camelCase token, password, "
-            "and API key fields) at any nesting level and application-managed "
-            "fields are rejected."
-        ),
+        description=_EXTRA_PARAMS_DESCRIPTION,
+        examples=[{"chat_completions_output_limit_field": "max_tokens"}],
     )
 
 
@@ -374,11 +391,13 @@ class ModelSelectionResponse(ModelCapacityOverrides):
     )
     extra_params: dict[str, Any] = Field(
         default_factory=dict,
-        description="Saved provider request body parameters, including OpenAI-compatible extensions.",
+        description="Saved advanced options and provider request body parameters.",
+        examples=[{"chat_completions_output_limit_field": "max_tokens"}],
     )
 
 
 __all__ = [
+    "CHAT_COMPLETIONS_OUTPUT_LIMIT_FIELD",
     "ModelSelection",
     "ModelSelectionCreate",
     "ModelSelectionResponse",

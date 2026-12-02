@@ -653,8 +653,9 @@ async def test_runtime_preparation_refreshes_after_user_retry_and_for_next_infer
         21_000,
         21_000,
         22_000,
-        20_000,
+        None,
     ]
+    assert actual[-1][0]._prepared_connection is not None
     assert models[2].extra_params == {}
     assert actual[0] == actual[1]
     assert prompts == [

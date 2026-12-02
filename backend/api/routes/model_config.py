@@ -42,6 +42,7 @@ from services import (
     ModelProviderService,
     ModelSelectionService,
 )
+from services.model_capacity_service import ModelCapacityService
 from utils.i18n import localize_error, request_locale
 from utils.model_connection import resolve_model_connection
 
@@ -195,7 +196,9 @@ def _apply_selection_update(
     return ModelSelection(
         provider=provider,
         model_name=model_name,
-        capacity_discovery=existing.capacity_discovery if same_model else None,
+        capacity_discovery=(
+            ModelCapacityService.matching_discovery(existing) if same_model else None
+        ),
         **values,
     )
 

@@ -2,6 +2,7 @@ import json
 from functools import lru_cache
 from inspect import signature
 from typing import Any, Literal, override
+from urllib.parse import urlsplit
 
 from langchain.chat_models import BaseChatModel, init_chat_model
 from langchain_core.language_models import LanguageModelInput
@@ -9,11 +10,16 @@ from langchain_core.messages import AIMessage, SystemMessage
 from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_deepseek import ChatDeepSeek
 from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field, SecretStr
 
 from exceptions import ChatModelLoadError
 from schemas.model_provider import ModelConnection
-from schemas.model_selection import ModelSelection, google_extra_params
+from schemas.model_selection import (
+    CHAT_COMPLETIONS_OUTPUT_LIMIT_FIELD,
+    ModelSelection,
+    google_extra_params,
+)
 from utils.logger import logger
 from utils.model_connection import resolve_model_connection
 
@@ -40,6 +46,23 @@ class GoogleConfiguredChatModel(ChatGoogleGenerativeAI):
         ):
             config.temperature = None
         return request
+
+
+class _LegacyOpenAIChatModel(ChatOpenAI):
+    """Apply the older limit field after LangChain selects the wire protocol."""
+
+    @override
+    def _get_request_payload(
+        self,
+        input_: LanguageModelInput,
+        *,
+        stop: list[str] | None = None,
+        **kwargs: Any,
+    ) -> dict:
+        payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        if "messages" in payload and "max_completion_tokens" in payload:
+            payload["max_tokens"] = payload.pop("max_completion_tokens")
+        return payload
 
 
 class DeepSeekThinkingChatModel(ChatDeepSeek):
@@ -258,6 +281,22 @@ def _openai_model_options(
     return options
 
 
+def _uses_legacy_chat_limit(base_url: str | None, setting: str | None) -> bool:
+    if setting is not None:
+        return setting == "max_tokens"
+    try:
+        endpoint = urlsplit(base_url or "")
+        return endpoint.port == 11434 and endpoint.hostname in {
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "ollama",
+            "host.docker.internal",
+        }
+    except ValueError:
+        return False
+
+
 def load_chat_model(
     model_selection: ModelSelection | None, **kwargs: Any
 ) -> BaseChatModel:
@@ -309,12 +348,13 @@ def _load_chat_model_cached(
 
     options = json.loads(options_json)
     extra_params = options.get("extra_params") or {}
+    legacy_chat_limit = required_base_and_key and _uses_legacy_chat_limit(
+        base_url, extra_params.pop(CHAT_COMPLETIONS_OUTPUT_LIMIT_FIELD, None)
+    )
     options_kwargs = (
         {} if model_provider == "google_genai" and extra_params else dict(extra_params)
     )
     if extra_params and model_provider in {"openai", "deepseek"}:
-        from langchain_openai import ChatOpenAI
-
         model_class = (
             DeepSeekThinkingChatModel if model_provider == "deepseek" else ChatOpenAI
         )
@@ -376,6 +416,13 @@ def _load_chat_model_cached(
     options_kwargs.update(kwargs)
 
     try:
+        if legacy_chat_limit:
+            return _LegacyOpenAIChatModel(
+                model=model_name,
+                base_url=base_url,
+                api_key=SecretStr(api_key) if api_key is not None else None,
+                **options_kwargs,
+            )
         if model_provider == "google_genai" and (
             extra_params or _omit_default_temperature
         ):

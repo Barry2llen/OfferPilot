@@ -275,7 +275,9 @@ export default function SelectionForm({
             {jsonError ? (
               <p id={`${paramsId}-error`} role="alert" className="mt-1.5 text-xs text-error-text">{t("settings.invalidJson")}</p>
             ) : (
-              <p id={`${paramsId}-help`} className="mt-1.5 text-xs text-text-muted">{t("settings.advancedHelp")}</p>
+              <p id={`${paramsId}-help`} className="mt-1.5 text-xs text-text-muted">
+                {t(selectedProvider === "OpenAI Compatible" ? "settings.advancedCompatibleHelp" : "settings.advancedHelp")}
+              </p>
             )}
           </div>
         </div>
