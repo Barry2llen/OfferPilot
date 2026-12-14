@@ -35,7 +35,7 @@ from ..errors import ContextCompactionError
 from ..legacy_summary import LEGACY_PROMPT, MINIMUM_LEGACY, ContextCompactionSummary
 from ..memory import MEMORY_PROMPT, MINIMUM_MEMORY, TaskMemory, allowed_refs
 from ..model_resolver import RuntimeCompactionModelResolver
-from ..models import CompactedMessage, CompactionAction, CompactionContext
+from ..models import CompactedMessage, CompactionAction, CompactionContext, MessageRef
 from ..protection import message_groups
 from ..protocols import CompactionModelResolver, TokenCounter
 from .tool_results import is_truncated_tool_result
@@ -105,11 +105,12 @@ class AutoCompactLayer:
         )
         if (
             pending
-            and context.snapshot
-            and context.snapshot["auto_compacted"]
-            and prior_summary
             and fits
             and not has_history
+            and (
+                not prior_summary
+                or (context.snapshot and context.snapshot["auto_compacted"])
+            )
         ):
             return context
 
@@ -443,13 +444,58 @@ def _summary_prompt(
     return SystemMessage(content=content)
 
 
+def _migration_history(context: CompactionContext) -> list[CompactedMessage]:
+    """Recover only raw prefix messages absent from the saved view."""
+    if not context.snapshot or not context.registry:
+        return []
+    count = context.snapshot["source_message_count"]
+    raw = context.request.runtime.state.get("messages", [])[:count]
+    visible = {
+        entry.rendered.id
+        for entry in context.entries
+        if entry.kind != "summary" and entry.rendered.id
+    }
+    recovered = []
+    for index, message in enumerate(raw):
+        if message.id in visible or isinstance(message, SystemMessage):
+            continue
+        if not message.id and any(
+            entry.rendered == message for entry in context.entries
+        ):
+            continue
+        if not context.registry.refs(index):
+            if isinstance(message, HumanMessage):
+                raise ContextCompactionError("Missing legacy user evidence.")
+            continue
+        recovered.append(
+            CompactedMessage(
+                rendered=message,
+                sources=(MessageRef(index, message.id),),
+                kind="identity",
+                layer="legacy_migration",
+            )
+        )
+    return recovered
+
+
 def _summary_input(
     entries: Sequence[CompactedMessage], context: CompactionContext
 ) -> HumanMessage:
     # Historical tool calls are quoted as data because this model has no
     # business tools bound and may use a different provider.
     records: list[dict[str, Any]] = []
-    for entry in entries:
+    batch = list(entries)
+    if context.registry and any(
+        e.kind == "summary" and "_task_memory_refs" not in e.rendered.additional_kwargs
+        for e in entries
+    ):
+        recovered = _migration_history(context)
+        if not recovered:
+            raise ContextCompactionError("Missing legacy summary evidence.")
+        history = recovered + [e for e in entries if e.kind != "summary"]
+        history.sort(key=lambda e: e.sources[0].index)
+        batch = [e for e in entries if e.kind == "summary"] + history
+    for entry in batch:
         message = entry.rendered
         layout = (
             attachment_content(message) if isinstance(message, HumanMessage) else None
@@ -462,6 +508,30 @@ def _summary_input(
         }
         if context.registry:
             record["allowed_refs"] = allowed_refs(entry, context.registry)
+            if entry.kind == "summary":
+                if "_task_memory_refs" in message.additional_kwargs:
+                    prior = TaskMemory.model_validate_json(
+                        record["content"].removeprefix(_SUMMARY_ENVELOPE)
+                    )
+                    # Early v2 snapshots used source refs as replacement targets.
+                    for item in prior.items():
+                        item.supersedes = [
+                            r for r in item.supersedes if r.startswith("constraint_")
+                        ]
+                    record["content"] = _render_summary(prior)
+                    record["prior_constraints"] = [
+                        {"constraint_id": c.constraint_id, "supersedes": c.supersedes}
+                        for c in prior.active_constraints
+                    ]
+                else:
+                    legacy = ContextCompactionSummary.model_validate_json(
+                        record["content"].removeprefix(_SUMMARY_ENVELOPE)
+                    )
+                    record["legacy_constraints"] = bool(
+                        legacy.key_context_and_constraints
+                    )
+            if entry.layer == "legacy_migration":
+                record["recovered"] = True
             if entry.kind != "summary" and entry.sources:
                 index = entry.sources[0].index
                 raw = context.request.runtime.state.get("messages", [])[index]

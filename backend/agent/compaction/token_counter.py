@@ -45,7 +45,14 @@ class ApproximateTokenCounter(TokenCounter):
         if isinstance(message, AIMessage):
             if message.tool_calls:
                 wire["tool_calls"] = message.tool_calls
-            for key in ("reasoning_content", "function_call"):
+            for key in (
+                "reasoning_content",
+                "function_call",
+                "reasoning",
+                "tool_outputs",
+                "refusal",
+                "__openai_function_call_ids__",
+            ):
                 if key in message.additional_kwargs:
                     wire[key] = message.additional_kwargs[key]
         elif isinstance(message, ToolMessage):

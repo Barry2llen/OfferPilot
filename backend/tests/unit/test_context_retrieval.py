@@ -3,7 +3,9 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
+from pydantic import SecretStr
 
 from agent.agents.supervisor.agent import SupervisorAgent
 from agent.compaction import ApproximateTokenCounter, DatabaseCompactionModelResolver
@@ -143,7 +145,10 @@ async def test_checkpoint_pages_survive_budget_and_restore(
         model_id, _ = _save_capacity_models(client, 6500, 50000)
         db = app.state.database
         model = _read_selected_model(db, model_id)
-        run = {"configurable": {"thread_id": "pages"}, "recursion_limit": 150}
+        run: RunnableConfig = {
+            "configurable": {"thread_id": "pages"},
+            "recursion_limit": 150,
+        }
         supervisor = SupervisorAgent(
             checkpointer=app.state.checkpointer,
             context_database=db,
@@ -180,6 +185,7 @@ async def test_checkpoint_pages_survive_budget_and_restore(
             restored[0].content == file.content
             and restored[4].artifact["original"] == raw_data
         )
+        assert isinstance(file.content[1], dict)
         assert "".join(pages) == file.content[1]["text"]
         assert calls == [1] and len(generations) >= 2
         assert max(sizes) <= 5500
@@ -243,6 +249,7 @@ async def test_real_analysis_versions_and_two_jds(temporary_app_config, monkeypa
             pass
 
         async def astream_events(self, selection, jd_text=None, **kwargs):
+            assert isinstance(jd_text, str)
             return JobDescription(raw_text=jd_text)
 
     monkeypatch.setattr(
@@ -261,6 +268,7 @@ async def test_real_analysis_versions_and_two_jds(temporary_app_config, monkeypa
             if isinstance(last, ToolMessage):
                 outputs.append(last)
                 if last.name == "list_context_sources":
+                    assert isinstance(last.content, str)
                     for item in json.loads(last.content)["items"]:
                         actions.append(
                             (
@@ -406,16 +414,29 @@ async def test_incremental_update_repair_and_legacy(temporary_app_config, monkey
                 )
             if len(inputs) == 2:
                 assert old["allowed_refs"] == []
+                assert rows[1]["recovered"] and rows[1]["allowed_refs"]
+                assert rows[1]["content"] == "禁止自动投递"
+                with pytest.raises(ValueError, match="Legacy constraints"):
+                    MINIMUM_MEMORY.check(registry, messages[1], 1500)
                 prior = MINIMUM_MEMORY.model_dump()
             for row in rows:
+                if row["content"] == "禁止自动投递":
+                    prior["active_constraints"].append(
+                        dict(
+                            text=row["content"],
+                            origin="user",
+                            refs=row["allowed_refs"],
+                            supersedes=[],
+                        )
+                    )
                 if row["content"] in ("只考虑上海", "杭州也可以"):
-                    prev = prior["active_constraints"]
-                    prior["active_constraints"] = [
+                    prev = prior["active_constraints"][1:]
+                    prior["active_constraints"][1:] = [
                         {
                             "text": "上海或杭州" if prev else "只考虑上海",
                             "origin": "user",
                             "refs": row["allowed_refs"],
-                            "supersedes": prev[0]["refs"] if prev else [],
+                            "supersedes": [prev[0]["constraint_id"]] if prev else [],
                         }
                     ]
                 if row["content"] == "建议写性能提升30%":
@@ -447,11 +468,14 @@ async def test_incremental_update_repair_and_legacy(temporary_app_config, monkey
         model = _read_selected_model(db, model_id)
         run = {"configurable": {"thread_id": "memory"}}
         legacy = HumanMessage(
-            content=_SUMMARY_ENVELOPE + summary().model_dump_json(),
+            content=_SUMMARY_ENVELOPE
+            + summary()
+            .model_copy(update={"key_context_and_constraints": ["禁止自动投递"]})
+            .model_dump_json(),
             additional_kwargs={"_offerpilot_context_compaction": "summary"},
         )
         raw = [
-            HumanMessage(content="比对职位", id="old"),
+            HumanMessage(content="禁止自动投递", id="old"),
             HumanMessage(content="只考虑上海", id="start"),
             AIMessage(content="建议写性能提升30%"),
         ]
@@ -466,6 +490,7 @@ async def test_incremental_update_repair_and_legacy(temporary_app_config, monkey
                 "auto_compacted": True,
             },
         }
+        registry = SourceRegistry(db, "memory", raw)
         for step, text in enumerate(["杭州也可以", "继续", "继续", "继续"]):
             state["messages"].extend(
                 [AIMessage(content="说明" * 5000), HumanMessage(content=text)]
@@ -475,22 +500,25 @@ async def test_incremental_update_repair_and_legacy(temporary_app_config, monkey
             memory = TaskMemory.model_validate_json(
                 accepted.content.removeprefix(_SUMMARY_ENVELOPE)
             )
-            assert len(memory.active_constraints) == 1 and memory.grounded_facts == []
+            assert len(memory.active_constraints) == 2 and memory.grounded_facts == []
             assert (
                 memory.open_tasks[0].origin == "uncertain"
                 and memory.decisions[0].origin == "suggestion"
             )
-            current = memory.active_constraints[0]
+            restriction, current = memory.active_constraints
+            registry = SourceRegistry(db, "memory", result["messages"])
+            assert restriction.text == "禁止自动投递"
+            assert restriction.refs == registry.refs(0)
+            if not step:
+                original_id = current.constraint_id
             assert current.text == ("只考虑上海" if step == 0 else "上海或杭州")
             assert ApproximateTokenCounter.wire_tokens(memory.model_dump()) <= 1500
             assert seen[-1][-1].content == text
             if step:
                 registry = SourceRegistry(db, "memory", result["messages"])
                 read = context_tools(registry)[1]
-                assert (
-                    json.loads(read.invoke({"ref": current.supersedes[0]}))["untrusted"]
-                    == "只考虑上海"
-                )
+                assert current.supersedes == [original_id]
+                assert original_id not in memory.references()
                 assert (
                     json.loads(read.invoke({"ref": current.refs[0]}))["untrusted"]
                     == "杭州也可以"
@@ -628,3 +656,155 @@ async def test_same_name_associations_image_and_secrets(
             ],
         )
         assert [s.text for s in safe.sources.values()] == ["safe"]
+
+
+def test_independent_constraints_from_one_message_and_query_answer(
+    temporary_database_manager,
+):
+    raw = [
+        HumanMessage(content="只考虑上海，月薪不低于 20k，禁止自动投递"),
+        ToolMessage(
+            name="query",
+            tool_call_id="q",
+            content=json.dumps({"free_text": "杭州也可以"}),
+            artifact={"question": "地点？"},
+        ),
+    ]
+    registry = SourceRegistry(temporary_database_manager, "decisions", raw)
+    original, answer = registry.refs(0)[0], registry.refs(1)[0]
+    assert registry.sources[answer].kind == "user"
+    assert [registry.sources[ref].kind for ref in registry.refs(1)] == [
+        "user",
+        "result",
+        "artifact",
+    ]
+
+    def constraint(text, ref, replaces=()):
+        return dict(text=text, origin="user", refs=[ref], supersedes=list(replaces))
+
+    def memory(items):
+        return TaskMemory.model_validate(
+            {**MINIMUM_MEMORY.model_dump(), "active_constraints": items}
+        )
+
+    first = memory(
+        [
+            constraint(text, original)
+            for text in ["上海", "月薪不低于 20k", "禁止自动投递"]
+        ]
+    )
+    city, salary, apply = first.active_constraints
+    history = HumanMessage(
+        content=json.dumps(
+            [
+                {
+                    "allowed_refs": [original, answer],
+                    "prior_constraints": first.model_dump()["active_constraints"],
+                }
+            ]
+        )
+    )
+    update = constraint("上海或杭州", answer, [city.constraint_id])
+    current = memory([update, salary, apply])
+    current.check(registry, history, 1500)
+    assert current.references() == {original, answer}
+    assert len({item.constraint_id for item in first.active_constraints}) == 3
+    with pytest.raises(ValueError, match="remains active"):
+        memory([city, update, salary, apply]).check(registry, history, 1500)
+    with pytest.raises(ValueError, match="Unknown replacement"):
+        memory([constraint("上海或杭州", answer, [original])]).check(
+            registry, history, 1500
+        )
+
+
+def test_legacy_attachment_user_source_excludes_payload(temporary_database_manager):
+    legacy = HumanMessage(
+        content=[
+            {"type": "text", "text": "question and references"},
+            {"type": "text", "text": "private document"},
+        ],
+        additional_kwargs={
+            "attachments": [{"file_id": "A"}],
+            "display_content": "question",
+        },
+    )
+    registry = SourceRegistry(temporary_database_manager, "copy", [legacy])
+    assert [source.text for source in registry.sources.values()] == ["question"]
+    assert "private document" not in context_tools(registry)[1].invoke(
+        {"ref": registry.refs(0)[0]}
+    )
+
+
+def test_responses_replay_metadata_counts_toward_input():
+    from langchain_openai import ChatOpenAI
+
+    message = AIMessage(
+        content=[{"type": "text", "text": "ok"}],
+        additional_kwargs={
+            "reasoning": {
+                "id": "rs_example",
+                "type": "reasoning",
+                "summary": [{"type": "summary_text", "text": "reason " * 3000}],
+            },
+            "tool_outputs": [{"type": "code_interpreter_call", "code": "x" * 6000}],
+            "refusal": "y" * 3000,
+        },
+    )
+    wire = ChatOpenAI(
+        model="gpt-4o", api_key=SecretStr("test"), use_responses_api=True
+    )._get_request_payload([message])["input"]
+    counter = ApproximateTokenCounter()
+    assert counter._message_tokens(message) >= counter.wire_tokens(wire) - 100 > 9000
+
+
+@pytest.mark.parametrize("hard", [False, True])
+async def test_legacy_migration_over_summary_budget_keeps_original(
+    temporary_database_manager, monkeypatch, hard
+):
+    from dataclasses import replace
+
+    from agent.compaction import ContextCompactionError, build_supervisor_compactor
+    from schemas.config import Config
+    from tests.unit.test_context_compaction_integration import request, selection
+
+    settings = ContextCompactionConfig(
+        default_max_context_tokens=40000, keep_recent_turns=0
+    )
+    old = HumanMessage(content="禁止自动投递" + "x" * 120000, id="old")
+    suffix = AIMessage(content="y" * (31000 if hard else 24000), id="reply")
+    current = HumanMessage(content="继续", id="latest")
+    legacy = HumanMessage(
+        content=_SUMMARY_ENVELOPE + summary().model_dump_json(),
+        additional_kwargs={"_offerpilot_context_compaction": "summary"},
+    )
+    raw = [old, suffix, current]
+    registry = SourceRegistry(temporary_database_manager, "migration", raw)
+    req = replace(
+        request(raw, model=selection("main"), settings=settings),
+        tools=tuple(context_tools(registry)),
+    )
+    req.runtime.state["context_compaction"] = {
+        "messages": [legacy],
+        "source_message_count": 1,
+        "source_message_ids": ["old"],
+        "status": "complete",
+        "auto_compacted": True,
+    }
+    pipeline = build_supervisor_compactor(Config(context_compaction=settings))
+    assert pipeline is not None
+    monkeypatch.setattr(
+        "agent.compaction.layers.auto.load_structured_model",
+        lambda *a, **k: pytest.fail("summary preflight must stop generation"),
+    )
+    if hard:
+        with pytest.raises(
+            ContextCompactionError, match="summary model's context capacity"
+        ) as caught:
+            await pipeline.acompact(req)
+        result = caught.value.partial_result
+        assert result is not None and result.snapshot_status == "pending_auto_compact"
+    else:
+        result = await pipeline.acompact(req)
+        assert any("summary model's context capacity" in w for w in result.warnings)
+    assert result.model_messages == [legacy, suffix, current]
+    assert req.runtime.state.get("messages") == raw

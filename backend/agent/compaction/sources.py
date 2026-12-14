@@ -121,11 +121,18 @@ class SourceRegistry:
         allowed: set[tuple[str, str]],
         latest: dict[tuple[str, str], str],
     ) -> None:
+        if layout is None and isinstance(message.content, list):
+            # Legacy blocks can mix user text and injected documents.
+            prompt = message.additional_kwargs.get("display_content")
+            if not isinstance(prompt, str) or not prompt:
+                return
+        else:
+            prompt = layout.prompt if layout else extract_text_content(message.content)
         user = self._add(
             i,
             message,
             "user",
-            layout.prompt if layout else extract_text_content(message.content),
+            prompt,
             encode(layout.refs) if layout else "",
         )
         if layout:
@@ -215,7 +222,10 @@ class SourceRegistry:
         label = f"{message.name} {message.tool_call_id} {message.status}"
         if message.status == "error":
             return
-        self._add(i, message, "result", extract_text_content(message.content), label)
+        text = extract_text_content(message.content)
+        if message.name == "query":
+            self._add(i, message, "user", text, label)
+        self._add(i, message, "result", text, label)
         data = message.artifact
         if data is None:
             return

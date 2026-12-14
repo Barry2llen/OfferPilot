@@ -15,6 +15,7 @@ from langchain_core.messages import (
 )
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
+from pydantic import BaseModel
 
 from agent.agents.supervisor.agent import SupervisorAgent
 from agent.base import BaseAgentState, ContextCompactionSnapshot, GraphRuntime
@@ -424,16 +425,16 @@ class FakeStructuredModelLoader:
     def __init__(self, runnable: object) -> None:
         self.runnable = runnable
         self.selections: list[ModelSelection] = []
-        self.schemas: list[type[ContextCompactionSummary]] = []
+        self.schemas: list[type[BaseModel]] = []
 
     def __call__(
         self,
         selection: ModelSelection,
-        schema: type[ContextCompactionSummary],
-    ) -> StructuredModel[ContextCompactionSummary]:
+        schema: type[BaseModel],
+    ) -> StructuredModel[BaseModel]:
         self.selections.append(selection)
         self.schemas.append(schema)
-        return cast(StructuredModel[ContextCompactionSummary], self.runnable)
+        return cast(StructuredModel[BaseModel], self.runnable)
 
 
 def summary_result() -> ContextCompactionSummary:
@@ -1466,3 +1467,25 @@ async def test_legacy_sidecar_placeholders_are_rebuilt_from_the_raw_tool_result(
     assert result.model_messages == raw
     assert result.should_persist_snapshot and result.auto_compacted
     assert not result.auto_compacted_this_run and runnable.calls == 0
+
+
+async def test_pending_protected_only_input_recovers_after_capacity_increase():
+    image = HumanMessage(
+        id="img",
+        content=[
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        ],
+    )
+    pipeline = build_supervisor_compactor(Config())
+    assert pipeline is not None
+    with pytest.raises(ContextCompactionError) as caught:
+        await pipeline.acompact(make_request([image], budget=ContextBudget(1500, 0, 0)))
+    partial = caught.value.partial_result
+    assert partial and partial.snapshot_status == "pending_auto_compact"
+    request = make_request(
+        [image, HumanMessage(content="继续")], budget=ContextBudget(50000, 0, 0)
+    )
+    request.runtime.state["context_compaction"] = partial.build_snapshot()
+    result = await pipeline.acompact(request)
+    assert result.snapshot_status == "complete" and result.should_persist_snapshot
+    assert result.model_messages == request.runtime.state.get("messages")
