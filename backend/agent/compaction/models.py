@@ -17,6 +17,7 @@ from ..base import (
     ContextCompactionStatus,
     GraphRuntime,
 )
+from .sources import SourceRegistry
 
 CompactionEntryKind = Literal["identity", "rewrite", "summary"]
 CompactionActionKind = Literal["keep", "rewrite", "drop", "summarize"]
@@ -115,6 +116,7 @@ class CompactionContext[State: StateLike = BaseAgentState]:
     request: CompactionRequest[State]
     entries: tuple[CompactedMessage, ...]
     current_tokens: int
+    registry: SourceRegistry | None = None
     actions: tuple[CompactionAction, ...] = ()
     applied_layers: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
@@ -177,19 +179,23 @@ class CompactionResult:
     auto_compacted: bool = False
     auto_compacted_this_run: bool = False
     should_persist_snapshot: bool = False
+    history_digest: str | None = None
 
     @property
     def model_messages(self) -> list[BaseMessage]:
         return [entry.rendered for entry in self.entries]
 
     def build_snapshot(self) -> ContextCompactionSnapshot:
-        return {
+        snapshot: ContextCompactionSnapshot = {
             "messages": list(self.model_messages),
             "source_message_count": self.source_message_count,
             "source_message_ids": list(self.source_message_ids),
             "status": self.snapshot_status,
             "auto_compacted": self.auto_compacted,
         }
+        if self.history_digest:
+            snapshot["history_digest"] = self.history_digest
+        return snapshot
 
 
 __all__ = [

@@ -40,6 +40,8 @@ from .protocols import (
     Compactor,
     TokenCounter,
 )
+from .retrieval import bound_registry
+from .sources import SourceRegistry
 from .token_counter import ApproximateTokenCounter
 
 
@@ -81,6 +83,7 @@ def _is_summary_message(message: BaseMessage) -> bool:
 def _read_snapshot(
     state: Mapping[str, Any],
     messages: Sequence[BaseMessage],
+    registry: SourceRegistry | None = None,
 ) -> ContextCompactionSnapshot | None:
     raw_snapshot = state.get("context_compaction")
     if not isinstance(raw_snapshot, Mapping):
@@ -109,6 +112,12 @@ def _read_snapshot(
         )
         return None
 
+    digest = raw_snapshot.get("history_digest")
+    if digest is not None and (
+        registry is None or digest != registry.prefixes[source_count]
+    ):
+        return None
+
     for index, expected_id in enumerate(source_ids):
         if expected_id is not None and _message_id(messages[index]) != expected_id:
             logger.debug(
@@ -122,6 +131,7 @@ def _read_snapshot(
     return cast(
         ContextCompactionSnapshot,
         {
+            **({"history_digest": digest} if digest else {}),
             "messages": list(snapshot_messages),
             "source_message_count": source_count,
             "source_message_ids": list(source_ids),
@@ -132,7 +142,9 @@ def _read_snapshot(
 
 
 def _snapshot_entries(
-    snapshot: ContextCompactionSnapshot, raw_messages: Sequence[BaseMessage]
+    snapshot: ContextCompactionSnapshot,
+    raw_messages: Sequence[BaseMessage],
+    registry: SourceRegistry | None = None,
 ) -> tuple[CompactedMessage, ...]:
     raw_indexes = {
         message.id: index
@@ -165,7 +177,9 @@ def _snapshot_entries(
 
 
 def _snapshot_preserves_required_content(
-    snapshot: ContextCompactionSnapshot, raw_messages: Sequence[BaseMessage]
+    snapshot: ContextCompactionSnapshot,
+    raw_messages: Sequence[BaseMessage],
+    registry: SourceRegistry | None = None,
 ) -> bool:
     """Check legacy views for evidence older compaction layers could discard."""
     prefix_count = snapshot["source_message_count"]
@@ -181,7 +195,7 @@ def _snapshot_preserves_required_content(
     )
     payloads: dict[tuple[str, str], list[list[str | dict]]] | None = None
 
-    for raw in raw_messages[:prefix_count]:
+    for index, raw in enumerate(raw_messages[:prefix_count]):
         saved = by_id.get(raw.id) if raw.id is not None else None
         if isinstance(raw, ToolMessage) and isinstance(saved, ToolMessage):
             if (
@@ -199,6 +213,25 @@ def _snapshot_preserves_required_content(
         layout = attachment_content(raw) if isinstance(raw, HumanMessage) else None
         if layout is None:
             return False
+        # Only a digest-verified view with both tools can omit a unique
+        # historical injection. Image spans still require byte-for-byte copies.
+        if (
+            raw is not current
+            and snapshot.get("history_digest")
+            and layout.spans
+            and registry is not None
+            and all(
+                span["injection_mode"] == "text"
+                and span["file_id"] in registry.files.get(index, {})
+                for span in layout.spans
+            )
+            and (
+                saved is None
+                or saved.additional_kwargs.get("_context_files")
+                == registry.files[index]
+            )
+        ):
+            continue
         if saved is not None or raw is current:
             saved_layout = (
                 attachment_content(saved) if isinstance(saved, HumanMessage) else None
@@ -239,11 +272,12 @@ def _snapshot_preserves_required_content(
 def _view_entries(
     raw_messages: Sequence[BaseMessage],
     snapshot: ContextCompactionSnapshot | None,
+    registry: SourceRegistry | None = None,
 ) -> tuple[tuple[CompactedMessage, ...], bool]:
     rebuilt = False
     if snapshot is None:
         entries = _identity_entries(raw_messages)
-    elif not _snapshot_preserves_required_content(snapshot, raw_messages):
+    elif not _snapshot_preserves_required_content(snapshot, raw_messages, registry):
         logger.debug(
             "Rebuilt a legacy compaction view from raw history to preserve required content."
         )
@@ -253,6 +287,20 @@ def _view_entries(
         entries = (
             *_snapshot_entries(snapshot, raw_messages),
             *_identity_entries(raw_messages[count:], start_index=count),
+        )
+    if registry:
+        # Older sidecars could store the summary in a system message.
+        entries = tuple(
+            replace(
+                e,
+                rendered=HumanMessage(
+                    content=e.rendered.content,
+                    additional_kwargs={"_offerpilot_context_compaction": "summary"},
+                ),
+            )
+            if e.kind == "summary" and isinstance(e.rendered, SystemMessage)
+            else e
+            for e in entries
         )
     repaired = _repair_legacy_tool_calls(entries)
     return repaired, rebuilt or repaired != entries
@@ -404,12 +452,14 @@ class PipelineCompactor(Compactor):
             for message in request.runtime.state.get("messages", ())
             if isinstance(message, BaseMessage)
         )
-        snapshot = _read_snapshot(request.runtime.state, raw_messages)
-        entries, rebuilt = _view_entries(raw_messages, snapshot)
+        registry = bound_registry(request.tools)
+        snapshot = _read_snapshot(request.runtime.state, raw_messages, registry)
+        entries, rebuilt = _view_entries(raw_messages, snapshot, registry)
         context = CompactionContext(
             request=request,
             entries=protect_entries(entries, keep_recent_turns=self.keep_recent_turns),
             current_tokens=0,
+            registry=registry,
             snapshot=snapshot,
         )
         original_tokens = await self._count(context)
@@ -591,6 +641,7 @@ class PipelineCompactor(Compactor):
             compacted_tokens=context.current_tokens,
             applied_layers=context.applied_layers,
             warnings=context.warnings,
+            history_digest=context.registry.prefixes[-1] if context.registry else None,
             source_message_count=len(raw_messages),
             source_message_ids=tuple(_message_id(message) for message in raw_messages),
             snapshot_status=status,

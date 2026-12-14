@@ -28,6 +28,14 @@ class HistoricalAttachmentCompactor:
         retained: dict[tuple[str, str], list[list[str | dict]]] = {}
         actions: list[CompactionAction] = []
         rewritten: list[CompactedMessage] = []
+        current = next(
+            (
+                e
+                for e in reversed(context.entries)
+                if e.kind != "summary" and isinstance(e.rendered, HumanMessage)
+            ),
+            None,
+        )
         for entry in reversed(context.entries):
             message = entry.rendered
             layout = (
@@ -38,6 +46,44 @@ class HistoricalAttachmentCompactor:
             if layout is None:
                 rewritten.append(entry)
                 continue
+            if (
+                context.registry
+                and entry is not current
+                and entry.sources
+                and layout.spans
+            ):
+                refs = context.registry.files.get(entry.sources[0].index, {})
+                if all(
+                    span["injection_mode"] == "text" and span["file_id"] in refs
+                    for span in layout.spans
+                ):
+                    notice = (
+                        "\n[Attachment text omitted. read_context_source]\n"
+                        + "\n".join(f"{key}: {ref}" for key, ref in refs.items())
+                    )
+                    compact = str(layout.visible_block["text"]) + notice
+                    if len(compact) < sum(len(str(b)) for b in layout.blocks):
+                        rewritten.append(
+                            replace(
+                                entry,
+                                rendered=HumanMessage(
+                                    content=compact,
+                                    id=message.id,
+                                    additional_kwargs={"_context_files": refs},
+                                ),
+                                kind="rewrite",
+                                layer=self.name,
+                            )
+                        )
+                        actions.append(
+                            CompactionAction(
+                                layer=self.name,
+                                kind="rewrite",
+                                sources=entry.sources,
+                                reason="Recoverable checkpoint text.",
+                            )
+                        )
+                        continue
             blocks: list[str | dict] = [layout.visible_block]
             spans: list[AttachmentSpan] = []
             for span in layout.spans:

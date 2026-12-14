@@ -15,6 +15,7 @@ from utils.chat_attachment_content import attachment_content
 
 from .errors import ContextCompactionError
 from .models import CompactedMessage
+from .sources import RETRIEVAL_NAMES
 
 _INVALID_EXCHANGE = "Invalid tool exchange"
 _MEDIA_BLOCKS = {
@@ -119,7 +120,13 @@ def protect_entries(
     )
     protected_entries: list[CompactedMessage] = []
     for group in message_groups([entry.rendered for entry in entries]):
-        protected = any(
+        # Pin the entire exchange until the model has seen the page once.
+        fresh = group.stop == len(entries) and any(
+            isinstance(m := entries[index].rendered, ToolMessage)
+            and m.name in RETRIEVAL_NAMES
+            for index in group
+        )
+        protected = fresh or any(
             index == current_user
             or entries[index].kind == "summary"
             or isinstance(entries[index].rendered, SystemMessage)

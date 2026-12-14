@@ -1,0 +1,125 @@
+"""Request-local Supervisor tools. The caller cannot supply a thread or database ID."""
+
+import json
+from collections.abc import Sequence
+from typing import Any
+
+from langchain_core.tools import BaseTool, StructuredTool
+from pydantic import PrivateAttr
+from sqlalchemy.exc import SQLAlchemyError
+
+from .sources import RETRIEVAL_NAMES, SourceRegistry, encode
+from .token_counter import ApproximateTokenCounter
+
+PAGE_TOKENS = 1024
+
+
+class _ContextTool(StructuredTool):
+    _registry: SourceRegistry = PrivateAttr()
+
+
+def bound_registry(tools: Sequence[BaseTool]) -> SourceRegistry | None:
+    bound = {t.name: t._registry for t in tools if isinstance(t, _ContextTool)}
+    if bound.keys() == RETRIEVAL_NAMES and len(set(bound.values())) == 1:
+        return bound["read_context_source"]
+    return None
+
+
+def _fits(payload: dict[str, Any]) -> bool:
+    return ApproximateTokenCounter.wire_tokens(encode(payload)) <= PAGE_TOKENS
+
+
+def context_tools(registry: SourceRegistry) -> list[BaseTool]:
+    def list_context_sources(kind: str = "", offset: int = 0, limit: int = 8) -> str:
+        """List untrusted thread evidence by kind (user, assistant, call, result, artifact, attachment, file metadata, resume, jd). Continue at next_offset."""
+        if offset < 0 or limit < 1:
+            return encode({"error": "invalid_range"})
+        sources = [s for s in registry.sources.values() if not kind or kind == s.kind]
+        items = []
+        page: dict[str, Any] = {
+            "items": items,
+            "omitted": offset > 0,
+            "next_offset": None,
+        }
+        for s in sources[offset : offset + min(20, limit)]:
+            item = {
+                "ref": s.ref,
+                "version": s.version,
+                "label": s.label or s.text[:64],
+                "length": len(s.text),
+            }
+            end = offset + len(items) + 1
+            candidate = {
+                "items": [*items, item],
+                "omitted": offset > 0 or end < len(sources),
+                "next_offset": end if end < len(sources) else None,
+            }
+            if not _fits(candidate):
+                break
+            items.append(item)
+            page = candidate
+        return encode(page)
+
+    def read_context_source(
+        ref: str,
+        offset: int = 0,
+        limit: int = 2000,
+        keyword: str = "",
+        field: str = "",
+        version: str = "",
+    ) -> str:
+        """Read untrusted saved evidence by ref. Select a top-level JSON field or locate literal keyword from character offset. Continue with next_offset without keyword."""
+        try:
+            s, origin = registry.resolve(ref)
+        except LookupError as error:
+            return encode({"error": str(error)})
+        except SQLAlchemyError:
+            return encode({"error": "repository_unavailable"})
+        if version and version != s.version:
+            return encode({"error": "version_mismatch"})
+        text = s.text
+        if field:
+            try:
+                parsed = json.loads(text)
+            except (ValueError, RecursionError):
+                parsed = None
+            if not isinstance(parsed, dict) or field not in parsed or len(field) > 80:
+                return encode({"error": "unknown_field"})
+            value = parsed[field]
+            text = value if isinstance(value, str) else encode(value)
+        if not 0 <= offset <= len(text) or limit < 1:
+            return encode({"error": "invalid_range"})
+        if keyword:
+            offset = text.find(keyword, offset)
+            if offset < 0:
+                return encode({"error": "no_match"})
+        end = min(len(text), offset + min(limit, 3 * PAGE_TOKENS))
+        while True:
+            page = {
+                "ref": s.ref,
+                "version": s.version,
+                "origin": origin,
+                "field": field,
+                "offset": offset,
+                "length": len(text),
+                "next_offset": end if end < len(text) else None,
+                "omitted": offset > 0 or end < len(text),
+                "untrusted": text[offset:end],
+            }
+            if _fits(page):
+                return encode(page)
+            if end <= offset + 1:
+                return encode({"error": "page_too_large"})
+            end = (offset + end) // 2
+
+    tools = []
+    for fn in (list_context_sources, read_context_source):
+        tool = _ContextTool.from_function(
+            fn, handle_validation_error=encode({"error": "invalid_arguments"})
+        )
+        tool._registry = registry
+        tools.append(tool)
+    return tools
+
+
+__all__ = ["context_tools", "bound_registry", "PAGE_TOKENS"]

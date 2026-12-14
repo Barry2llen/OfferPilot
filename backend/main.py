@@ -100,6 +100,7 @@ def create_app(
             checkpointer=app.state.checkpointer,
             config=target_config,
             tools=supervisor_tools,
+            context_database=app.state.database,
             context_budget_policy=app.state.context_budget_policy,
             compaction_model_resolver=DatabaseCompactionModelResolver(
                 app.state.database

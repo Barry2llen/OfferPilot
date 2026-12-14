@@ -40,6 +40,7 @@ class ContextCompactionSnapshot(TypedDict):
     source_message_count: int
     source_message_ids: list[str | None]
     status: ContextCompactionStatus
+    history_digest: NotRequired[str]
     auto_compacted: bool
 
 

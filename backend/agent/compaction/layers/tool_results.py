@@ -48,6 +48,9 @@ class ToolResultCompactor:
         actions: list[CompactionAction] = []
         rewritten: list[CompactedMessage] = []
         too_small = 0
+        limit = (
+            min(self.max_characters, 1200) if context.registry else self.max_characters
+        )
         for entry in context.entries:
             message = entry.rendered
             if (
@@ -55,13 +58,24 @@ class ToolResultCompactor:
                 or not isinstance(message, ToolMessage)
                 or not isinstance(message.content, str)
                 or is_truncated_tool_result(message)
-                or len(message.content) <= self.max_characters
+                or len(message.content) <= limit
             ):
                 rewritten.append(entry)
                 continue
 
+            refs = (
+                context.registry.refs(entry.sources[0].index)
+                if context.registry and entry.sources
+                else []
+            )
+            if context.registry and not any(ref.startswith("result_") for ref in refs):
+                rewritten.append(entry)
+                continue
             content = self._compact_content(
-                message, message.content, self.max_characters
+                message,
+                message.content,
+                limit,
+                refs,
             )
             if content is None:
                 too_small += 1
@@ -130,7 +144,9 @@ class ToolResultCompactor:
         return value
 
     @staticmethod
-    def _compact_content(message: ToolMessage, content: str, limit: int) -> str | None:
+    def _compact_content(
+        message: ToolMessage, content: str, limit: int, refs: list[str] | None = None
+    ) -> str | None:
         def render_json(value: Any) -> str:
             return json.dumps(
                 value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
@@ -139,7 +155,7 @@ class ToolResultCompactor:
         def reject_non_json_constant(value: str) -> None:
             raise ValueError("Invalid JSON constant.")
 
-        source_ref = message.additional_kwargs.get("source_ref")
+        source_ref = refs or message.additional_kwargs.get("source_ref")
         try:
             parsed = json.loads(content, parse_constant=reject_non_json_constant)
         except (ValueError, RecursionError):
@@ -156,7 +172,7 @@ class ToolResultCompactor:
             )
 
         if isinstance(parsed, dict):
-            source_ref = parsed.get("source_ref", source_ref)
+            source_ref = refs or parsed.get("source_ref", source_ref)
         envelope: dict[str, Any] = {"truncated": True, "tool_status": message.status}
         if source_ref is not None:
             envelope["source_ref"] = source_ref

@@ -7,6 +7,7 @@ from .layers import (
     HistoricalAttachmentCompactor,
     ToolResultCompactor,
 )
+from .memory import TaskMemory
 from .model_resolver import (
     DatabaseCompactionModelResolver,
     RuntimeCompactionModelResolver,
@@ -61,6 +62,7 @@ __all__ = [
     "MessageRef",
     "PipelineCompactor",
     "RuntimeCompactionModelResolver",
+    "TaskMemory",
     "TokenCounter",
     "ToolResultCompactor",
     "build_supervisor_compactor",

@@ -19,7 +19,7 @@ class ApproximateTokenCounter(TokenCounter):
     """Estimate serialized inputs, plus a fixed allowance per image and message."""
 
     @staticmethod
-    def _wire_tokens(value: Any) -> int:
+    def wire_tokens(value: Any) -> int:
         encoded = json.dumps(
             value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )
@@ -52,7 +52,7 @@ class ApproximateTokenCounter(TokenCounter):
             wire["tool_call_id"] = message.tool_call_id
             wire["status"] = message.status
 
-        return ApproximateTokenCounter._wire_tokens(wire) + image_tokens + 3
+        return ApproximateTokenCounter.wire_tokens(wire) + image_tokens + 3
 
     @override
     async def acount(
@@ -63,7 +63,7 @@ class ApproximateTokenCounter(TokenCounter):
         tools: Sequence[ToolSchema],
     ) -> int:
         tool_tokens = (
-            self._wire_tokens(
+            self.wire_tokens(
                 [
                     convert_to_openai_tool(tool) if isinstance(tool, BaseTool) else tool
                     for tool in tools
