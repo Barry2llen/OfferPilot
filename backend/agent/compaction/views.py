@@ -382,6 +382,15 @@ def view_entries(
             )
         except ValueError:
             entries, rebuilt = _identity_entries(raw_messages), True
+    if registry and registry.deleted:
+        entries = tuple(
+            replace(
+                e, rendered=registry.request_message(e.sources[0].index, e.rendered)
+            )
+            if e.kind != "summary"
+            else e
+            for e in entries
+        )
     repaired = _repair_legacy_tool_calls(entries)
     return repaired, rebuilt or repaired != entries
 

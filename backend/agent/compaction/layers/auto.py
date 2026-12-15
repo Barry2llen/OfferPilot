@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -199,8 +200,11 @@ class AutoCompactLayer:
                 )
                 if context.registry:
                     summary = TaskMemory.model_validate(result)
-                    summary.check(
-                        context.registry, plan.history_input, plan.output_limit
+                    await asyncio.to_thread(
+                        summary.check,
+                        context.registry,
+                        plan.history_input,
+                        plan.output_limit,
                     )
                 else:
                     summary = ContextCompactionSummary.model_validate(result)

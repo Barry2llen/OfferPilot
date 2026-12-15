@@ -30,7 +30,7 @@ def _migration_history(context: CompactionContext) -> list[CompactedMessage]:
     recovered = []
     for source in next(e.sources for e in context.entries if e.kind == "summary"):
         index = source.index
-        message = raw[index]
+        message = context.registry.request_message(index, raw[index])
         if isinstance(message, SystemMessage):
             continue
         if not context.registry.refs(index):

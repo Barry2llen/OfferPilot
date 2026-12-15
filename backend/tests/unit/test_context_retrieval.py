@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -9,15 +10,18 @@ from pydantic import SecretStr
 
 from agent.agents.supervisor.agent import SupervisorAgent
 from agent.compaction import ApproximateTokenCounter, DatabaseCompactionModelResolver
+from agent.compaction.durable import valid_memory
 from agent.compaction.index import RegistryCache
 from agent.compaction.layers.auto import _SUMMARY_ENVELOPE
 from agent.compaction.memory import MINIMUM_MEMORY, TaskMemory
 from agent.compaction.protection import message_groups
 from agent.compaction.retrieval import PAGE_TOKENS, context_tools
 from agent.compaction.sources import RETRIEVAL_NAMES, SourceRegistry
+from agent.compaction.views import read_snapshot, view_entries
 from db.repositories import (
     ChatFileRepository,
     ChatThreadFileRepository,
+    JobDescriptionAnalysisRepository,
     ResumeExtractionRepository,
 )
 from main import create_app
@@ -385,8 +389,21 @@ async def test_real_analysis_versions_and_two_jds(temporary_app_config, monkeypa
             ("jd", "A: Kubernetes", [reads[2]["ref"]]),
             ("jd", "B: Java", [reads[3]["ref"]]),
         ]
-        registry = SourceRegistry(db, "records", state["messages"])
-        read = context_tools(registry)[1]
+        cache = RegistryCache(db)
+        cache.build("records", state["messages"][:4])
+        registry = cache.build("records", state["messages"])
+        listing, read = context_tools(registry)
+        saved = state["context_compaction"]
+        assert valid_memory(saved, registry)
+        before_deletion = registry.for_request()
+        assert registry.references_available({reads[0]["ref"]})
+        refs = [m["ref"] for m in reads]
+        history = HumanMessage(content=json.dumps([{"allowed_refs": refs}]))
+        memory.check(registry, history, 1500)
+        memory.grounded_facts[1].origin = "resume"
+        with pytest.raises(ValueError, match="evidence class"):
+            memory.check(registry, history, 1500)
+        memory.grounded_facts[1].origin = "jd"
         with db.session_scope() as session:
             ResumeExtractionRepository(session).delete_by_resume_id(resume.id)
         assert json.loads(read.invoke({"ref": reads[0]["ref"]})) == {"error": "deleted"}
@@ -396,12 +413,130 @@ async def test_real_analysis_versions_and_two_jds(temporary_app_config, monkeypa
             ]
             == "A: Kubernetes"
         )
-        refs = [m["ref"] for m in reads]
-        history = HumanMessage(content=json.dumps([{"allowed_refs": refs}]))
-        memory.check(registry, history, 1500)
-        memory.grounded_facts[1].origin = "resume"
-        with pytest.raises(ValueError, match="evidence class"):
+        assert not valid_memory(saved, registry)
+        assert not valid_memory(saved, before_deletion)
+        with pytest.raises(ValueError, match="Invalid references"):
             memory.check(registry, history, 1500)
+        assert not json.loads(listing.invoke({"kind": "resume"}))["items"]
+        jd_id = registry.sources[reads[2]["ref"]].resource_id
+        with db.session_scope() as session:
+            assert JobDescriptionAnalysisRepository(session).delete(jd_id)
+        assert cache.build("records", state["messages"]) is registry
+        assert registry.references_available({reads[3]["ref"]})
+        for ref in refs[:3]:
+            index = registry.origins[ref]
+            aliases = registry.refs(index)
+            assert {"result", "artifact"} <= {registry.sources[r].kind for r in aliases}
+            for alias in aliases:
+                assert json.loads(read.invoke({"ref": alias})) == {"error": "deleted"}
+                candidate = MINIMUM_MEMORY.model_copy(update={"resource_refs": [alias]})
+                with pytest.raises(ValueError, match="Invalid references"):
+                    candidate.check(
+                        registry,
+                        HumanMessage(content=json.dumps([{"allowed_refs": aliases}])),
+                        1500,
+                    )
+        # One assistant can issue multiple calls. Only the deleted sibling loses its args.
+        jobs = [state["messages"][registry.origins[r]] for r in refs[2:]]
+        pair = AIMessage(
+            content="",
+            tool_calls=[
+                dict(
+                    name=m.name,
+                    id=m.tool_call_id,
+                    args={"jd_text": m.artifact["detail"]["raw_text"]},
+                )
+                for m in jobs
+            ],
+        )
+        pair_cache = RegistryCache(db)
+        pair_cache.build("records", [pair])
+        paired = pair_cache.build("records", [pair, *jobs])
+        hidden, live = paired.refs(0)
+        with pytest.raises(LookupError, match="deleted"):
+            paired.resolve(hidden)
+        assert "B: Java" in paired.resolve(live)[0].text
+        projection = paired.for_request()
+        assert projection.refs(0) == [live]
+        prepared = projection.request_message(0, pair)
+        assert prepared.tool_calls[0]["args"] == {}
+        assert prepared.tool_calls[1] == pair.tool_calls[1]
+        assert pair.tool_calls[0]["args"] == {"jd_text": "A: Kubernetes"}
+
+        scoped = registry.for_request()
+        assert read_snapshot(state, state["messages"], scoped) is None
+        entries, _ = view_entries(state["messages"], None, scoped)
+        message_groups([entry.rendered for entry in entries])
+        for index in scoped.deleted:
+            assert scoped.refs(index) == []
+            assert entries[index].rendered.content == '{"error":"deleted"}'
+            assert entries[index].rendered.artifact is None
+            assert state["messages"][index].content != entries[index].rendered.content
+        assert (
+            state["messages"][registry.origins[refs[1]]].artifact["detail"]["raw_text"]
+            == "Python 4 years"
+        )
+
+        # Rebuild from the same checkpoint with neither deleted projections nor
+        # their equivalent tool results and historical read pages.
+        attempts = []
+
+        class Rebuild:
+            async def ainvoke(self, messages, *, max_repair_attempts):
+                rows = json.loads(messages[1].content)
+                attempts.append(rows)
+                return MINIMUM_MEMORY.model_copy(update={"resource_refs": [refs[3]]})
+
+        monkeypatch.setattr(
+            "agent.compaction.layers.auto.load_structured_model",
+            lambda *a, **k: Rebuild(),
+        )
+        rebuilt = await app.state.supervisor_agent.ainvoke(
+            {"messages": [HumanMessage(content="继续比较")]}, run
+        )
+        assert len(attempts) == 1
+        assert not any(row["role"] == "prior_summary" for row in attempts[0])
+        assert "Python 4 years" not in str(attempts[0]) and "A: Kubernetes" not in str(
+            attempts[0]
+        )
+        assert rebuilt["context_compaction"]["revision"] == saved["revision"] + 1
+        assert set(rebuilt["context_compaction"]["evidence"]) == {refs[3]}
+        assert rebuilt["messages"][: len(state["messages"])] == state["messages"]
+
+        # A deletion racing generation invalidates the prepared view even when
+        # the candidate itself has stopped citing the deleted analysis.
+        def delete_remaining_job():
+            with db.session_scope() as session:
+                assert JobDescriptionAnalysisRepository(session).delete(
+                    registry.sources[refs[3]].resource_id
+                )
+
+        class DeleteDuringGeneration:
+            async def ainvoke(self, messages, *, max_repair_attempts):
+                await asyncio.to_thread(delete_remaining_job)
+                return MINIMUM_MEMORY
+
+        async def stop(request):
+            raise RuntimeError(request["message"])
+
+        monkeypatch.setattr("agent.graphs.model_call.ask_user", stop)
+        monkeypatch.setattr(
+            "agent.compaction.layers.auto.load_structured_model",
+            lambda *a, **k: DeleteDuringGeneration(),
+        )
+        with pytest.raises(RuntimeError, match="Context changed"):
+            await app.state.supervisor_agent.ainvoke(
+                {
+                    "messages": [
+                        AIMessage(content="历史" * 16500),
+                        HumanMessage(content="再比较"),
+                    ]
+                },
+                run,
+                durability="sync",
+            )
+        restored = await app.state.supervisor_agent.aget_state(run)
+        assert restored.values["context_compaction"] == rebuilt["context_compaction"]
 
 
 async def test_incremental_update_repair_and_legacy(temporary_app_config, monkeypatch):

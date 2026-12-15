@@ -1,4 +1,5 @@
 from datetime import datetime
+from itertools import batched
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
@@ -11,6 +12,15 @@ class JobDescriptionAnalysisRepository:
 
     def __init__(self, session: Session) -> None:
         self._session = session
+
+    def existing_ids(self, ids: set[int]) -> set[int]:
+        """Read only keys, in batches below the SQLite bind parameter limit."""
+        column = JobDescriptionAnalysisORM.id
+        return {
+            key
+            for batch in batched(ids, 500)
+            for key in self._session.scalars(select(column).where(column.in_(batch)))
+        }
 
     def recover_processing(self) -> None:
         self._session.execute(

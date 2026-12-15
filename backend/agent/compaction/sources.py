@@ -68,6 +68,17 @@ def _freeze(value: Any) -> object:
     raise TypeError("Requires canonical serialization.")
 
 
+def _native_call(block: object) -> bool:
+    if isinstance(block, dict) and block.get("type") == "non_standard":
+        block = block.get("value")
+    return isinstance(block, dict) and block.get("type") in (
+        "function_call",
+        "custom_tool_call",
+        "tool_call",
+        "tool_use",
+    )
+
+
 def _signature(message: BaseMessage) -> object:
     try:
         return (type(message), _freeze(vars(message)), _freeze(message.model_extra))
@@ -83,6 +94,14 @@ class SourceRegistry:
         self.database = database
         self.thread = thread
         self._texts: dict[str, str] = {}
+        # Link projections, result/artifact aliases and historical read pages
+        # without changing the opaque IDs of previously saved evidence.
+        self.resources: dict[int, tuple[str, int]] = {}
+        self.deleted: frozenset[int] | None = None
+        self._pending_calls: dict[str, tuple[int, str | None]] = {}
+        self._call_results: dict[str, int] = {}
+        self._analysis_calls: dict[int, tuple[int, str]] = {}
+        self._hidden_calls: dict[int, set[str]] = {}
         self.origins: dict[str, int] = {}
         self.sources: dict[str, ContextSourceRef] = {}
         self.by_message: dict[int, list[str]] = defaultdict(list)
@@ -108,6 +127,92 @@ class SourceRegistry:
                 (row.file_id, row.injection_mode)
                 for row in ChatThreadFileRepository(session).list_by_thread(self.thread)
             }
+
+    def deleted_indexes(self) -> frozenset[int]:
+        return self._missing(self.resources)
+
+    def _missing(self, resources: dict[int, tuple[str, int]]) -> frozenset[int]:
+        if not resources:
+            return frozenset()
+        with self.database.session_scope() as session:
+            resumes = ResumeExtractionRepository(session).existing_ids(
+                {rid for kind, rid in resources.values() if kind == "resume"}
+            )
+            jobs = JobDescriptionAnalysisRepository(session).existing_ids(
+                {rid for kind, rid in resources.values() if kind == "jd"}
+            )
+        return frozenset(
+            i
+            for i, (kind, rid) in resources.items()
+            if rid not in (resumes if kind == "resume" else jobs)
+        )
+
+    def resource_index(self, ref: str) -> int:
+        # A single assistant message can issue both deleted and live analyses.
+        return self._call_results.get(ref, self.origins[ref])
+
+    def for_request(self) -> SourceRegistry:
+        # This short-lived projection must never replace the cache entry.
+        view = copy(self)
+        view.deleted = self.deleted_indexes()
+        if view.deleted:
+            view.sources = {
+                r: s
+                for r, s in self.sources.items()
+                if self.resource_index(r) not in view.deleted
+            }
+            view._hidden_calls = {}
+            for index in view.deleted:
+                if call := self._analysis_calls.get(index):
+                    position, call_id = call
+                    view._hidden_calls.setdefault(position, set()).add(call_id)
+        return view
+
+    def request_message(self, index: int, message: BaseMessage) -> BaseMessage:
+        """Withhold deleted data only in the prepared request, keeping protocol pairs."""
+        if not self.deleted:
+            return message
+        if isinstance(message, ToolMessage) and index in self.deleted:
+            return ToolMessage(
+                id=message.id,
+                tool_call_id=message.tool_call_id,
+                name=message.name,
+                status="error",
+                content='{"error":"deleted"}',
+            )
+        hidden = self._hidden_calls.get(index)
+        if isinstance(message, AIMessage) and hidden:
+            # Native call blocks and fallback metadata may replay the original arguments.
+            content = message.content
+            if isinstance(content, list):
+                content = [block for block in content if not _native_call(block)]
+            kwargs = {
+                k: v
+                for k, v in message.additional_kwargs.items()
+                if k not in {"tool_calls", "function_call", "tool_outputs"}
+            }
+            return message.model_copy(
+                update={
+                    "content": content,
+                    "additional_kwargs": kwargs,
+                    "tool_calls": [
+                        {**call, "args": {}} if call.get("id") in hidden else call
+                        for call in message.tool_calls
+                    ],
+                }
+            )
+        return message
+
+    def references_available(self, refs: set[str]) -> bool:
+        if not refs <= self.sources.keys():
+            return False
+        return not self._missing(
+            {
+                i: self.resources[i]
+                for ref in refs
+                if (i := self.resource_index(ref)) in self.resources
+            }
+        )
 
     def matches(self, messages: Sequence[BaseMessage]) -> bool:
         return len(messages) >= len(self.keys) and all(
@@ -140,6 +245,10 @@ class SourceRegistry:
         result.scope = scope
         result._texts = self._texts.copy()
         result.origins = self.origins.copy()
+        result.resources = self.resources.copy()
+        result._pending_calls = self._pending_calls.copy()
+        result._call_results = self._call_results.copy()
+        result._analysis_calls = self._analysis_calls.copy()
         result.sources = self.sources.copy()
         result.by_message = self.by_message.copy()
         result.user_files = self.user_files.copy()
@@ -154,6 +263,8 @@ class SourceRegistry:
     def _extend(self, messages: Sequence[BaseMessage]) -> None:
         for i, message in enumerate(messages, len(self.keys)):
             self.keys.append(_signature(message))
+            if not isinstance(message, ToolMessage):
+                self._pending_calls.clear()
             if (
                 isinstance(message.content, list)
                 or message.additional_kwargs.get("attachments")
@@ -172,7 +283,11 @@ class SourceRegistry:
                     self._add(i, message, "assistant", text)
                 for call in message.tool_calls:
                     if call["name"] not in RETRIEVAL_NAMES:
-                        self._add(i, message, "call", encode(call), call["name"])
+                        call_ref = self._add(
+                            i, message, "call", encode(call), call["name"]
+                        )
+                        if call_id := call.get("id"):
+                            self._pending_calls[call_id] = (i, call_ref)
             elif (
                 isinstance(message, ToolMessage) and message.name not in RETRIEVAL_NAMES
             ):
@@ -192,6 +307,8 @@ class SourceRegistry:
                     and page.get("version") == self.sources[ref].version
                 ):
                     self.by_message[i].append(ref)
+                    if binding := self.resources.get(self.resource_index(ref)):
+                        self.resources[i] = binding
             payload = encode(message.model_dump(mode="json")).encode(
                 "utf-8", errors="surrogatepass"
             )
@@ -370,6 +487,12 @@ class SourceRegistry:
             kind, field = "jd", "result"
         else:
             return
+        self.resources[i] = (kind, rid)
+        if call := self._pending_calls.pop(message.tool_call_id, None):
+            position, call_ref = call
+            self._analysis_calls[i] = (position, message.tool_call_id)
+            if call_ref:
+                self._call_results[call_ref] = i
         if field in detail and "raw_text" in detail:
             self._add(
                 i,
@@ -381,9 +504,16 @@ class SourceRegistry:
             )
 
     def refs(self, index: int) -> list[str]:
+        if self.deleted and index in self.deleted:
+            return []
         return list(
             dict.fromkeys(
-                [*self.by_message[index], *self.files.get(index, {}).values()]
+                ref
+                for ref in (
+                    *self.by_message[index],
+                    *self.files.get(index, {}).values(),
+                )
+                if ref in self.sources
             )
         )
 
@@ -391,6 +521,12 @@ class SourceRegistry:
         source = self.sources.get(ref)
         if source is None:
             raise LookupError("unknown_or_out_of_scope")
+        if (
+            source.resource_id is None
+            and self.resource_index(ref) in self.resources
+            and not self.references_available({ref})
+        ):
+            raise LookupError("deleted")
         if source.file_id or source.resource_id is not None:
             with self.database.session_scope() as session:
                 if source.file_id:

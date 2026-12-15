@@ -206,7 +206,8 @@ class TaskMemory(BaseModel):
             raise ValueError("Only constraints may replace constraints.")
         allowed = {ref for record in records for ref in record["allowed_refs"]}
         if (
-            not self.references() <= allowed & registry.sources.keys()
+            not self.references() <= allowed
+            or not registry.references_available(self.references())
             or ApproximateTokenCounter.wire_tokens(self.model_dump(mode="json")) > limit
         ):
             raise ValueError("Invalid references or oversized memory.")

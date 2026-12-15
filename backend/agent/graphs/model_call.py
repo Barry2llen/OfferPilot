@@ -257,8 +257,14 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 raise ContextCompactionError(
                     "Model input exceeds the hard limit with required content preserved."
                 )
+            registry = bound_registry(tools)
+            if result.deleted_indexes is not None and (
+                registry is None
+                or await asyncio.to_thread(registry.deleted_indexes)
+                != result.deleted_indexes
+            ):
+                raise ContextCompactionError("Context changed during summarization.")
             if result.auto_compacted_this_run and result.durable is not None:
-                registry = bound_registry(tools)
                 raw = state.get("messages", [])
                 if (
                     registry is None

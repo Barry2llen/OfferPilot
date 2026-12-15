@@ -1,6 +1,7 @@
 """Checkpoint projection of accepted memory. Request configuration never enters it."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from langchain_core.messages import BaseMessage
 
@@ -26,7 +27,7 @@ def _evidence(registry: SourceRegistry, count: int, refs: set[str]) -> dict[str,
     }
 
 
-def _memory_digest(snapshot: ContextCompactionSnapshot) -> str:
+def _memory_digest(snapshot: Mapping[str, Any]) -> str:
     return fingerprint(
         encode(
             [
@@ -40,7 +41,35 @@ def _memory_digest(snapshot: ContextCompactionSnapshot) -> str:
     )
 
 
+def valid_empty_memory(snapshot: Mapping[str, Any], thread: str) -> bool:
+    """Recognize an explicit invalidation or pending marker during child recovery."""
+    revision = snapshot.get("revision")
+    return (
+        type(revision) is int
+        and revision >= 0
+        and snapshot.get("status") in ("complete", "pending_auto_compact")
+        and type(snapshot.get("source_message_count")) is int
+        and snapshot.get("source_message_count") == 0
+        and snapshot.get("messages") == []
+        and snapshot.get("source_message_ids") == []
+        and snapshot.get("retained_indexes") == []
+        and snapshot.get("auto_compacted") is False
+        and snapshot.get("evidence") == {}
+        and snapshot.get("versions") == {}
+        and snapshot.get("history_digest") == fingerprint(thread)
+        and snapshot.get("memory_digest") == _memory_digest(snapshot)
+    )
+
+
 def valid_memory(snapshot: ContextCompactionSnapshot, registry: SourceRegistry) -> bool:
+    return _matches_snapshot(snapshot, registry) and registry.references_available(
+        set(snapshot.get("evidence", {}))
+    )
+
+
+def _matches_snapshot(
+    snapshot: ContextCompactionSnapshot, registry: SourceRegistry
+) -> bool:
     count = snapshot["source_message_count"]
     retained = snapshot.get("retained_indexes")
     revision = snapshot.get("revision")
@@ -55,7 +84,7 @@ def valid_memory(snapshot: ContextCompactionSnapshot, registry: SourceRegistry) 
         return False
     messages = snapshot["messages"]
     if not messages:
-        return count == 0 and not snapshot["auto_compacted"]
+        return valid_empty_memory(snapshot, registry.thread)
     if len(messages) != 1 or not str(messages[0].content).startswith(SUMMARY_ENVELOPE):
         return False
     message = messages[0]
@@ -117,9 +146,16 @@ def durable_snapshot(
         "revision": revision,
     }
     snapshot["memory_digest"] = _memory_digest(snapshot)
-    if not valid_memory(snapshot, registry):
+    # Candidate evidence was checked after generation. ModelCallGraph rechecks
+    # the live deletion set after the final budget and protocol checks.
+    if not _matches_snapshot(snapshot, registry):
         raise ContextCompactionError("Invalid memory coverage or evidence.")
     return snapshot
 
 
-__all__ = ["durable_snapshot", "normalized_revision", "valid_memory"]
+__all__ = [
+    "durable_snapshot",
+    "normalized_revision",
+    "valid_empty_memory",
+    "valid_memory",
+]

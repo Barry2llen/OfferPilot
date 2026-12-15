@@ -182,6 +182,7 @@ class CompactionResult:
     should_persist_snapshot: bool = False
     history_digest: str | None = None
     durable: ContextCompactionSnapshot | None = None
+    deleted_indexes: frozenset[int] | None = None
 
     @property
     def model_messages(self) -> list[BaseMessage]:

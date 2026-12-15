@@ -1062,6 +1062,98 @@ async def test_closing_child_checkpoint_preserves_compatible_compaction_sidecar(
     assert saved.values["context_compaction"] == sidecar
 
 
+async def test_cancel_after_history_invalidation_keeps_committed_empty_memory(
+    manager, temporary_async_database_manager, monkeypatch
+):
+    from agent.agents.supervisor.agent import SupervisorAgent
+    from agent.checkpointers import DatabaseCheckpointer
+    from agent.compaction.durable import valid_empty_memory
+    from tests.unit.test_context_compaction_integration import (
+        SummaryResolver,
+        selection,
+    )
+    from tests.unit.test_context_lifecycle import Summary, settings
+
+    summary = Summary()
+    started = asyncio.Event()
+
+    class Model:
+        def bind_tools(self, tools):
+            return self
+
+        async def ainvoke(self, messages):
+            if messages[-1].content == "cancel":
+                started.set()
+                await asyncio.Event().wait()
+            return AIMessage(content="ok")
+
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", lambda _: Model())
+    monkeypatch.setattr(
+        "agent.compaction.layers.auto.load_structured_model", lambda *a, **k: summary
+    )
+    manager.agent = SupervisorAgent(
+        checkpointer=DatabaseCheckpointer(
+            manager.database, temporary_async_database_manager
+        ),
+        config=Config(context_compaction=settings()),
+        context_database=manager.database,
+        compaction_model_resolver=SummaryResolver(selection("summary")),
+    ).get_agent()
+    tid = "empty-recovery"
+    config = {"configurable": {"thread_id": tid}}
+    first = await manager.agent.ainvoke(
+        {
+            "model": selection("small"),
+            "messages": [
+                HumanMessage(content="first"),
+                AIMessage(content="x" * 20000, id="edit"),
+                HumanMessage(content="next"),
+            ],
+        },
+        config,
+        durability="sync",
+    )
+    original = first["context_compaction"]
+    assert original["revision"] == 1 and original["source_message_count"] > 0
+    run = asyncio.create_task(
+        manager.agent.ainvoke(
+            {
+                "messages": [
+                    AIMessage(content="short", id="edit"),
+                    HumanMessage(content="cancel"),
+                ]
+            },
+            config,
+            durability="sync",
+        )
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 10)
+    finally:
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+    interrupted = await manager.agent.aget_state(config, subgraphs=True)
+    assert interrupted.values["context_compaction"] == original
+    empty = interrupted.tasks[0].state.values["context_compaction"]
+    assert empty["status"] == "complete" and empty["revision"] == 1
+    assert valid_empty_memory(empty, tid)
+    assert not valid_empty_memory(empty, "other")
+    for change in (
+        {"auto_compacted": True},
+        {"revision": -1},
+        {"messages": original["messages"]},
+        {"evidence": {"fake": 0}},
+        {"memory_digest": "bad"},
+    ):
+        assert not valid_empty_memory({**empty, **change}, tid)
+    await manager._close_checkpoint(tid)
+    restored = await manager.agent.aget_state(config)
+    assert not restored.next and restored.values["context_compaction"] == empty
+    assert restored.values["messages"][1].content == "short"
+    assert summary.calls == 1
+
+
 async def test_limits_queue_removal_and_delete_before_checkpoint(manager):
     manager.limits = manager.limits.model_copy(
         update={"max_active": 1, "max_queued_per_thread": 1}

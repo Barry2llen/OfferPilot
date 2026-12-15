@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from typing import override
 
@@ -65,7 +66,13 @@ class PipelineCompactor(Compactor):
             if isinstance(message, BaseMessage)
         )
         registry = bound_registry(request.tools)
-        snapshot = read_snapshot(request.runtime.state, raw_messages, registry)
+        if registry and registry.resources:
+            registry = await asyncio.to_thread(registry.for_request)
+            snapshot = await asyncio.to_thread(
+                read_snapshot, request.runtime.state, raw_messages, registry
+            )
+        else:
+            snapshot = read_snapshot(request.runtime.state, raw_messages, registry)
         entries, rebuilt = view_entries(raw_messages, snapshot, registry)
         if registry and rebuilt and not any(e.kind == "summary" for e in entries):
             snapshot = None
@@ -271,6 +278,7 @@ class PipelineCompactor(Compactor):
             auto_compacted=accepted_summary
             or bool(context.snapshot and context.snapshot["auto_compacted"]),
             auto_compacted_this_run=accepted_summary,
+            deleted_indexes=context.registry.deleted if context.registry else None,
             durable=durable_snapshot(context, raw_messages, status, accepted_summary)
             if context.registry
             else None,

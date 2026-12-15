@@ -14,6 +14,7 @@ from langchain_core.messages import BaseMessage, ToolMessage, messages_from_dict
 from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
 
+from agent.compaction.durable import valid_empty_memory
 from agent.interactions import (
     InteractionBroker,
     InteractionContext,
@@ -529,14 +530,7 @@ class ChatRunManager:
             if (
                 type(count) is int
                 and isinstance(origin, list)
-                and (
-                    count > 0
-                    or (
-                        count == 0
-                        and "revision" in candidate
-                        and candidate.get("status") == "pending_auto_compact"
-                    )
-                )
+                and (count > 0 or valid_empty_memory(candidate, tid))
                 and count <= min(len(origin), len(collected))
                 and origin[:count] == collected[:count]
             ):

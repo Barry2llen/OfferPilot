@@ -36,12 +36,14 @@ def context_tools(registry: SourceRegistry) -> list[BaseTool]:
             return encode({"error": "invalid_range"})
         try:
             scope = registry.authorization() if registry.files else set()
+            deleted = registry.deleted_indexes()
         except SQLAlchemyError:
             return encode({"error": "repository_unavailable"})
         sources = [
             s
             for s in registry.sources.values()
-            if (not kind or kind == s.kind)
+            if registry.resource_index(s.ref) not in deleted
+            and (not kind or kind == s.kind)
             and (not s.file_id or (s.file_id, s.mode) in scope)
         ]
         items = []
