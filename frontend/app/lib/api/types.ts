@@ -176,6 +176,7 @@ export interface ModelCapacity {
   uses_stale_cache: boolean;
   fallback_context_window_tokens: number | null;
   available_input_tokens: number | null;
+  trigger_input_tokens?: number | null;
   budget_error: string | null;
 }
 
@@ -327,6 +328,18 @@ export interface AIChatCommand {
   choice?: QueryChoice | null;
   note?: string | null;
 }
+
+export interface ChatContextResult {
+  thread_id: string;
+  changed: boolean;
+  available_input_tokens: number;
+  trigger_input_tokens: number;
+  before_tokens: number;
+  after_tokens: number;
+  revision: number;
+}
+
+export type ChatContextRequest = Pick<AIChatStreamRequest, "selection_id" | "thinking_override">;
 
 export interface AIChatStreamRequest {
   selection_id: number;

@@ -36,6 +36,8 @@ export interface ChatComposerPayload {
 interface ChatInputProps {
   onSend: (payload: ChatComposerPayload, onAccepted: () => void) => void;
   onStop: () => void;
+  onCompact?: () => boolean;
+  contextIndicator?: ReactNode;
   isStreaming: boolean;
   disabled: boolean;
   disabledMessage?: string;
@@ -54,6 +56,8 @@ const TEXTAREA_MAX_HEIGHT = 200;
 export default function ChatInput({
   onSend,
   onStop,
+  onCompact,
+  contextIndicator,
   isStreaming,
   disabled,
   disabledMessage,
@@ -162,6 +166,10 @@ export default function ChatInput({
       disabled ||
       submitting
     ) {
+      return;
+    }
+    if (trimmed === "/compact") {
+      if (onCompact?.()) setInput("");
       return;
     }
     onSend(
@@ -300,7 +308,7 @@ export default function ChatInput({
       />
 
       <div className="mx-auto w-full max-w-3xl">
-        <div className={`composer-surface ${multiline ? "is-multiline" : ""}`}>
+        <div className={`composer-surface relative ${multiline ? "is-multiline" : ""}`}>
           {hasDraftAttachments && (
             <div className="composer-attachments">
               {selectedLibraryFiles.map((file) => (
@@ -390,7 +398,8 @@ export default function ChatInput({
               className="composer-text disabled:opacity-60"
             />
 
-            <div className="composer-trailing">
+            <div className="composer-trailing relative pointer-coarse:static">
+              {contextIndicator}
               {trailing}
               {isStreaming && (
                 <button

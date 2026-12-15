@@ -7,6 +7,8 @@ import { useTranslation } from "react-i18next";
 import { modelSelectionsApi } from "@/app/lib/api/model-selections";
 import { useAppContext, useAppActions } from "@/app/lib/context/app-context";
 import { useChatStream } from "@/app/hooks/use-chat-stream";
+import { useContextUsage } from "@/app/hooks/use-context-usage";
+import ContextUsage from "@/app/components/chat/context-usage";
 import ChatArea from "@/app/components/chat/chat-area";
 import ChatHeader from "@/app/components/chat/chat-header";
 import ChatInput, {
@@ -37,6 +39,7 @@ export default function Home() {
     isStreaming,
     contextCompactionStatus,
     startChat,
+    compactContext,
     stopStream,
     runs,
     pendingInputs,
@@ -66,6 +69,11 @@ export default function Home() {
 
   const currentModel = models.find(
     (model) => model.id === state.currentModelSelection,
+  );
+  const context = useContextUsage(
+    state.currentThreadId, currentModel, thinkingOverride,
+    isStreaming || historyLoading || submitting || pendingInputs.length > 0,
+    messages.length, compactContext,
   );
   const threadModelMismatchMessage =
     state.currentThreadRequiresImageInput &&
@@ -287,8 +295,6 @@ export default function Home() {
           isStreaming={isStreaming}
           historyLoading={historyLoading}
           streamError={streamError}
-          contextCompactionStatus={contextCompactionStatus}
-          modelContextWindowWarning={modelContextWindowWarningMessage}
           threadModelMismatchMessage={threadModelMismatchMessage}
           hasNoModel={hasNoModel}
           hasConfiguredModels={models.length > 0}
@@ -311,17 +317,25 @@ export default function Home() {
           isStreaming={isStreaming}
           disabled={hasNoModel}
           disabledMessage={models.length ? t("appearance.chooseModel") : undefined}
-          submitting={submitting}
-          noticeMessage={
-            threadModelMismatchMessage ?? modelContextWindowWarningMessage
-          }
+          submitting={submitting || context.running}
+          onCompact={context.compact}
+          contextIndicator={context.visible && (
+            <ContextUsage {...context}
+              key={state.currentThreadId}
+              automatic={contextCompactionStatus}
+              warning={modelContextWindowWarningMessage}
+              budget={currentModel?.capacity?.available_input_tokens ?? 0}
+              trigger={currentModel?.capacity?.trigger_input_tokens ?? 0}
+            />
+          )}
+          noticeMessage={threadModelMismatchMessage}
           resetSignal={composerResetSignal}
           trailing={
             <ThinkingPicker
               model={currentModel}
               override={thinkingOverride}
               onChange={setThinkingOverride}
-              disabled={isStreaming}
+              disabled={isStreaming || context.running}
             />
           }
         />

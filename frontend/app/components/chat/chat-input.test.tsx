@@ -227,3 +227,24 @@ it("clears the draft and attachments and focuses the input when the reset signal
   expect(screen.queryByText("notes.txt")).toBeNull();
   expect(document.activeElement).toBe(input);
 });
+
+it("intercepts only /compact, retaining pending files and longer prompts", async () => {
+  await i18n.changeLanguage("en-US");
+  const onCompact = vi.fn(() => true);
+  const onSend = vi.fn();
+  const { container } = render(
+    <ToastProvider><ChatInput onCompact={onCompact} onSend={onSend} onStop={() => {}} isStreaming={false} disabled={false} /></ToastProvider>,
+  );
+  const file = new File(["content"], "pending.txt", { type: "text/plain" });
+  fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: " /compact  " } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(onCompact).toHaveBeenCalledTimes(1);
+  expect(onSend).not.toHaveBeenCalled();
+  expect(input.value).toBe("");
+  expect(screen.getByText("pending.txt")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "/compact please explain" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(onSend.mock.calls[0][0]).toMatchObject({ prompt: "/compact please explain", localFiles: [file] });
+});

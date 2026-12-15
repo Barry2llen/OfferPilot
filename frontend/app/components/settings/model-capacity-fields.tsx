@@ -69,6 +69,11 @@ export default function ModelCapacityFields({
                   )}
                 </dd>
               </dl>
+              {capacity.trigger_input_tokens != null && (
+                <p className="text-xs text-text-secondary">
+                  {t("chat.contextTrigger", { value: formatLocaleNumber(capacity.trigger_input_tokens) })}
+                </p>
+              )}
               {fallback != null && (
                 <p className="text-xs leading-relaxed text-text-muted">{t("settings.capacityFallback", { value: formatLocaleNumber(fallback) })}</p>
               )}

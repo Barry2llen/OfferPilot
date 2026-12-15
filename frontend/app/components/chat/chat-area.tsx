@@ -6,7 +6,6 @@ import ChatWelcome from "@/app/components/chat/chat-welcome";
 import Spinner from "@/app/components/ui/spinner";
 import type {
   ChatMessage as ChatMessageType,
-  ContextCompactionStatus,
 } from "@/app/lib/chat/types";
 
 const AUTO_SCROLL_THRESHOLD_PX = 48;
@@ -21,8 +20,6 @@ interface ChatAreaProps {
   isStreaming: boolean;
   historyLoading: boolean;
   streamError: string | null;
-  contextCompactionStatus: ContextCompactionStatus;
-  modelContextWindowWarning: string | null;
   threadModelMismatchMessage: string | null;
   hasNoModel: boolean;
   hasConfiguredModels?: boolean;
@@ -38,8 +35,6 @@ export default function ChatArea({
   isStreaming,
   historyLoading,
   streamError,
-  contextCompactionStatus,
-  modelContextWindowWarning,
   threadModelMismatchMessage,
   hasNoModel,
   hasConfiguredModels,
@@ -67,9 +62,7 @@ export default function ChatArea({
   const hasAnyMessages =
     messages.length > 0 ||
     liveMessages.length > 0 ||
-    isStreaming ||
-    contextCompactionStatus !== "idle" ||
-    Boolean(modelContextWindowWarning);
+    isStreaming;
 
   useEffect(() => {
     if (isAutoScrollEnabled) {
@@ -83,9 +76,24 @@ export default function ChatArea({
     liveMessages,
     isStreaming,
     streamError,
-    contextCompactionStatus,
     isAutoScrollEnabled,
   ]);
+
+  // A draft, attachment or line wrap can resize the composer without
+  // changing the message list. Keep the bottom anchored only for readers there.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !isAutoScrollEnabled || typeof ResizeObserver === "undefined") return;
+    let previousHeight = container.clientHeight;
+    const observer = new ResizeObserver(() => {
+      if (container.clientHeight !== previousHeight) {
+        previousHeight = container.clientHeight;
+        container.scrollTop = container.scrollHeight;
+      }
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [isAutoScrollEnabled]);
 
   const handleScroll = () => {
     if (!containerRef.current) return;
@@ -138,36 +146,6 @@ export default function ChatArea({
           </div>
         ) : (
           <div>
-            {modelContextWindowWarning && (
-              <div
-                className="mb-4 rounded-2xl bg-warning-bg px-4 py-3 text-sm text-warning-text"
-                role="alert"
-                aria-live="polite"
-              >
-                {modelContextWindowWarning}
-              </div>
-            )}
-
-            {contextCompactionStatus !== "idle" && (
-              <div
-                className={`mb-4 rounded-2xl px-4 py-3 text-sm ${
-                  contextCompactionStatus === "failed"
-                    ? "bg-error-bg text-error-text"
-                    : contextCompactionStatus === "running"
-                      ? "bg-primary-50 text-primary-700"
-                      : "bg-success-bg text-success-text"
-                }`}
-                role="status"
-                aria-live="polite"
-              >
-                {contextCompactionStatus === "running"
-                  ? t("chat.contextCompacting")
-                  : contextCompactionStatus === "failed"
-                    ? t("chat.contextCompactionFailed")
-                    : t("chat.contextCompacted")}
-              </div>
-            )}
-
             {messages.map((msg, index) => (
               <ChatMessage key={getMessageKey(msg, index)} message={msg} />
             ))}

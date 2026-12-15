@@ -7,6 +7,7 @@ import type {
   AIChatCommand,
   AIChatHistoryMessage,
   ChatRun,
+  ChatContextRequest,
   PendingInput,
   ConnectionState,
   InputAnswer,
@@ -66,6 +67,7 @@ export function useChatStream() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submitRef = useRef(false);
+  const compactingThreads = useRef(new Set<string>());
   const wakeRef = useRef<(() => void) | null>(null);
   const rafRef = useRef<number | null>(null);
   const activeRef = useRef<ChatRun | null>(null);
@@ -464,6 +466,22 @@ export function useChatStream() {
     bumpChatHistoryVersion,
   ]);
 
+  const compactContext = useCallback(async (threadId: string, body: ChatContextRequest) => {
+    if (threadRef.current !== threadId || compactingThreads.current.has(threadId) || submitRef.current || runsRef.current.some((run) => !terminal(run))) {
+      throw new Error(tRef.current("chat.contextBusy"));
+    }
+    compactingThreads.current.add(threadId);
+    try {
+      const result = await aiChatApi.compact(threadId, body);
+      if (result.changed && result.thread_id === threadRef.current) {
+        bumpChatHistoryVersion();
+      }
+      return result;
+    } finally {
+      compactingThreads.current.delete(threadId);
+    }
+  }, [bumpChatHistoryVersion]);
+
   const startChat = useCallback(
     async (
       selectionId: number,
@@ -472,7 +490,7 @@ export function useChatStream() {
       command?: AIChatCommand,
       options?: ChatStartOptions,
     ) => {
-      if (submitRef.current) return;
+      if (submitRef.current || (threadId && compactingThreads.current.has(threadId))) return;
       submitRef.current = true;
       setSubmitting(true);
       setActionError(null);
@@ -590,6 +608,7 @@ export function useChatStream() {
     submitting,
     historyLoading,
     startChat,
+    compactContext,
     stopStream,
     answerInput,
     cancelRun,

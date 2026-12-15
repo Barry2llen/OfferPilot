@@ -46,7 +46,6 @@ function view({ historyLoading = false, pending = false, pendingInputRef }: {
         <ChatArea messages={[]} liveMessages={[]} isStreaming={pending}
           activityKey={pending ? pendingInput.request_id : undefined} pendingInputRef={pendingInputRef}
           historyLoading={historyLoading} streamError={pending ? null : "Submission failed"}
-          contextCompactionStatus="idle" modelContextWindowWarning={null}
           threadModelMismatchMessage={null} hasNoModel={false} onPrompt={() => {}}>
           <ChatRunPanel runs={pending ? [] : [failedRun]} inputs={pending ? [pendingInput] : []}
             pendingInputRef={pendingInputRef} connectionState="reconnecting" onAnswer={async () => {}}

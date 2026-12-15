@@ -2,6 +2,8 @@ import { apiRequest, apiUrl } from "./client";
 import { openSse, type SseEvent, type SseRequestOptions } from "./sse";
 import type {
   ChatRun,
+  ChatContextRequest,
+  ChatContextResult,
   InputAnswer,
   AIChatHistoryListResponse,
   AIChatHistoryDetailResponse,
@@ -10,6 +12,14 @@ import type {
 } from "./types";
 
 export const aiChatApi = {
+  estimateContext: (threadId: string, body: ChatContextRequest, signal: AbortSignal) =>
+    apiRequest<ChatContextResult>(`/ai/chats/${encodeURIComponent(threadId)}/context`, {
+      method: "POST", body: JSON.stringify(body), signal,
+    }),
+  compact: (threadId: string, body: ChatContextRequest) =>
+    apiRequest<ChatContextResult>(`/ai/chats/${encodeURIComponent(threadId)}/compact`, {
+      method: "POST", body: JSON.stringify(body),
+    }),
   createRun: (body: AIChatStreamRequest | FormData, key: string) =>
     apiRequest<ChatRun>("/ai/chat/runs", {
       method: "POST",
