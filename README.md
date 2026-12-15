@@ -241,12 +241,15 @@ Backend configuration is documented in `backend/config.example.yaml`:
   are disabled when it is absent.
 - `web_search`, `model_call_retry_attempts`,
   `graph_recursion_limit`, `context_compaction`, and `debug`: configure Agent
-  tools, retries, LangGraph recursion limits, layered model-context compaction,
-  and debugging. The context compaction block is optional and uses validated
-  defaults when omitted. Supervisor auto-compaction can follow the current
-  conversation model or use the model selected in Model Settings. The starting
-  trigger and target are 80% and 60% of the hard input limit. Summaries receive
-  up to 4,000 generation tokens per request, subject to the remaining budget.
+  tools, retries, LangGraph recursion limits, context compaction and debugging.
+  Supervisor pauses at 90% of its usable input budget by default. It builds
+  one replacement handoff from the previous handoff and all uncovered messages.
+  The strict target uses 20% of the actual request or fixed overhead plus
+  2,000 tokens, whichever is larger. Choose an independent summary model in
+  settings or leave it unset to follow the conversation model.
+  Hover over the ring beside thinking intensity (focus it with Tab or tap on
+  mobile) and choose **Compact now**, or send `/compact` alone. The operation
+  preserves the original history, draft attachments and completed work.
   Model Settings shows shared and independent limits, their sources, and the
   effective budget for each connection and model. The backend adds the nullable
   override and discovery columns to existing SQLite and PostgreSQL databases at startup.

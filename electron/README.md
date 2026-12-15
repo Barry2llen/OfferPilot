@@ -209,7 +209,11 @@ capacity, and the fallback settings continue to come from `config.yaml`.
 OpenAI Compatible connections on the default local Ollama port use
 `max_tokens`. For a custom endpoint, select the server's Chat Completions
 limit field with `chat_completions_output_limit_field` in Advanced Request Settings.
-[Supervisor context compaction](../backend/docs/context-compaction.md)
+The packaged client uses the same blocking handoff and chat endpoints as the web app.
+Hover over the context ring beside thinking intensity or focus it with Tab to see
+the input estimate and **Compact now**. Sending `/compact` alone has the same effect.
+Older YAML loads without rewriting the user's file. Review the 90% trigger and
+adaptive summary allowance in [Supervisor context compaction](../backend/docs/context-compaction.md).
 
 Application-owned terminal output and new logs use UTF-8. Python development,
 packaged and build processes receive `PYTHONUTF8=1`,

@@ -1,25 +1,42 @@
 # Supervisor context compaction
 
-## Round 5 validation
+Supervisor keeps the raw messages, exchanges, artifacts and files. The history API
+always reads the full conversation. Only the input prepared for inference changes.
+See [evaluation and regression evidence](context-evaluation.md) for the original
+Flash/Luna observations and the separate offline handoff results.
 
-See [evaluation procedure, costs, failures and acceptance results](context-evaluation.md).
-The standard estimator converts tool schemas once per preparation. Custom counters
-still receive the original tools and ModelCallGraph recounts the live request.
-The converted schemas never enter a checkpoint. The synchronous saver serializes
-each header and metadata object once, as the asynchronous saver already does.
+## Using manual compaction
 
-For a verified v2 update, the prompt specifies an empty migration array instead
-of the legacy disposition rules. New summaries and legacy upgrades retain the
-original migration instructions. A malformed revocation can receive a field-specific
-hint on the second attempt. The same history, schema validation, output ceiling
-and preflight still apply. No application settings changed.
+Hover over the ring beside thinking intensity, use Tab to focus it, or tap on touch
+screens. Its dialog shows the estimated input, hard budget, automatic trigger and
+**Compact now**. Move into the dialog to use the button. Escape returns focus to
+the ring. A successful operation shows both token estimates and the percentage
+released. Sending `/compact` alone (surrounding whitespace allowed) runs the same
+operation. Extra text is ordinary chat. Files stay in the draft. A button press
+also leaves draft text intact.
 
-If a recognized attachment span lacks its thread and mode grant, preparation
-blocks before a fallback can send the original blocks. Non-summary requests
-also compare the file grants after final counting. Accepted summaries continue
-to use the existing full history and grant check.
+The following endpoints accept a JSON body such as `{"selection_id":1}`. The optional
+`thinking_override` follows the chat request. The app uses the active locale for errors.
 
-Supervisor keeps raw messages and tool artifacts in the conversation checkpoint. It prepares a separate model view before each inference. The history API continues to read the raw messages. In retrieval-enabled Supervisor runs, the existing sidecar holds accepted memory and its coverage. Prepared requests exist only for the current inference. There is no new table, public message type, HTTP field or SSE event.
+| POST endpoint | Effect |
+| --- | --- |
+| `/ai/chats/{thread_id}/context` | Estimate the selected model's current input without generating or persisting anything. Both token counts match. |
+| `/ai/chats/{thread_id}/compact` | Read committed state, bypass only the trigger, and save an accepted replacement. Does not enqueue, answer, resume a past run or append a chat message. |
+
+Example committed result (token values are illustrative)
+
+```json
+{"thread_id":"example","changed":true,"before_tokens":90000,"after_tokens":17520,"revision":3,"available_input_tokens":98000,"trigger_input_tokens":88200}
+```
+
+An empty history, no eligible messages or no saving can return `changed=false` without
+advancing the revision. Generation errors are retryable errors. The scheduler reserves
+the thread across selection, preparation and commit. Pending admissions, active or
+queued runs, input waits, deletion and other manual compactions conflict with the
+operation (409). Other threads can proceed. Unknown selections or conversations give
+404, invalid bodies 422, and preparation failures 503. A terminal failed run can be
+compacted independently. An interrupted subgraph is closed without replay before
+manual recovery. An unfinished operation is marked as an unknown outcome.
 
 ## Model capacity and database upgrade
 
@@ -37,20 +54,113 @@ SQLite and PostgreSQL add the nullable columns at backend startup. Existing rows
 
 ## Input and summary budgets
 
-The hard input limit B is the smallest applicable ceiling minus safety margin M. A shared window C contributes `C − R`, where R is the per-request output reserve. An independent input limit contributes I directly. For known separate budgets with only I, B is `I − M`. If no input capacity is usable or the API's semantics are unknown, a marked global shared ceiling protects the estimate. The default shared fallback is 128,000, the configured main output reserve is 20,000, and the safety margin is 10,000. The trigger H and target L default to 80% and 60% of B, with `0 < L < H < B`.
+The hard input limit B is the smallest applicable ceiling minus safety margin M. A shared window C contributes `C − R`, where R is the per-request output reserve. An independent input limit contributes I directly. For known separate budgets with only I, B is `I − M`. If no input capacity is usable or the API's semantics are unknown, a marked global shared ceiling protects the estimate. The default shared fallback is 128,000, the configured main output reserve is 20,000, and the safety margin is 10,000.
 
-Supervisor freezes the resolved connection, capacity and output settings during preparation. An explicit output limit is checked against the selected API and known model capability. Anthropic's adapter keeps its existing default limit within any known capability. Other adapters send a limit based on the configured reserve when the model's output limit is known. With unknown output capacity, main requests use the provider's default and estimate input using the configured reserve. The main reserve is the larger of that configured reserve and any known request output limit. The summary model uses its own capacity and one planned output limit capped by `summary_max_tokens`, which defaults to 4,000.
+Before **each** inference, including after tools, resolve the model, current tools
+and prompts, validate complete tool exchanges, rebuild the view and apply useful
+deterministic reductions. Count the entire resulting request, including message
+framing and tool definitions. This gives T. The estimator uses roughly one token
+per three UTF-8 bytes of serialized text and 2,048 per image. Provider usage can
+differ. Usage counters and window size never substitute for T.
+
+* H defaults to floor(0.90 × B). Below H inference proceeds after validation.
+  At or above H the graph must compact successfully before inference.
+  A pending failure always goes through the same fresh calculation.
+* P is the actual input with an empty handoff, including all permanent instructions,
+  tool schemas, the file manifest and the exact wrapper once. S defaults to 2,000.
+* L = max(T / 5, P + S). Freeze T, H, P and L for both attempts. Accept only
+  `T_after < min(T, L, H)` and `T_after <= B`. The largest integer allowed is
+  `min(T - 1, H - 1, max((T - 1) // 5, P + S - 1))`. For T of 90,000 with P of
+  3,000 and B of 98,000, 17,999 passes and 18,000 fails. At T of 90,001,
+  18,000 passes. S never forces the model to fill the space.
+* The output ceiling uses linear interpolation rounded down between the anchors
+  below and stays constant beyond the endpoints. It is further capped by the
+  strict remaining space, optional configuration, provider capability, explicit
+  selection limits and the summary model's own input/output constraints.
+  A numerical thinking budget must leave space for visible text.
+
+| T, thousands | 16 | 32 | 64 | 128 | 256 | 512 | 1,000 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Generation ceiling, thousands | 2 | 4 | 6 | 8 | 12 | 16 | 24 |
+
+Supervisor freezes the resolved connection, capacity and output settings during preparation. An explicit output limit is checked against the selected API and known model capability. Anthropic's adapter keeps its existing default limit within any known capability. Other adapters send a limit based on the configured reserve when the model's output limit is known. With unknown output capacity, main requests use the provider's default and estimate input using the configured reserve. The main reserve is the larger of that configured reserve and any known request output limit.
+
+The summary model follows the current model unless a saved independent selection
+is available. The summary request uses plain text with no business tools, schema,
+JSON mode, inherited streaming callbacks or SDK retries. Each attempt preflights
+the actual instructions, manifest, serialized batch, repair hint, output allowance
+and safety margin against the summary model. The planner can shrink the allowance
+to fit a shared window. Insufficient fixed room or insufficient capacity for the
+single batch blocks generation before the provider call.
 
 The native wire fields are `max_completion_tokens` for OpenAI Chat Completions, `max_output_tokens` for Responses, `max_tokens` for DeepSeek and Anthropic, and `generationConfig.maxOutputTokens` for Gemini. Anthropic manual thinking also needs room for the configured thinking budget. OpenAI Compatible connections use `max_tokens` on the default local Ollama port 11434 and `max_completion_tokens` on other Chat Completions endpoints. Set `chat_completions_output_limit_field` in Advanced Request Settings to select either field for a custom endpoint. Responses continues to use `max_output_tokens`. [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/completions/methods/create) · [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) · [Ollama compatibility](https://docs.ollama.com/api/openai-compatibility) · [DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/) · [Anthropic thinking](https://platform.claude.com/docs/en/build-with-claude/extended-thinking)
 
+## Handoff and recovery
+
+[The prompt](../agent/compaction/summary_input.py) asks for a self-contained handoff
+in the conversation language. XML headings are suggestions. The runtime stores
+visible output verbatim and never parses its tags. It asks for current requirements,
+withdrawals, facts and uncertainties, decisions, attachment notes, completed work,
+failures and the latest unanswered request. The model receives the last handoff
+once, followed by every uncovered record in order with call IDs, results and
+retrieval handles. The first batch covers all ordinary messages. A tool page or
+the newest user request can be covered immediately. No recent-turn protection,
+priority scores, incremental patches, background jobs or multiple batches are used.
+
+Raw system and developer messages, configured instructions and tools remain
+available. A single untrusted data block carries the program-built manifest and
+the handoff, followed by uncovered messages. The wrapper directs the main model to
+continue unanswered work and respect later requests. Control flow stays in the
+graph. No continuation turn is written. Only application-managed state could be
+added to the permanent part. Ordinary mentions of plans have no special meaning.
+
+Blank text, explicit truncation or an over-target result can receive one targeted
+repair using the same history. A provider exception stops immediately. The graph
+recounts the final view with live tools. Failure blocks the main call, preserving
+the previous accepted coverage and revision. Interactive callers can retry or
+terminate. SSE `context_compaction` uses `started`, `completed` and `failed`.
+The scheduler uses synchronous checkpoint durability and publishes completion
+after the child commit. Summary text and reasoning do not enter chat events.
+
+[Version 3](../agent/compaction/durable.py) records the string, exclusive raw
+prefix boundary, IDs, revision, status, history digest, deletion set and handoff
+digest in the existing checkpoint channel. One accepted replacement advances
+revision once. Branches, changed content or resource bindings invalidate coverage.
+The saver compares the locked parent with the namespace head for versioned loop and
+update writes. Manual updates pin the read checkpoint. Late generations are checked
+against the parent thread. On cancellation, recovery can adopt a committed child
+whose prefix matches the collected raw history, including an explicit empty marker.
+Prepared requests, indexes and model clients are runtime-only. There is no new table.
+
+Older nine-field and TaskMemory v2 snapshots, including retained exceptions and
+pending markers, rebuild from all raw messages. No model-generated migration
+records are needed. This can require a larger summary model for a long first
+migration. A failed migration leaves the old snapshot in place. Empty and pending
+states never authorize inference over the trigger.
+
+## Configuration migration
+
+The backend does not modify a local YAML file. See [the example](../config.example.yaml).
+
+| Setting | Behavior |
+| --- | --- |
+| `trigger_input_ratio` | Defaults to 0.90. With old `keep_recent_turns` or `target_input_ratio` keys, 0.80 is treated as the old default. Other custom triggers remain. Remove old keys to explicitly retain 0.80. |
+| `target_input_ratio` | Ignored, including custom values. The former fraction of B has no direct equivalent. The new relative bound uses T. |
+| `keep_recent_turns` | Ignored. All ordinary messages can be summarized. |
+| `summary_base_tokens` | Positive integer S. Defaults to 2,000. |
+| `summary_token_cap` | Optional positive integer. Default null uses the adaptive ceiling. |
+| `summary_max_tokens` | Old 4,000 default is retired. Other explicit values migrate to the cap unless the new key is set. To keep 4,000 explicitly, set `summary_token_cap: 4000`. |
+
 ## Thread evidence and retrieval
 
-The application supplies the database to SupervisorAgent. When compaction is enabled and the graph has a thread ID, Supervisor validates or extends a SourceRegistry in a worker thread from the raw checkpoint messages. The two StructuredTool instances close over that registry for one prepared request. ModelCallGraph counts their schemas with the other tools and freezes the same tools for execution. The pipeline requires both bound tools on the same registry before it releases unique text. An independent graph without this dependency retains the legacy compaction contract.
+[RegistryCache](../agent/compaction/index.py) is bounded per Supervisor and database.
+It checks the immutable signature of the cached prefix before appending. Live grants
+and resource deletions are checked again after generation and before using a view.
 
 [SourceRegistry](../agent/compaction/sources.py) derives an opaque reference from the thread, stable message ID (position for ID-less legacy data), kind, label, content hash and applicable record ID. The version is a full SHA-256 of the returned source before slicing. A checkpoint prefix digest detects changed content, attachment associations and copied threads. When the digest fails, the pipeline rebuilds from raw history. Runtime configuration, system prompts, hidden reasoning, error results and values matching credential patterns are excluded from the index. Pattern matching cannot guarantee redaction of arbitrary secrets in free text.
 
 * User and assistant entries contain visible text. Legacy attachment messages contribute only a saved display prompt to the user index. Successful query answers have user references in addition to the original tool result. The question and offered options remain separate artifacts. Calls contain tool arguments. Successful result text and JSON-serializable artifacts have separate references. Retrieval outputs do not create an expanding index of copies.
-* An attachment uses the exact injected text block, including its header. File IDs, names and injection modes come from the trusted ingestion layout. Later references point back to the corresponding injected version. Listing and reading require a thread-file association. The image file locator exposes metadata only.
+* An attachment uses the exact injected text block, including its header. File IDs, names and injection modes come from the trusted ingestion layout. Later references point back to the corresponding injected version. Listing and reading require a thread-file association. OCR uses the same text paging path. A `file` entry identifies image pages. The independent XML manifest escapes names and deduplicates by stable ID in order of first appearance.
 * A parsed analysis artifact anchors a resume or JD reference to a specific operation. Reading compares the repository projection (raw text and sections or JD result) with the historical artifact. A match returns the verified projection. A changed projection returns the historical bytes with origin `checkpoint_artifact_record_changed`. A missing row produces `deleted`. The business projection, its tool result, serialized artifact and matching call share the same deletion policy. Source listings omit these aliases. Prepared requests suppress the deleted arguments and use an explicit error result for the operation and its historical read pages. Sibling calls remain independently accessible. The original chat and checkpoint artifacts remain intact. This does not erase independent user messages or prose already written by the assistant. A record ID alone grants no access.
 
 [Retrieval tools](../agent/compaction/retrieval.py) accept no thread ID, file path, URL or arbitrary database selector. Each JSON response is capped at 1,024 estimated content tokens. Framing, call arguments and parallel results still count toward B.
@@ -58,58 +168,20 @@ The application supplies the database to SupervisorAgent. When compaction is ena
 * `list_context_sources(kind="", offset=0, limit=8)` returns up to 20 entries in checkpoint order. Kinds are `user`, `assistant`, `call`, `result`, `artifact`, `attachment`, `file`, `resume` and `jd`. Continue with the returned item offset and same filter.
 * `read_context_source(ref, offset=0, limit=2000, keyword="", field="", version="")` reads a character range of the saved content or a top-level JSON field. Literal matching starts at offset. The response gives the actual offset, length, version, origin, untrusted fragment, omission flag and next offset. Continue without the keyword and keep the same field. A null next offset means the end of the selected content. A nonzero start still means some text was omitted. Unknown and unauthorized references share an error to avoid disclosing existence. A mismatched requested version yields `version_mismatch`.
 
-## Task memory and retained evidence
+For an image, use `list_context_sources(kind="file")` followed by
+`read_context_source(ref=..., offset=0)`. Offset selects a single zero-based
+page. A vision model gets the actual authorized image block on its next inference.
+The temporary page counts toward T and is eligible for immediate compaction.
+Tool history contains a handle, never a copy of the pixels. A text-only selection
+gets `vision_model_required` for an image read. Earlier recognized pictures can be
+represented by handles when switching models. Initial uploads still use the chat
+file service's native image or OCR path. Missing grants or ambiguous old attachment
+layouts block unsafe raw fallback. A summary records known uses and conclusions
+only. Original files, OCR, image bytes and full documents stay out of the manifest.
 
-[TaskMemory](../agent/compaction/memory.py) uses version 2 and a 320-character goal. Active constraints, grounded facts, decisions and open tasks have limits of 12, 16, 10 and 10 items. Each item contains up to 320 characters, an origin and one to six evidence refs. Each constraint has a stable ID derived from its origin, primary ref and text. Up to four prior constraint IDs may appear in its `supersedes` list. Each prior ID must remain active, appear in one replacement's `supersedes`, or have one explicit `revoked_constraints` record with its ID and a ref. Replacements and revocations require later user evidence from newly eligible history, including successful query answers. Omitted or conflicting dispositions reject the candidate. Revocations are bounded to 12 per update and cleared from the next summary input. Earlier v2 items receive IDs on read. Ambiguous source-level replacement links are discarded during conversion. The resource list holds up to 20 refs. The complete object must fit the planned output quota. The model receives prior memory and newly eligible history with program-generated allowed refs. The candidate replaces the previous state after validation. During migration, the old nine-field summary stays an unverified hint. The planner includes the missing raw prefix records with their own refs in the summary preflight. Each old constraint needs its own evidence-backed disposition, including when all requirements were revoked. If migration cannot fit or fails validation, the old view remains available under the same soft and hard limits.
-
-Origins distinguish explicit user statements, resume evidence, JD requirements, external results, suggestions and uncertainty. The first ref supplies the primary source. User items associated with attachments include matching file evidence. Suggestions and uncertain claims cannot enter grounded facts under those labels. This verifies provenance and structure. Verifying meaning, detecting every revocation and selecting which tasks remain open still require model judgment.
-
-Current user text, system instructions, unique images, OCR payloads, mixed-media messages and ambiguous layouts stay protected. Exact duplicate payloads may share a retained copy. Historical text-only spans can be replaced by their visible user request and file-specific read handles. This reads checkpoint injections without reopening or reprocessing the file. No image reconstruction is attempted. Historical analysis and tool results use explicit omission notices, key fields, previews and real refs within the smaller of 1,200 characters and the configured tool limit. When the notice cannot fit, the deterministic layer leaves the result intact.
-
-The newest complete exchange containing a retrieval result is mandatory for the next inference. After the next reply it is eligible for ordinary summarization. A request that cannot fit with mandatory evidence still blocks at B. Recent turns retain their existing priority. The protocol checker rejects unmatched, duplicated or unfinished calls.
-
-## Retry and recovery
-
-After deterministic rewrites, Supervisor starts proactive summarization at H. It first tries to fit the retained messages, system prompts, tool schemas, and minimal wrapped memory within L. It releases older optional groups first. When L cannot be reached, the planner tries B before calling the model. Each plan also fits the summary model's instructions, history, schema and output allowance within that model's budget.
-
-Normal generation, emergency generation and repair share two generation attempts. Both attempts use the same output limit and repeat the summary input preflight. Supervisor accepts the first valid candidate that passes the assembled input and tool protocol checks. An accepted result above L logs `target_unmet`. A soft failure preserves the previously verified view and logs `soft_degraded`. A hard failure blocks inference and writes or preserves a pending sidecar. A pending view containing only protected content and optionally a previously accepted summary can resume once it fits the current budget.
-
-The prepared model selection, prompts, tools and final messages are held in a runtime-only graph channel. Automatic model retries reuse the checked request. An interactive retry or a restored checkpoint resolves settings and checks the request again. Supervisor validates new tool calls before recording replies for run recovery. In legacy replies, it removes identifiable rejected calls from the model view, including OpenAI Responses content blocks and replay metadata. The view keeps other assistant content and complete exchanges. Ambiguous tool exchanges still block inference. Supervisor checks the assembled view before accepting a summary and emitting its completion event. Legacy sidecars remain readable. The view is rebuilt from raw messages if an old sidecar discarded required evidence or contains a recognizable legacy placeholder for a large tool result.
-
-## Estimation and scope
-
-The counter estimates one token per three UTF-8 bytes of serialized text and schemas, adds message framing, and allows 2,048 tokens per image. The estimate includes legacy Responses reasoning, tool outputs, refusals and function call identifiers that the adapter can replay. Tokenizers, provider framing, and image preprocessing vary by provider and model. The configured safety margin leaves room for estimation error. An oversized summary input fails preflight for its own model. The implementation sends one history batch per attempt. Cross-conversation memory and staged summarization remain out of scope.
-
-
-## Round 3 regression measurement
-
-Run `uv run --frozen pytest -q -s tests/unit/test_context_retrieval.py` and inspect `PAGE_METRICS`. The test uses deterministic model replies, a real Supervisor, database checkpoints, an uploaded text file, and a tool returning a long result and artifact. It measures serialized inputs with the production counter. It adds the same frozen schema cost to the raw prefix for comparison.
-
-With B = 5,500, the prefix through the first business tool result measured 22,503 tokens before assembly and 1,299 after. The maximum of 14 main requests was 3,758. One list, one keyword read and nine attachment reads added 7,576 estimated response-content tokens in total. The two retrieval schemas added 306 tokens per request. Three summary generations were needed across the complete run. The response-content total counts each page once, excluding call arguments, repeated context and summary-model requests. These estimates are not provider usage or a billing comparison.
-
-## Round 4 lifecycle
-
-* **Raw history** lives in the LangGraph messages channel. Tools and the history API see the original content, file layout and artifacts. The compactor never edits these messages.
-* **Durable memory** uses the existing context_compaction channel. [durable.py](../agent/compaction/durable.py) stores one marked TaskMemory message in the legacy messages slot for compatibility, with no rendered tail, attachment bodies or rewritten tool results. A pending operation before the first acceptance has an empty slot. The source_message_count is an exclusive prefix boundary. Every raw position below it is covered except retained_indexes. For example, a boundary of 3 and retained_indexes of [1] covers 0 and 2. The later suffix is always assembled from raw history. Evidence maps each cited ref to its original raw position and versions stores its SHA-256. A read page points to its original evidence. The chain includes the thread, ordered message serialization (role, ID, text, metadata, calls, results and artifacts), source associations and file bindings. A second digest binds the memory content, revision and exceptions to the prefix. These detect divergence, not malicious database tampering.
-* **Prepared context** is assembled by [views.py](../agent/compaction/views.py), the deterministic layers and ModelCallGraph. Model settings, system prompts, tools, budgets and recent protection are resolved again. A model change alone does not advance revision. Old sidecars with positional data use it. Older ID-less records require an unambiguous raw match, otherwise preparation starts from raw history. Legacy digests are checked with their original algorithm before upgrading. Edits predating the first strong fingerprint cannot be detected retrospectively in fields the old algorithm omitted. Standalone graphs without retrieval preserve the nine-field compatibility path.
-
-Generation updates a private candidate. Validation covers structure, evidence, constraint IDs, output allowance, protocol groups, final assembled tokens, current history, grants and parent generation. Only acceptance increments revision. The graph writes one sidecar update, with no candidate channel. On failure the prior memory and boundary remain unchanged for valid history. Hard failure sets pending status. Cancellation before commit leaves the previous checkpoint intact. Recovery can adopt a committed child sidecar after matching the raw prefix. An empty committed sidecar can explicitly invalidate an older parent summary. Recovery accepts both complete and pending empty states after validating the thread digest, memory digest, revision, zero coverage, empty evidence and absence of a summary. The chat scheduler uses synchronous LangGraph durability so the success event follows the child commit. DatabaseCheckpointer checks for a newer parent before accepting a late generation. Loop writes of versioned memory lock the parent and compare the namespace head within the checkpoint and blob transaction. Explicit input and fork checkpoints keep their existing semantics. A branch with a different thread or mismatched digest must re-establish coverage.
-
-### Index and migration
-
-[RegistryCache](../agent/compaction/index.py) is local to a Supervisor and database. Its LRU holds up to 32 threads and 64 MiB of serialized message input in total. This is a payload budget, not a Python heap limit. Larger histories bypass caching. Mutable LangChain messages require a structural prefix comparison even on hits. Immutable strings are shared, and equal source payloads share text by version. Append copies index containers for isolation and only extracts, serializes and hashes new records, carrying forward attachment bindings. Prefix comparison and shallow container copies are linear in history size. A mismatch, deletion, changed file grant or eviction forces a full rebuild. Listing and reading recheck file permissions, including injection mode. Analysis bindings use the resource kind and repository key. Existence checks fetch keys in batches of at most 500 on a worker thread. Cached indexes retain the historical binding, never the decision that the row is still live. Memory reuse and candidate validation reject deleted refs. Request preparation compares the deletion set again after the final token count so a deletion during generation blocks that request. Record reads still compare repository projections. Runtime tools, index objects and model clients are never in the sidecar.
-
-A nine-field summary stays an unverified hint. [summary_input.py](../agent/compaction/summary_input.py) recovers the missing raw positions, uses attachment handles and applies the existing tool preview policy. [TaskMemory](../agent/compaction/memory.py) allows at most 24 migration records with up to six refs each. Every zero-based legacy constraint index must occur exactly once. The first ref must come from recovered evidence. Kept and replaced entries point to active constraints, unconfirmed entries to uncertain open tasks, and revoked entries to -1. Replacement and revocation require later user evidence. These records count against the output and main budgets. They are removed from the next summary input after migration. Completeness and reference legality are programmatic checks. The interpretation of a revocation still depends on the summary model.
-
-At most two generation attempts share one history input, including repair. Each has its own preflight against the selected summary model. No model switch, batch splitting or silent history deletion occurs. When over capacity the existing soft path logs the reason and continues with the checked view if allowed. The blocking path recommends a larger summary model in the request locale.
-
-### Round 4 regression measurement
-
-Run `uv run --frozen pytest -qs tests/unit/test_context_lifecycle.py tests/unit/test_context_retrieval.py`. INDEX_METRICS compares 16 successive prefixes of a synthetic conversation with a 12,000-character result and a 12,000-character artifact per exchange. Both paths must match in source IDs, versions, ordering, file associations and prefix hashes. Byte and message counts measure newly indexed data, excluding structural comparisons. Timings include the prefix checks and depend on host load.
-
-| Strategy | Full builds | Appends | Indexed messages | Input bytes | Sample elapsed |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Rebuild each prefix | 16 | 0 | 288 | 3,317,375 | 505.96 ms |
-| Reuse index | 1 | 15 | 33 | 390,200 | 62.89 ms |
-
-MEMORY_METRICS uses the production counter and a 5,000-token hard limit. Revision 1 reduced 6,696 tokens to 461. A failed update left the same coverage pending. Recovery committed revision 2 at 472 tokens from 7,154. The real Supervisor paging test still measured 22,503 to 1,299 tokens through the first tool result and a maximum of 3,758 across 14 requests. These are local fake-model estimates. Logs report counts, byte volume, elapsed time, revision and token estimates without evidence text.
+The request layer preserves explicit previews for large retrievable results and
+validates complete parallel exchanges. Three repetitions of an identical retrieval
+exchange or a cycle of up to four exchanges in one turn block further inference.
+The same check includes business arguments and results when an accepted handoff
+immediately fills again. New pages, changed work and new user turns permit progress.
+The safeguard imposes no lifetime limit on successful handoffs.
