@@ -11,6 +11,7 @@ from utils.chat_attachment_content import (
     attachment_content,
 )
 
+from ..errors import ContextCompactionError
 from ..models import CompactedMessage, CompactionAction, CompactionContext
 
 
@@ -21,10 +22,17 @@ class HistoricalAttachmentCompactor:
         self.enabled = enabled
 
     async def apply(self, context: CompactionContext) -> CompactionContext:
-        if not self.enabled:
+        vision = bool(
+            getattr(
+                context.request.runtime.state.get("model"),
+                "supports_image_input",
+                False,
+            )
+        )
+        if not self.enabled and (vision or not context.registry):
             return context
 
-        # Prefer the newest copy, which is kept in full even if the summary layer runs.
+        # Preserve first use on capable models. Previous injections have stable read handles.
         retained: dict[tuple[str, str], list[list[str | dict]]] = {}
         actions: list[CompactionAction] = []
         rewritten: list[CompactedMessage] = []
@@ -32,7 +40,9 @@ class HistoricalAttachmentCompactor:
             (
                 e
                 for e in reversed(context.entries)
-                if e.kind != "summary" and isinstance(e.rendered, HumanMessage)
+                if e.kind != "summary"
+                and e.sources
+                and isinstance(e.rendered, HumanMessage)
             ),
             None,
         )
@@ -46,23 +56,29 @@ class HistoricalAttachmentCompactor:
             if layout is None:
                 rewritten.append(entry)
                 continue
+            image = any(span["injection_mode"] == "image" for span in layout.spans)
+            if not self.enabled and not image:
+                rewritten.append(entry)
+                continue
             if (
                 context.registry
-                and entry is not current
-                and entry.sources
                 and layout.spans
+                and entry.sources
+                and (entry is not current or (not vision and image))
             ):
                 refs = context.registry.files.get(entry.sources[0].index, {})
-                if all(
-                    span["injection_mode"] == "text" and span["file_id"] in refs
-                    for span in layout.spans
-                ):
+                available = all(span["file_id"] in refs for span in layout.spans)
+                if not available and image and not vision:
+                    raise ContextCompactionError(
+                        "Attachment access changed for this thread."
+                    )
+                if available:
                     notice = (
-                        "\n[Attachment text omitted. read_context_source]\n"
+                        "\n[Attachment omitted. read_context_source]\n"
                         + "\n".join(f"{key}: {ref}" for key, ref in refs.items())
                     )
                     compact = str(layout.visible_block["text"]) + notice
-                    if len(compact) < sum(len(str(b)) for b in layout.blocks):
+                    if image or len(compact) < sum(len(str(b)) for b in layout.blocks):
                         rewritten.append(
                             replace(
                                 entry,
@@ -80,7 +96,7 @@ class HistoricalAttachmentCompactor:
                                 layer=self.name,
                                 kind="rewrite",
                                 sources=entry.sources,
-                                reason="Recoverable checkpoint text.",
+                                reason="Recoverable checkpoint attachment.",
                             )
                         )
                         continue

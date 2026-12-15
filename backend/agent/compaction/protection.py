@@ -1,34 +1,18 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import replace
 
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
     HumanMessage,
-    SystemMessage,
     ToolMessage,
 )
 
-from utils.chat_attachment_content import attachment_content
-
 from .errors import ContextCompactionError
-from .models import CompactedMessage
-from .sources import RETRIEVAL_NAMES
+from .sources import RETRIEVAL_NAMES, encode, fingerprint
 
 _INVALID_EXCHANGE = "Invalid tool exchange"
-_MEDIA_BLOCKS = {
-    "image",
-    "image_url",
-    "input_image",
-    "file",
-    "input_file",
-    "document",
-    "audio",
-    "input_audio",
-    "video",
-}
 
 
 def tool_call_names(message: AIMessage) -> dict[str, str]:
@@ -80,61 +64,39 @@ def message_groups(messages: Sequence[BaseMessage]) -> list[range]:
     return groups
 
 
-def has_indispensable_payload(message: BaseMessage) -> bool:
-    if isinstance(message, HumanMessage):
-        layout = attachment_content(message)
-        if layout is not None:
-            return bool(layout.spans)
-        return isinstance(message.content, list) or bool(
-            message.additional_kwargs.get("attachments")
-        )
-    return isinstance(message.content, list) and any(
-        isinstance(block, dict)
-        and (
-            block.get("type") in _MEDIA_BLOCKS
-            or (isinstance(message, ToolMessage) and block.get("type") != "text")
-        )
-        for block in message.content
-    )
+def check_progress(messages: Sequence[BaseMessage], *, refill: bool = False) -> None:
+    """Three repeated exchanges or short cycles, reset by new user work.
+
+    Ignore generated call IDs. A different page, business argument or result
+    counts as progress even if a long task has already compressed many times.
+    """
+    recent = []
+    outputs = {}
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            break
+        if isinstance(message, ToolMessage):
+            outputs[message.tool_call_id] = message.content
+        elif isinstance(message, AIMessage) and message.tool_calls:
+            if not refill and any(
+                call["name"] not in RETRIEVAL_NAMES for call in message.tool_calls
+            ):
+                break
+            exchange = [
+                (
+                    call["name"],
+                    call["args"] if call["name"] not in RETRIEVAL_NAMES else None,
+                    outputs.get(call.get("id") or ""),
+                )
+                for call in message.tool_calls
+            ]
+            recent.append(fingerprint(encode(exchange)))
+            outputs.clear()
+            if len(recent) == 12:
+                break
+    for size in range(1, len(recent) // 3 + 1):
+        if recent[:size] * 3 == recent[: size * 3]:
+            raise ContextCompactionError("Repeated retrieval without progress.")
 
 
-def protect_entries(
-    entries: Sequence[CompactedMessage],
-    *,
-    keep_recent_turns: int,
-) -> tuple[CompactedMessage, ...]:
-    """Compute protection from the current view, including any attachment rewrites."""
-    if keep_recent_turns < 0:
-        raise ValueError("keep_recent_turns must be non-negative.")
-
-    users = [
-        index
-        for index, entry in enumerate(entries)
-        if entry.kind != "summary" and isinstance(entry.rendered, HumanMessage)
-    ]
-    current_user = users[-1] if users else None
-    recent_start = (
-        users[-keep_recent_turns]
-        if 0 < keep_recent_turns < len(users)
-        else (users[0] if users and keep_recent_turns else len(entries))
-    )
-    protected_entries: list[CompactedMessage] = []
-    for group in message_groups([entry.rendered for entry in entries]):
-        # Pin the entire exchange until the model has seen the page once.
-        fresh = group.stop == len(entries) and any(
-            isinstance(m := entries[index].rendered, ToolMessage)
-            and m.name in RETRIEVAL_NAMES
-            for index in group
-        )
-        protected = fresh or any(
-            index == current_user
-            or entries[index].kind == "summary"
-            or isinstance(entries[index].rendered, SystemMessage)
-            or has_indispensable_payload(entries[index].rendered)
-            for index in group
-        )
-        protected_entries.extend(
-            replace(entries[index], protected=protected, recent=index >= recent_start)
-            for index in group
-        )
-    return tuple(protected_entries)
+__all__ = ["message_groups", "tool_call_names", "check_progress"]

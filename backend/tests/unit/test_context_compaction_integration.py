@@ -25,14 +25,13 @@ from agent.compaction import (
     CompactionRequest,
     ContextBudget,
     ContextCompactionError,
-    ContextCompactionSummary,
     DatabaseCompactionModelResolver,
     DefaultContextBudgetPolicy,
     PipelineCompactor,
     build_supervisor_compactor,
     model_messages_for_state,
 )
-from agent.compaction.layers.auto import _SUMMARY_ENVELOPE, AutoCompactLayer
+from agent.compaction.layers.auto import AutoCompactLayer
 from agent.compaction.protection import message_groups
 from agent.compaction.protocols import ToolSchema
 from agent.graphs.model_call import ModelCallGraph
@@ -43,7 +42,6 @@ from agent.interactions import (
 )
 from agent.models.chat import load_chat_model
 from agent.models.output_limits import configured_output_limit, summary_output_selection
-from agent.models.structured import structured_output_overhead
 from db.engine import DatabaseManager
 from db.repositories import (
     ChatFileRepository,
@@ -90,17 +88,9 @@ class SummaryResolver:
         return self.model
 
 
-def summary() -> ContextCompactionSummary:
-    return ContextCompactionSummary(
-        primary_request_and_intent="Compare verified Shanghai roles",
-        key_context_and_constraints=["Compare roles before taking any action"],
-        relevant_resources_and_artifacts=["Lookup result previews"],
-        issues_and_resolutions=[],
-        progress_and_decisions=["Checked roles against the salary requirement"],
-        user_message_summaries=[],
-        pending_tasks=["Finish comparing roles"],
-        current_work="Verifying the job listings",
-        optional_next_step="Compare the matching listings",
+def summary() -> AIMessage:
+    return AIMessage(
+        content="<summary>Compare verified Shanghai roles. Keep salary floor 20k. Do not apply.</summary>"
     )
 
 
@@ -128,10 +118,8 @@ class FakeSummaryModel:
         self.inputs: list[list[BaseMessage]] = []
         self.fail = fail
 
-    async def ainvoke(
-        self, messages: list[BaseMessage], *, max_repair_attempts: int
-    ) -> ContextCompactionSummary:
-        assert max_repair_attempts == 0
+    async def ainvoke(self, messages: list[BaseMessage], **kwargs) -> AIMessage:
+        assert kwargs["config"]["callbacks"] == []
         self.inputs.append(messages)
         if self.fail:
             raise RuntimeError("provider unavailable")
@@ -141,23 +129,15 @@ class FakeSummaryModel:
 def install_summary_model(
     monkeypatch: pytest.MonkeyPatch, model: FakeSummaryModel
 ) -> None:
-    def load(
-        selection: ModelSelection,
-        schema: type,
-        *,
-        disable_streaming: bool,
-        disable_retries: bool,
-    ) -> FakeSummaryModel:
-        assert (
-            schema is ContextCompactionSummary and disable_streaming and disable_retries
-        )
-        assert 0 < int(selection.extra_params["max_tokens"]) <= 4000
+    def load(selection: ModelSelection, **kwargs) -> FakeSummaryModel:
+        assert kwargs["disable_streaming"] and kwargs["max_retries"] == 0
+        assert 0 < int(selection.extra_params["max_tokens"]) <= 24000
         return model
 
-    monkeypatch.setattr("agent.compaction.layers.auto.load_structured_model", load)
+    monkeypatch.setattr("agent.compaction.layers.auto.load_chat_model", load)
 
 
-@pytest.mark.parametrize("existing, expected", [(None, 2000), (1250, 1250)])
+@pytest.mark.parametrize("existing, expected", [(None, 1999), (1250, 1250)])
 async def test_summary_generation_limit_reaches_openai_wire_payload(
     monkeypatch: pytest.MonkeyPatch,
     existing: int | None,
@@ -183,7 +163,7 @@ async def test_summary_generation_limit_reaches_openai_wire_payload(
                         "finish_reason": "stop",
                         "message": {
                             "role": "assistant",
-                            "content": summary().model_dump_json(),
+                            "content": summary().content,
                         },
                     }
                 ],
@@ -203,18 +183,12 @@ async def test_summary_generation_limit_reaches_openai_wire_payload(
         }
     )
     counter = ApproximateTokenCounter()
-    assembly_overhead = await counter.acount(
-        system_prompts=(),
-        messages=(HumanMessage(content=_SUMMARY_ENVELOPE), HumanMessage(content="")),
-        tools=(),
-    )
-    current = HumanMessage(content="c" * (3 * (4_000 - assembly_overhead)))
+    current = HumanMessage(content="c" * 13000)
     compact_request = request(
         [AIMessage(content="h" * 15_000), current], model=main, settings=settings
     )
     pipeline = PipelineCompactor(
         token_counter=counter,
-        keep_recent_turns=settings.keep_recent_turns,
         layers=(
             AutoCompactLayer(
                 model_resolver=SummaryResolver(summarizer),
@@ -230,15 +204,11 @@ async def test_summary_generation_limit_reaches_openai_wire_payload(
     assert body["max_completion_tokens"] == expected
     assert body.get("n", 1) == 1
     assert not body.get("tools")
-    assert (
-        f"at most {expected} total generation tokens" in body["messages"][0]["content"]
-    )
-    assert set(body["response_format"]["json_schema"]["schema"]["required"]) == set(
-        ContextCompactionSummary.model_fields
-    )
+    assert f"at most {expected} generation tokens" in body["messages"][0]["content"]
+    assert "response_format" not in body
     assert summarizer.extra_params == extra
     assert result.auto_compacted_this_run
-    assert result.model_messages[-1] == current
+    assert current not in result.model_messages
     assert result.compacted_tokens == await counter.acount(
         system_prompts=(),
         messages=result.model_messages,
@@ -402,14 +372,14 @@ async def test_supervisor_completes_thirty_tool_iterations_within_budget(
     assert result["messages"][0].content == user_text
     assert result["messages"][-1].content == "Finished comparing 30 search pages."
     assert len(summarizer.inputs) > 1
-    assert settings.keep_recent_turns == 4
     counter = ApproximateTokenCounter()
     actual_sizes = []
     for model_input in seen_inputs:
         assert isinstance(model_input[0], SystemMessage)
         assert model_input[0] == seen_inputs[0][0]
         assert any(
-            isinstance(message, HumanMessage) and message.content == user_text
+            message.content in (user_text,)
+            or "Compare verified Shanghai" in str(message.content)
             for message in model_input
         )
         message_groups(model_input)
@@ -449,7 +419,7 @@ async def test_supervisor_completes_thirty_tool_iterations_within_budget(
 
 
 @pytest.mark.parametrize("initial_size", [9_000, 10_001])
-async def test_soft_and_hard_failure_gate_the_real_model_graph(
+async def test_trigger_and_hard_failure_gate_the_real_model_graph(
     monkeypatch: pytest.MonkeyPatch,
     initial_size: int,
 ) -> None:
@@ -498,17 +468,12 @@ async def test_soft_and_hard_failure_gate_the_real_model_graph(
         == initial_size
     )
 
-    if initial_size > 10_000:
-        with pytest.raises(ModelCallExecutionError, match="structured output failed"):
-            await graph.ainvoke({"model": model, "messages": messages}, run_config)
-        assert not seen_inputs
-        state = await graph.aget_state(run_config)
-        assert state.values["context_compaction"]["status"] == "pending_auto_compact"
-        assert not state.values["context_compaction"]["auto_compacted"]
-    else:
-        output = await graph.ainvoke({"model": model, "messages": messages}, run_config)
-        assert seen_inputs == [messages]
-        assert "context_compaction" not in output
+    with pytest.raises(ModelCallExecutionError, match="Summary generation failed"):
+        await graph.ainvoke({"model": model, "messages": messages}, run_config)
+    assert not seen_inputs
+    state = await graph.aget_state(run_config)
+    assert state.values["context_compaction"]["status"] == "pending_auto_compact"
+    assert not state.values["context_compaction"]["auto_compacted"]
     assert len(fake.inputs) == 1
     assert phases == ["started", "failed"]
 
@@ -548,7 +513,7 @@ async def test_runtime_preparation_refreshes_after_user_retry_and_for_next_infer
             messages: Sequence[BaseMessage],
             tools: Sequence[ToolSchema],
         ) -> int:
-            if system_prompts and isinstance(tools[0], BaseTool):
+            if system_prompts and tools and isinstance(tools[0], BaseTool):
                 preflight.append(
                     (
                         str(system_prompts[0].content),
@@ -629,7 +594,7 @@ async def test_runtime_preparation_refreshes_after_user_retry_and_for_next_infer
         # retry uses the same input, even though the next resolver result differs.
         user = HumanMessage(content="  current instructions\n")
         first = await graph.ainvoke(
-            {"model": models[0], "messages": [AIMessage(content="a" * 240_000), user]},
+            {"model": models[0], "messages": [AIMessage(content="a" * 265_000), user]},
             run_config,
         )
         assert first["messages"][-1].content == "second"
@@ -788,16 +753,15 @@ async def test_supervisor_summarizes_repeated_attachment_references_and_reuses_s
         > hard_limit
     )
     records = json.loads(str(summarizer.inputs[0][1].content))
-    assert [
-        record["content"] for record in records if record["role"] == "human"
-    ] == notes
+    assert [record["content"] for record in records if record["role"] == "human"][
+        -len(notes) - 1 :
+    ] == [*notes, current_text]
     snapshot = output["context_compaction"]
     assert snapshot["status"] == "complete" and snapshot["auto_compacted"]
     assert snapshot["source_message_count"] == len(raw_messages)
-    assert seen_inputs[0][1:] == snapshot["messages"]
-    assert evidence in seen_inputs[0]
-    assert seen_inputs[0][-1] == current
-    assert seen_inputs[0][-1].additional_kwargs["display_content"] == current_text
+    assert len(seen_inputs[0]) == 2
+    assert snapshot["summary"] in seen_inputs[0][1].content
+    assert evidence not in seen_inputs[0] and current not in seen_inputs[0]
     assert not any(
         (message.id or "").startswith("reference-") for message in seen_inputs[0]
     )
@@ -809,7 +773,7 @@ async def test_supervisor_summarizes_repeated_attachment_references_and_reuses_s
     assert len(seen_inputs) == 2 and len(summarizer.inputs) == 1
     assert resumed["context_compaction"] == snapshot
     first_answer = output["messages"][-1]
-    assert seen_inputs[1][1:] == [*snapshot["messages"], first_answer, follow_up]
+    assert seen_inputs[1][1:] == [seen_inputs[0][1], first_answer, follow_up]
     assert resumed["messages"][:-1] == [*original_history, first_answer, follow_up]
     for model_input in seen_inputs:
         assert (
@@ -909,20 +873,13 @@ async def test_snapshot_reuses_summarized_attachment_duplicate_with_exact_copy(
     result = await pipeline.acompact(initial_request)
 
     assert result.applied_layers == ("historical_attachments", "auto_compact")
-    assert len(result.model_messages) == 2 and result.model_messages[-1] == newer
-    assert json.loads(str(summarizer.inputs[0][1].content)) == [
-        {
-            "role": "human",
-            "content": old_text,
-            "attachment_refs": [
-                {
-                    "file_id": upload.attachments[0].file_id,
-                    "original_filename": "evidence.txt",
-                    "injection_mode": "text",
-                }
-            ],
-        }
-    ]
+    assert len(result.model_messages) == 1
+    records = json.loads(str(summarizer.inputs[0][1].content))
+    assert [r["content"] for r in records] == [old_text, "Use the full evidence."]
+    assert all(
+        r["attachments"][0]["file_id"] == upload.attachments[0].file_id for r in records
+    )
+    assert "exact source" not in str(result.model_messages)
     snapshot = result.build_snapshot()
     follow_up = HumanMessage(content="Continue.", id="follow-up")
     raw_suffix = [*raw_messages, follow_up]
@@ -930,8 +887,7 @@ async def test_snapshot_reuses_summarized_attachment_duplicate_with_exact_copy(
         {"messages": raw_suffix, "context_compaction": snapshot}
     ) == [*result.model_messages, follow_up]
 
-    # An old summary cannot stand in for the last exact copy of the attachment.
-    without_evidence = {**snapshot, "messages": result.model_messages[:-1]}
+    without_evidence = {**snapshot, "summary": "tampered"}
     assert (
         model_messages_for_state(
             {"messages": raw_suffix, "context_compaction": without_evidence}
@@ -941,6 +897,7 @@ async def test_snapshot_reuses_summarized_attachment_duplicate_with_exact_copy(
 
 
 async def test_reference_only_legacy_and_empty_text_keep_unique_evidence(
+    monkeypatch: pytest.MonkeyPatch,
     help_with_chat_files: ChatFileService,
 ) -> None:
     service = help_with_chat_files
@@ -976,12 +933,13 @@ async def test_reference_only_legacy_and_empty_text_keep_unique_evidence(
     assert pipeline is not None
     for evidence in (first.human_message, legacy):
         messages = [evidence, reference.human_message]
-        with pytest.raises(
-            ContextCompactionError, match="no eligible history"
-        ) as caught:
-            await pipeline.acompact(request(messages, model=model, settings=settings))
-        partial = caught.value.partial_result
-        assert partial is not None and partial.model_messages == messages
+        model_reply = FakeSummaryModel()
+        install_summary_model(monkeypatch, model_reply)
+        result = await pipeline.acompact(
+            request(messages, model=model, settings=settings)
+        )
+        assert result.auto_compacted_this_run
+        assert "evidence evidence" not in str(model_reply.inputs)
         assert evidence.additional_kwargs["display_content"] == ""
         assert len(evidence.content) == 2
 
@@ -1017,21 +975,22 @@ async def test_unique_image_is_kept_even_when_the_same_file_has_ocr(
     pipeline = build_supervisor_compactor(Config(context_compaction=settings))
     assert pipeline is not None
     messages = [first.human_message, ocr.human_message]
-    with pytest.raises(ContextCompactionError, match="no eligible history") as caught:
-        await pipeline.acompact(request(messages, model=vision, settings=settings))
-    partial = caught.value.partial_result
-    assert partial is not None and partial.model_messages == messages
+    model_reply = FakeSummaryModel()
+    install_summary_model(monkeypatch, model_reply)
+    result = await pipeline.acompact(request(messages, model=vision, settings=settings))
+    assert result.auto_compacted_this_run
+    assert "base64" not in str(result.model_messages) + str(model_reply.inputs)
     assert first.human_message.additional_kwargs["display_content"] == ""
     assert isinstance(first.human_message.content, list)
     image = first.human_message.content[1]
     assert isinstance(image, dict) and image["type"] == "image_url"
 
 
-async def test_overlong_plain_user_text_is_kept_verbatim_and_blocks_the_request(
+async def test_long_user_text_is_untouched_if_summary_input_cannot_fit(
     help_with_chat_files: ChatFileService,
 ) -> None:
     model = selection("main")
-    prompt = "  \n" + "x" * 32_000 + " 禁止编造经历 \n\n"
+    prompt = "  \n" + "x" * 100_000 + " 禁止编造经历 \n\n"
     prepared = help_with_chat_files.prepare_prompt(
         thread_id="text",
         selection=model,
@@ -1043,7 +1002,7 @@ async def test_overlong_plain_user_text_is_kept_verbatim_and_blocks_the_request(
     settings = ContextCompactionConfig(model_context_windows={model.model_name: 40_000})
     pipeline = build_supervisor_compactor(Config(context_compaction=settings))
     assert pipeline is not None
-    with pytest.raises(ContextCompactionError, match="no eligible history") as caught:
+    with pytest.raises(ContextCompactionError, match="summary input exceeds") as caught:
         await pipeline.acompact(
             request([prepared.human_message], model=model, settings=settings)
         )
@@ -1051,7 +1010,7 @@ async def test_overlong_plain_user_text_is_kept_verbatim_and_blocks_the_request(
     assert partial is not None and partial.model_messages == [prepared.human_message]
 
 
-async def test_unsupported_summary_adapter_falls_back_without_a_provider_call(
+async def test_unsupported_summary_adapter_blocks_without_a_provider_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     model = selection("main")
@@ -1063,14 +1022,10 @@ async def test_unsupported_summary_adapter_falls_back_without_a_provider_call(
     assert pipeline is not None
     provider = FakeSummaryModel()
     install_summary_model(monkeypatch, provider)
-    messages = [AIMessage(content="x" * 26_500), HumanMessage(content="query")]
-    result = await pipeline.acompact(request(messages, model=model, settings=settings))
-    assert result.model_messages == messages
-    assert any(
-        "soft_degraded" in warning and "supported generation-limit adapter" in warning
-        for warning in result.warnings
-    )
-    assert not result.auto_compacted and not provider.inputs
+    messages = [AIMessage(content="x" * 28000), HumanMessage(content="query")]
+    with pytest.raises(ContextCompactionError, match="output limit"):
+        await pipeline.acompact(request(messages, model=model, settings=settings))
+    assert not provider.inputs
 
 
 def _save_capacity_models(
@@ -1123,10 +1078,9 @@ async def test_attachment_constraints_follow_their_message_into_an_accepted_summ
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings = ContextCompactionConfig(
-        keep_recent_turns=0,
         reserved_output_tokens=200,
         safety_margin_tokens=80,
-        summary_max_tokens=1200,
+        summary_token_cap=1200,
     )
     config = temporary_app_config.model_copy(update={"context_compaction": settings})
     app = create_app(config)
@@ -1142,27 +1096,23 @@ async def test_attachment_constraints_follow_their_message_into_an_accepted_summ
             return AIMessage(content="Received")
 
     class AttachmentSummary:
-        async def ainvoke(self, messages, *, max_repair_attempts):
-            assert max_repair_attempts == 0
-            assert "attachment_refs" in messages[0].content
+        async def ainvoke(self, messages, **kwargs):
             summarized_records.extend(json.loads(messages[1].content))
             affected = [
                 item for item in summarized_records if item["content"] == "这份附件作废"
             ]
-            return summary().model_copy(
-                update={
-                    "key_context_and_constraints": [
-                        f"{item['attachment_refs'][0]['file_id']} {item['attachment_refs'][0]['original_filename']} {item['content']}"
-                        for item in affected
-                    ],
-                }
+            return AIMessage(
+                content="\\n".join(
+                    f"{item['attachments'][0]['file_id']} {item['content']}"
+                    for item in affected
+                )
             )
 
     monkeypatch.setattr(
         "agent.graphs.model_call.load_chat_model", lambda _: BusinessModel()
     )
     monkeypatch.setattr(
-        "agent.compaction.layers.auto.load_structured_model",
+        "agent.compaction.layers.auto.load_chat_model",
         lambda *_, **__: AttachmentSummary(),
     )
 
@@ -1229,204 +1179,24 @@ async def test_attachment_constraints_follow_their_message_into_an_accepted_summ
     associated = [
         item for item in summarized_records if item["content"] == "这份附件作废"
     ]
-    assert [item["attachment_refs"] for item in associated] == [
+    assert [item["attachments"] for item in associated] == [
         [{"file_id": file_a, "original_filename": "A.txt", "injection_mode": "text"}],
         [{"file_id": file_b, "original_filename": "B.txt", "injection_mode": "text"}],
     ]
     empty = next(item for item in summarized_records if item["content"] == "")
-    assert [ref["file_id"] for ref in empty["attachment_refs"]] == [file_b, file_a]
+    assert [ref["file_id"] for ref in empty["attachments"]] == [file_b, file_a]
     typed = next(
         item
         for item in summarized_records
         if item["content"].startswith("I only typed")
     )
-    assert "attachment_refs" not in typed
+    assert "attachments" not in typed
     snapshot = outcome["context_compaction"]
-    accepted = next(
-        message
-        for message in snapshot["messages"]
-        if str(message.content).startswith(_SUMMARY_ENVELOPE)
-    )
-    constraints = json.loads(str(accepted.content).removeprefix(_SUMMARY_ENVELOPE))[
-        "key_context_and_constraints"
-    ]
-    assert constraints == [
-        f"{file_a} A.txt 这份附件作废",
-        f"{file_b} B.txt 这份附件作废",
-    ]
-    assert seen[0].count(evidence) == 1 and seen[0][-1] == current
+    assert file_a in snapshot["summary"] and file_b in snapshot["summary"]
+    assert evidence not in seen[0] and current not in seen[0]
     layout = attachment_content(evidence)
     assert layout and len(layout.spans) == 2
     assert all(
         "complete evidence" in str(layout.payload(span)) for span in layout.spans
     )
     assert raw == saved_history == outcome["messages"][:-1]
-
-
-@pytest.mark.parametrize("fail_first", [False, True])
-async def test_emergency_summary_and_pending_recovery_use_persisted_windows(
-    temporary_app_config: Config,
-    monkeypatch: pytest.MonkeyPatch,
-    fail_first: bool,
-) -> None:
-    settings = ContextCompactionConfig(
-        keep_recent_turns=0,
-        reserved_output_tokens=140,
-        safety_margin_tokens=75,
-        summary_max_tokens=1000,
-    )
-    config = temporary_app_config.model_copy(update={"context_compaction": settings})
-    counter = ApproximateTokenCounter()
-    current = HumanMessage(
-        content="  " + "核对原始请求" * 520 + "\n", id="emergency-current"
-    )
-    raw = [AIMessage(content="old evidence " * 1300, id="emergency-old"), current]
-    protected_tokens = await counter.acount(
-        system_prompts=(), messages=(current,), tools=()
-    )
-    raw_tokens = await counter.acount(system_prompts=(), messages=raw, tools=())
-    planned_hard = protected_tokens + 1400
-    assert protected_tokens > int(planned_hard * settings.target_input_ratio)
-    assert raw_tokens > planned_hard
-    summary_calls: list[tuple[ModelSelection, list[BaseMessage]]] = []
-    main_calls: list[list[BaseMessage]] = []
-    events: list[str] = []
-    make_oversize = fail_first
-
-    async def event(name, data, **_):
-        if name == "on_context_compaction":
-            events.append(data["phase"])
-
-    class SummaryModel:
-        def __init__(self, selection):
-            self.selection = selection
-
-        async def ainvoke(self, messages, *, max_repair_attempts):
-            assert max_repair_attempts == 0
-            summary_calls.append((self.selection, list(messages)))
-            if make_oversize:
-                return summary().model_copy(
-                    update={"current_work": "over hard limit " * 5100}
-                )
-            return summary()
-
-    class MainModel:
-        def bind_tools(self, tools):
-            return self
-
-        async def ainvoke(self, messages):
-            main_calls.append(list(messages))
-            return AIMessage(content="Verified")
-
-    def load_summary(selection, schema, *, disable_streaming, disable_retries):
-        assert (
-            schema is ContextCompactionSummary and disable_streaming and disable_retries
-        )
-        assert selection.model_name == "summary"
-        return SummaryModel(selection)
-
-    monkeypatch.setattr(
-        "agent.compaction.layers.auto.load_structured_model", load_summary
-    )
-    monkeypatch.setattr(
-        "agent.compaction.layers.auto.adispatch_custom_event_safely", event
-    )
-    monkeypatch.setattr("agent.graphs.model_call.adispatch_custom_event_safely", event)
-    monkeypatch.setattr(
-        "agent.graphs.model_call.load_chat_model", lambda _: MainModel()
-    )
-    app = create_app(config)
-    with TestClient(app) as client:
-        main_id, summary_id = _save_capacity_models(
-            client,
-            planned_hard
-            + settings.reserved_output_tokens
-            + settings.safety_margin_tokens,
-            13_000,
-        )
-        database = app.state.database
-        main = _read_selected_model(database, main_id)
-        summary_selection = _read_selected_model(database, summary_id)
-        policy = app.state.context_budget_policy
-        compactor = build_supervisor_compactor(
-            config,
-            model_resolver=DatabaseCompactionModelResolver(database),
-            budget_policy=policy,
-        )
-        supervisor = ModelCallGraph(
-            config=config,
-            context_budget_policy=policy,
-            compactor=compactor,
-        ).get_compiled_graph(checkpointer=InMemorySaver())
-        run_config: RunnableConfig = {
-            "configurable": {"thread_id": "emergency-summary"}
-        }
-
-        if fail_first:
-            with pytest.raises(ModelCallExecutionError, match="above the hard limit"):
-                await supervisor.ainvoke({"model": main, "messages": raw}, run_config)
-            pending = (await supervisor.aget_state(run_config)).values[
-                "context_compaction"
-            ]
-            assert pending["status"] == "pending_auto_compact"
-            assert len(summary_calls) == 2 and main_calls == []
-            assert summary_calls[0][0] is summary_calls[1][0]
-            assert summary_calls[0][1][0].content != summary_calls[1][1][0].content
-            assert events == ["started", "failed"]
-            response = client.put(
-                f"/model-selections/{main_id}",
-                json={
-                    "context_window_tokens_override": 2 * raw_tokens
-                    + settings.reserved_output_tokens
-                    + settings.safety_margin_tokens,
-                },
-            )
-            assert response.status_code == 200
-            main = _read_selected_model(database, main_id)
-            assert raw_tokens < policy.resolve(main).trigger_input_tokens
-
-            with pytest.raises(ModelCallExecutionError, match="above the hard limit"):
-                await supervisor.ainvoke({"model": main, "messages": []}, run_config)
-            pending = (await supervisor.aget_state(run_config)).values[
-                "context_compaction"
-            ]
-            assert pending["status"] == "pending_auto_compact"
-            assert len(summary_calls) == 4 and main_calls == []
-            assert events == ["started", "failed", "started", "failed"]
-            make_oversize = False
-            outcome = await supervisor.ainvoke(
-                {"model": main, "messages": []}, run_config
-            )
-        else:
-            outcome = await supervisor.ainvoke(
-                {"model": main, "messages": raw}, run_config
-            )
-
-    assert len(main_calls) == 1
-    actual = await counter.acount(system_prompts=(), messages=main_calls[0], tools=())
-    budget = policy.resolve(main)
-    assert actual <= budget.available_input_tokens
-    if not fail_first:
-        assert budget.target_input_tokens < actual and events == [
-            "started",
-            "completed",
-        ]
-    assert events.count("completed") == 1
-    assert len(summary_calls) == (5 if fail_first else 1)
-    for selected, request_messages in summary_calls:
-        generation_limit = configured_output_limit(selected)
-        assert generation_limit is not None
-        capacity = policy.capacity_service.resolve(summary_selection)
-        adapter_prompts, schemas = structured_output_overhead(
-            selected, ContextCompactionSummary
-        )
-        estimated = await counter.acount(
-            system_prompts=adapter_prompts,
-            messages=request_messages,
-            tools=schemas,
-        )
-        assert estimated <= capacity.input_budget(
-            generation_limit, settings.safety_margin_tokens
-        )
-    assert outcome["context_compaction"]["status"] == "complete"
-    assert outcome["messages"][:-1] == raw and main_calls[0][-1] == current

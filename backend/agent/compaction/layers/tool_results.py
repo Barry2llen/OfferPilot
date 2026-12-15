@@ -7,6 +7,7 @@ from typing import Any
 from langchain_core.messages import ToolMessage
 
 from ..models import CompactedMessage, CompactionAction, CompactionContext
+from ..sources import RETRIEVAL_NAMES
 
 _TOOL_TRUNCATED_KEY = "_offerpilot_tool_result_truncated"
 
@@ -54,8 +55,8 @@ class ToolResultCompactor:
         for entry in context.entries:
             message = entry.rendered
             if (
-                entry.protected
-                or not isinstance(message, ToolMessage)
+                not isinstance(message, ToolMessage)
+                or message.name in RETRIEVAL_NAMES
                 or not isinstance(message.content, str)
                 or is_truncated_tool_result(message)
                 or len(message.content) <= limit

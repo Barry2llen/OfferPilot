@@ -9,12 +9,10 @@ from langchain_core.messages import (
 )
 
 from schemas.config.base import Config, ContextCompactionConfig
-from utils.custom_events import adispatch_custom_event_safely
-from utils.logger import logger
 
 from ..base import ContextCompactionStatus
 from .budget import DefaultContextBudgetPolicy
-from .durable import durable_snapshot, normalized_revision
+from .durable import FORMAT_VERSION, durable_snapshot, normalized_revision
 from .errors import ContextCompactionError
 from .layers import (
     AutoCompactLayer,
@@ -26,7 +24,7 @@ from .models import (
     CompactionRequest,
     CompactionResult,
 )
-from .protection import message_groups, protect_entries
+from .protection import check_progress, message_groups
 from .protocols import (
     CompactionLayer,
     CompactionModelResolver,
@@ -39,6 +37,7 @@ from .views import (
     model_messages_for_state,
     read_snapshot,
     view_entries,
+    with_image_pages,
 )
 
 
@@ -49,13 +48,9 @@ class PipelineCompactor(Compactor):
         self,
         *,
         token_counter: TokenCounter,
-        keep_recent_turns: int,
         layers: Sequence[CompactionLayer],
     ) -> None:
-        if keep_recent_turns < 0:
-            raise ValueError("keep_recent_turns must be non-negative.")
         self.token_counter = token_counter
-        self.keep_recent_turns = keep_recent_turns
         self.layers = tuple(layers)
 
     @override
@@ -70,20 +65,17 @@ class PipelineCompactor(Compactor):
             raise ContextCompactionError("Attachment access changed for this thread.")
         if registry and registry.resources:
             registry = await asyncio.to_thread(registry.for_request)
-            snapshot = await asyncio.to_thread(
-                read_snapshot, request.runtime.state, raw_messages, registry
-            )
-        else:
-            snapshot = read_snapshot(request.runtime.state, raw_messages, registry)
-        entries, rebuilt = view_entries(raw_messages, snapshot, registry)
-        if registry and rebuilt and not any(e.kind == "summary" for e in entries):
-            snapshot = None
-        if (
-            registry
-            and request.runtime.state.get("context_compaction")
-            and snapshot is None
+        snapshot = read_snapshot(
+            request.runtime.state, raw_messages, registry, request.thread_id
+        )
+        entries = view_entries(raw_messages, snapshot, registry)
+        message_groups([entry.rendered for entry in entries])
+        if registry and getattr(
+            request.runtime.state.get("model"), "supports_image_input", False
         ):
-            rebuilt = True
+            entries = with_image_pages(entries, registry)
+        if not request.manual and not request.estimate_only:
+            check_progress(raw_messages)
         original = request.runtime.state.get("context_compaction")
         base = original.get("revision", 0) if isinstance(original, dict) else 0
         context = CompactionContext(
@@ -92,7 +84,7 @@ class PipelineCompactor(Compactor):
             else (),
             base_revision=normalized_revision(base),
             request=request,
-            entries=protect_entries(entries, keep_recent_turns=self.keep_recent_turns),
+            entries=entries,
             current_tokens=0,
             registry=registry,
             snapshot=snapshot,
@@ -100,161 +92,78 @@ class PipelineCompactor(Compactor):
         original_tokens = await self._count(context)
         context = context.with_current_tokens(original_tokens)
         pending = bool(snapshot and snapshot["status"] == "pending_auto_compact")
-        logger.debug(
-            "Compaction view: raw={}, view={}, tokens={}, pending={}, hard={}, trigger={}, target={}.",
-            len(raw_messages),
-            len(entries),
-            original_tokens,
-            pending,
-            request.budget.available_input_tokens,
-            request.budget.trigger_input_tokens,
-            request.budget.target_input_tokens,
+        invalidated = (
+            isinstance(original, dict)
+            and original.get("format_version") == FORMAT_VERSION
+            and snapshot is None
         )
-
-        def block(error: ContextCompactionError) -> ContextCompactionError:
-            return error.with_partial_result(
-                self._result(
+        for layer in self.layers:
+            if request.estimate_only and layer.name == AutoCompactLayer.name:
+                break
+            try:
+                if (
+                    layer.name == AutoCompactLayer.name
+                    and not request.manual
+                    and context.current_tokens >= request.budget.trigger_input_tokens
+                    and snapshot
+                ):
+                    check_progress(raw_messages, refill=True)
+                candidate = await layer.apply(context)
+                if layer.name == AutoCompactLayer.name:
+                    context = candidate
+                    continue
+                if candidate.entries == context.entries:
+                    context = candidate
+                    continue
+                message_groups(candidate.model_messages)
+                tokens = await self._count(candidate)
+                if tokens < context.current_tokens:
+                    context = candidate.with_current_tokens(tokens).mark_layer(
+                        layer.name
+                    )
+                else:
+                    context = context.add_warnings(
+                        f"{layer.name}: no estimated token savings."
+                    )
+            except ContextCompactionError as error:
+                partial = self._result(
                     context,
                     raw_messages,
                     original_tokens,
                     status="pending_auto_compact",
-                    force_persist=True,
                 )
+                if (
+                    snapshot is None
+                    and isinstance(original, dict)
+                    and original.get("auto_compacted")
+                ):
+                    # A failed migration must not replace the previous durable state.
+                    raise
+                raise error.with_partial_result(partial)
+        if request.estimate_only:
+            return self._result(
+                context, raw_messages, context.current_tokens, status="complete"
             )
-
-        for layer in self.layers:
-            try:
-                candidate = await self._apply_layer(layer, context, pending=pending)
-            except ContextCompactionError as error:
-                raise block(error)
-            context = candidate
-
-        if context.current_tokens > request.budget.available_input_tokens:
-            raise block(
-                ContextCompactionError(
-                    "Model input exceeds the hard limit with required content preserved."
-                )
-            )
-        if pending and not any(
-            layer.name == AutoCompactLayer.name for layer in self.layers
-        ):
-            raise block(
-                ContextCompactionError(
-                    "Pending auto-compaction requires a summary layer."
-                )
-            )
-
-        diagnostics = [
-            ("WARNING", warning)
-            for warning in context.warnings
-            if warning.startswith("soft_degraded: ")
-        ]
-        budget = request.budget
         if (
-            diagnostics or AutoCompactLayer.name in context.applied_layers
-        ) and context.current_tokens > budget.target_input_tokens:
-            reason = (
-                "Kept the verified view after the summary failed."
-                if diagnostics
-                else "The accepted summary left the assembled input above the target."
+            not request.manual
+            and context.current_tokens >= request.budget.trigger_input_tokens
+        ):
+            raise ContextCompactionError(
+                "Auto-compaction is required before inference."
             )
-            warning = f"target_unmet: {reason}"
-            context = context.add_warnings(warning)
-            diagnostics.append(("INFO", warning))
-
-        for level, diagnostic in diagnostics:
-            event, _, reason = diagnostic.partition(": ")
-            logger.log(
-                level,
-                "Context compaction {}: reason={} B={} H={} L={} "
-                "before_tokens={} after_tokens={} continue_inference=True",
-                event,
-                reason,
-                budget.available_input_tokens,
-                budget.trigger_input_tokens,
-                budget.target_input_tokens,
-                original_tokens,
-                context.current_tokens,
+        if context.summary is not None:
+            original_tokens = (
+                context.target.before if context.target else original_tokens
             )
+        elif request.manual:
+            original_tokens = context.current_tokens
         return self._result(
             context,
             raw_messages,
             original_tokens,
             status="complete",
-            force_persist=rebuilt or pending,
+            force_persist=not request.manual and (pending or invalidated),
         )
-
-    async def _apply_layer(
-        self,
-        layer: CompactionLayer,
-        context: CompactionContext,
-        *,
-        pending: bool,
-    ) -> CompactionContext:
-        is_summary_layer = layer.name == AutoCompactLayer.name
-        verify_summary = False
-        try:
-            candidate = await layer.apply(context)
-            if candidate.entries == context.entries:
-                return candidate
-            # Verify the assembled view before treating an edit as a saving.
-            verify_summary = is_summary_layer
-            if layer.name == HistoricalAttachmentCompactor.name:
-                candidate = candidate.with_entries(
-                    protect_entries(
-                        candidate.entries, keep_recent_turns=self.keep_recent_turns
-                    )
-                )
-            else:
-                message_groups(candidate.model_messages)
-            tokens = await self._count(candidate)
-            if (
-                is_summary_layer
-                and tokens > context.request.budget.available_input_tokens
-            ):
-                raise ContextCompactionError(
-                    "Auto-compaction produced input above the hard limit."
-                )
-            if tokens >= context.current_tokens and not (is_summary_layer and pending):
-                if is_summary_layer:
-                    raise ContextCompactionError(
-                        "Auto-compaction did not reduce estimated model input."
-                    )
-                return context.add_warnings(
-                    f"{layer.name}: no estimated token savings."
-                )
-        except Exception as error:
-            detail = f"{layer.name} failed ({type(error).__name__})."
-            if is_summary_layer:
-                if (
-                    not pending
-                    and context.current_tokens
-                    <= context.request.budget.available_input_tokens
-                ):
-                    if verify_summary:
-                        await adispatch_custom_event_safely(
-                            "on_context_compaction", {"phase": "failed"}
-                        )
-                    reason = (
-                        str(error)
-                        if isinstance(error, ContextCompactionError)
-                        else detail
-                    )
-                    return context.add_warnings(f"soft_degraded: {reason}")
-                if isinstance(error, ContextCompactionError):
-                    raise
-                raise ContextCompactionError(detail) from error
-            # Keep the last verified view and allow the following layers to try.
-            return context.add_warnings(detail)
-
-        logger.debug(
-            "Compaction layer {}: before={}, after={}, actions={}.",
-            layer.name,
-            context.current_tokens,
-            tokens,
-            len(candidate.actions) - len(context.actions),
-        )
-        return candidate.with_current_tokens(tokens).mark_layer(layer.name)
 
     @staticmethod
     def _result(
@@ -265,10 +174,8 @@ class PipelineCompactor(Compactor):
         status: ContextCompactionStatus,
         force_persist: bool = False,
     ) -> CompactionResult:
-        accepted_summary = status == "complete" and any(
-            action.layer == AutoCompactLayer.name and action.kind == "summarize"
-            for action in context.actions
-        )
+        accepted = context.summary is not None
+        durable = durable_snapshot(context, raw_messages, status)
         return CompactionResult(
             entries=context.entries,
             actions=context.actions,
@@ -276,25 +183,11 @@ class PipelineCompactor(Compactor):
             compacted_tokens=context.current_tokens,
             applied_layers=context.applied_layers,
             warnings=context.warnings,
-            history_digest=context.registry.prefixes[-1] if context.registry else None,
-            source_message_count=len(raw_messages),
-            source_message_ids=tuple(message.id for message in raw_messages),
-            snapshot_status=status,
-            auto_compacted=accepted_summary
-            or bool(context.snapshot and context.snapshot["auto_compacted"]),
-            auto_compacted_this_run=accepted_summary,
+            auto_compacted_this_run=accepted,
             deleted_indexes=context.registry.deleted if context.registry else None,
-            durable=durable_snapshot(context, raw_messages, status, accepted_summary)
-            if context.registry
-            else None,
-            should_persist_snapshot=force_persist
-            or accepted_summary
-            or (not context.registry and bool(context.applied_layers))
-            or bool(
-                context.registry
-                and context.snapshot
-                and "revision" not in context.snapshot
-            ),
+            durable=durable,
+            target=context.target,
+            should_persist_snapshot=accepted or force_persist or status != "complete",
         )
 
     async def _count(self, context: CompactionContext) -> int:
@@ -320,7 +213,6 @@ def build_supervisor_compactor(
     budget_policy = budget_policy or DefaultContextBudgetPolicy(settings)
     return PipelineCompactor(
         token_counter=counter,
-        keep_recent_turns=settings.keep_recent_turns,
         layers=(
             ToolResultCompactor(
                 max_characters=settings.tool_result_max_characters,

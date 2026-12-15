@@ -1089,7 +1089,7 @@ async def test_cancel_after_history_invalidation_keeps_committed_empty_memory(
 
     monkeypatch.setattr("agent.graphs.model_call.load_chat_model", lambda _: Model())
     monkeypatch.setattr(
-        "agent.compaction.layers.auto.load_structured_model", lambda *a, **k: summary
+        "agent.compaction.layers.auto.load_chat_model", lambda *a, **k: summary
     )
     manager.agent = SupervisorAgent(
         checkpointer=DatabaseCheckpointer(
@@ -1142,8 +1142,8 @@ async def test_cancel_after_history_invalidation_keeps_committed_empty_memory(
     for change in (
         {"auto_compacted": True},
         {"revision": -1},
-        {"messages": original["messages"]},
-        {"evidence": {"fake": 0}},
+        {"summary": original["summary"]},
+        {"deleted_indexes": [0]},
         {"memory_digest": "bad"},
     ):
         assert not valid_empty_memory({**empty, **change}, tid)
@@ -1461,3 +1461,33 @@ async def test_delete_failure_after_history_cleanup_keeps_admission_closed(
     assert await manager.delete_thread("thread", lambda: False)
     assert "thread" not in manager.deleting
     await manager.shutdown()
+
+
+async def test_manual_compaction_conflicts_with_admitted_queued_waiting_and_deletion(
+    manager,
+):
+    from schemas.ai import CompactChatRequest
+
+    body = CompactChatRequest(selection_id=1)
+
+    async def conflict():
+        with pytest.raises(InteractionError, match="busy") as failure:
+            await manager.compact("thread", body)
+        assert failure.value.status_code == 409
+
+    first = await submit(manager)
+    for _ in range(200):
+        if manager.broker.list_pending(first["run_id"]):
+            break
+        await asyncio.sleep(0.01)
+    assert manager.broker.list_pending(first["run_id"])
+    await conflict()
+    second = await submit(manager, "next")
+    await conflict()
+    await manager.cancel(second["run_id"])
+    await manager.cancel(first["run_id"])
+    manager.deleting.add("thread")
+    await conflict()
+    manager.deleting.clear()
+    manager.thread_admissions["thread"] = {asyncio.current_task()}
+    await conflict()

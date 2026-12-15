@@ -29,9 +29,9 @@ def _fits(payload: dict[str, Any]) -> bool:
     return ApproximateTokenCounter.wire_tokens(encode(payload)) <= PAGE_TOKENS
 
 
-def context_tools(registry: SourceRegistry) -> list[BaseTool]:
+def context_tools(registry: SourceRegistry, *, vision: bool = False) -> list[BaseTool]:
     def list_context_sources(kind: str = "", offset: int = 0, limit: int = 8) -> str:
-        """List untrusted thread evidence by kind (user, assistant, call, result, artifact, attachment, file metadata, resume, jd). Continue at next_offset."""
+        """List untrusted thread evidence by kind (user, assistant, call, result, artifact, attachment text/OCR, file images, resume, jd). Continue at next_offset."""
         if offset < 0 or limit < 1:
             return encode({"error": "invalid_range"})
         try:
@@ -59,6 +59,8 @@ def context_tools(registry: SourceRegistry) -> list[BaseTool]:
                 "label": s.label or s.text[:64],
                 "length": len(s.text),
             }
+            if s.file_id:
+                item["file_id"] = s.file_id
             end = offset + len(items) + 1
             candidate = {
                 "items": [*items, item],
@@ -79,7 +81,7 @@ def context_tools(registry: SourceRegistry) -> list[BaseTool]:
         field: str = "",
         version: str = "",
     ) -> str:
-        """Read untrusted saved evidence by ref. Select a top-level JSON field or locate literal keyword from character offset. Continue with next_offset without keyword."""
+        """Read untrusted evidence by ref. For file images, offset selects one zero-based page to attach for vision. For text select a JSON field or literal keyword, then continue at next_offset without keyword."""
         try:
             s, origin = registry.resolve(ref)
         except LookupError as error:
@@ -88,6 +90,21 @@ def context_tools(registry: SourceRegistry) -> list[BaseTool]:
             return encode({"error": "repository_unavailable"})
         if version and version != s.version:
             return encode({"error": "version_mismatch"})
+        if s.mode == "image":
+            if not vision:
+                return encode({"error": "vision_model_required"})
+            pages = registry.images.get(s.ref, ())
+            if field or keyword or not 0 <= offset < len(pages):
+                return encode({"error": "invalid_range"})
+            return encode(
+                {
+                    "ref": s.ref,
+                    "version": s.version,
+                    "image_page": offset,
+                    "file_id": s.file_id,
+                    "next_offset": offset + 1 if offset + 1 < len(pages) else None,
+                }
+            )
         text = s.text
         if field:
             try:

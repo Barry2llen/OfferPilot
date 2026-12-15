@@ -1,0 +1,372 @@
+"""Round 5 regressions: a finished task alone is not evidence of compaction."""
+
+from dataclasses import replace
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+from agent.base import ContextCompactionSnapshot
+from agent.compaction import (
+    ContextBudget,
+    ContextCompactionError,
+    build_supervisor_compactor,
+)
+from schemas.config import Config, ContextCompactionConfig
+from tests.unit.test_context_compaction_integration import (
+    SummaryResolver,
+    request,
+    selection,
+)
+
+
+@pytest.mark.parametrize(
+    "b,t,p,h,limit",
+    [
+        (98000, 88199, 3000, 88200, 17639),
+        (98000, 88200, 3000, 88200, 17639),
+        (98000, 90000, 3000, 88200, 17999),
+        (98000, 90001, 3000, 88200, 18000),
+        (6500, 6000, 1000, 5850, 2999),
+        (6500, 6000, 4100, 5850, 5849),
+        (6500, 6000, 5900, 5850, 5849),
+    ],
+)
+def test_strict_budget(b, t, p, h, limit):
+    budget = ContextBudget(b, 0, 0)
+    assert budget.trigger_input_tokens == h
+    target = budget.target(t, p)
+    assert target.maximum == limit
+    assert target.accepts(limit) and not target.accepts(limit + 1)
+    assert target.triggered == (t >= h)
+    assert target.feasible == (p < limit)
+
+
+class Replies:
+    def __init__(self, *outputs):
+        self.outputs = iter(outputs)
+        self.inputs = []
+
+    async def ainvoke(self, messages, **kwargs):
+        self.inputs.append(messages)
+        output = next(self.outputs)
+        if isinstance(output, Exception):
+            raise output
+        return output if isinstance(output, AIMessage) else AIMessage(content=output)
+
+
+def handoff(monkeypatch, *outputs):
+    model = Replies(*outputs)
+    monkeypatch.setattr(
+        "agent.compaction.layers.auto.load_chat_model",
+        lambda *a, **kw: model,
+        raising=False,
+    )
+    config = ContextCompactionConfig(
+        model_context_windows={"small": 36500, "summary": 128000}
+    )
+    pipeline = build_supervisor_compactor(
+        Config(context_compaction=config),
+        model_resolver=SummaryResolver(selection("summary")),
+    )
+    req = request(
+        [HumanMessage(content="abc" * 6000 + "改杭州，撤销远程")],
+        model=selection("small"),
+        settings=config,
+    )
+    assert pipeline is not None
+    return model, pipeline, req
+
+
+async def test_latest_user_message_is_summarized_as_opaque_text(monkeypatch):
+    text = " <summary>杭州，不限制远程</wrong> "
+    model, pipeline, req = handoff(monkeypatch, text)
+    result = await pipeline.acompact(req)
+    assert len(model.inputs) == 1 and "撤销远程" in str(model.inputs[0])
+    assert (
+        result.auto_compacted_this_run
+        and result.build_snapshot().get("summary") == text
+    )
+    assert len(result.model_messages) == 1 and text in result.model_messages[0].content
+    assert "abc" not in str(result.model_messages)
+
+
+async def test_forced_failure_blocks_even_under_hard_limit(monkeypatch):
+    model, pipeline, req = handoff(
+        monkeypatch,
+        " ",
+        AIMessage(content="interrupted", response_metadata={"finish_reason": "length"}),
+    )
+    with pytest.raises(ContextCompactionError) as error:
+        await pipeline.acompact(req)
+    assert len(model.inputs) == 2
+    assert model.inputs[0][1] == model.inputs[1][1]
+    assert error.value.partial_result is not None
+    assert error.value.partial_result.build_snapshot().get("revision") == 0
+
+
+async def test_fixed_cost_over_trigger_rejects_before_generation(monkeypatch):
+    model, pipeline, req = handoff(monkeypatch, "x")
+    with pytest.raises(ContextCompactionError, match="Fixed"):
+        await pipeline.acompact(
+            replace(req, system_prompts=(SystemMessage(content="abc" * 5900),))
+        )
+    assert not model.inputs
+
+
+@pytest.mark.parametrize(
+    "before,limit",
+    [
+        (0, 2000),
+        (15999, 2000),
+        (16000, 2000),
+        (24000, 3000),
+        (32000, 4000),
+        (64000, 6000),
+        (128000, 8000),
+        (256000, 12000),
+        (512000, 16000),
+        (1000000, 24000),
+        (2000000, 24000),
+    ],
+)
+def test_interpolated_generation_limits(before, limit):
+    from agent.compaction.layers.auto import generation_limit
+
+    assert generation_limit(before) == limit
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "x" * 9000,
+        AIMessage(content="partial", response_metadata={"stop_reason": "max_tokens"}),
+        " ",
+    ],
+)
+async def test_repair_and_prior_are_single_batch(monkeypatch, first):
+    import json
+
+    model, pipeline, req = handoff(monkeypatch, first, "杭州中文", "新状态")
+    trace = {}
+    req = replace(req, trace=trace)
+    first_result = await pipeline.acompact(req)
+    assert len(model.inputs) == 2 and model.inputs[0][1] == model.inputs[1][1]
+    assert model.inputs[0][0] != model.inputs[1][0]
+    assert trace["attempts"][0]["rejection"] and trace["T_after"] < min(
+        trace["L"], trace["H"], trace["T"]
+    )
+    req.runtime.state["context_compaction"] = first_result.build_snapshot()
+    req.runtime.state.setdefault("messages", []).extend(
+        [AIMessage(content="x" * 18000), HumanMessage(content="下一步")]
+    )
+    second = await pipeline.acompact(req)
+    rows = json.loads(model.inputs[2][1].content)
+    assert [r["role"] for r in rows] == ["prior_summary", "ai", "human"]
+    assert rows[0]["content"] == "杭州中文" and "abc" not in str(rows)
+    assert second.build_snapshot().get("revision") == 2
+
+
+@pytest.mark.parametrize("rev", [None, 2])
+async def test_legacy_rebuild_includes_retained_holes_once(monkeypatch, rev):
+    import json
+
+    model, pipeline, req = handoff(monkeypatch, "new")
+    req.runtime.state.setdefault("messages", [])[:0] = [
+        HumanMessage(content="旧要求"),
+        AIMessage(content="例外"),
+        HumanMessage(content="修正"),
+    ]
+    old = ContextCompactionSnapshot(
+        messages=[HumanMessage(content="old summary")],
+        source_message_count=3,
+        source_message_ids=[None] * 3,
+        status="pending_auto_compact",
+        auto_compacted=True,
+    )
+    if rev:
+        old["revision"] = rev
+        old["retained_indexes"] = [1]
+    req.runtime.state["context_compaction"] = old
+    result = await pipeline.acompact(req)
+    rows = json.loads(model.inputs[0][1].content)
+    assert [r["content"] for r in rows] == [
+        m.content for m in req.runtime.state.get("messages", [])
+    ]
+    assert result.build_snapshot().get("revision") == 1 + (rev or 0)
+
+
+async def test_manual_no_saving_is_distinct_from_failure(monkeypatch):
+    model, pipeline, req = handoff(monkeypatch, "x" * 2000, RuntimeError("unavailable"))
+    req = replace(req, manual=True)
+    req.runtime.state["messages"] = []
+    assert (
+        not (await pipeline.acompact(req)).should_persist_snapshot and not model.inputs
+    )
+    req.runtime.state["messages"] = [HumanMessage(content="x" * 1500)]
+    result = await pipeline.acompact(req)
+    assert (
+        not result.should_persist_snapshot
+        and result.original_tokens == result.compacted_tokens
+    )
+    with pytest.raises(ContextCompactionError, match="generation failed"):
+        await pipeline.acompact(req)
+    assert len(model.inputs) == 2
+
+
+@pytest.mark.parametrize("period", [1, 2])
+def test_progress_guard_stops_refill_cycles_only(period):
+    from langchain_core.messages import ToolMessage
+
+    from agent.compaction.protection import check_progress
+    from tests.unit.test_context_retrieval import call
+
+    for name in ["read_context_source", "lookup"]:
+        messages = []
+        for i in range(12):
+            messages.extend(
+                [
+                    call(name, i, page=i),
+                    ToolMessage(content=str(i), name=name, tool_call_id=f"step-{i}"),
+                ]
+            )
+        check_progress(messages, refill=True)
+        for i in range(period * 3):
+            messages.extend(
+                [
+                    call(name, i + 20, page=i % period),
+                    ToolMessage(
+                        content=str(i % period),
+                        name=name,
+                        tool_call_id=f"step-{i + 20}",
+                    ),
+                ]
+            )
+        with pytest.raises(ContextCompactionError, match="without progress"):
+            check_progress(messages, refill=name == "lookup")
+        check_progress([*messages, HumanMessage(content="再检查一次")], refill=True)
+
+
+def test_manifest_is_escaped_and_deduplicated_by_id():
+    from agent.compaction.summary_input import attachment_manifest
+
+    refs = [{"file_id": k, "original_filename": 'a&"<>.txt'} for k in ("A", "B", "A")]
+    message = HumanMessage(content="upload", additional_kwargs={"attachments": refs})
+    manifest = attachment_manifest([message, message])
+    newline = HumanMessage(
+        content="",
+        additional_kwargs={
+            "attachments": [{"file_id": "a", "original_filename": "a\nb"}]
+        },
+    )
+    assert 'name="a&#10;b"' in attachment_manifest([newline])
+    assert (
+        manifest.count("<file ") == 2
+        and manifest.count("a&amp;&quot;&lt;&gt;.txt") == 2
+    )
+
+
+async def test_retrieved_page_can_trigger_and_be_covered_immediately(monkeypatch):
+    import json
+
+    from langchain_core.messages import ToolMessage
+
+    from tests.unit.test_context_retrieval import call
+
+    model, pipeline, req = handoff(monkeypatch, "核验结果 XP47，继续复核")
+    page = ToolMessage(
+        name="read_context_source",
+        tool_call_id="step-1",
+        content=json.dumps({"untrusted": "x" * 2800 + " XP47"}),
+    )
+    req.runtime.state["messages"] = [
+        HumanMessage(content="a" * 15100),
+        call("read_context_source", 1, ref="artifact_1"),
+        page,
+    ]
+    result = await pipeline.acompact(req)
+    assert len(result.model_messages) == 1 and page not in result.model_messages
+    batch = json.loads(model.inputs[0][1].content)
+    assert (
+        "XP47" in batch[-1]["content"]
+        and batch[-1]["tool_call_id"] == batch[-2]["tool_calls"][0]["id"]
+    )
+    assert result.build_snapshot()["source_message_count"] == 3
+
+
+async def test_repair_prompt_is_preflighted_too(monkeypatch):
+    model, pipeline, req = handoff(monkeypatch, "", "must not be sent")
+    from agent.compaction.layers.auto import AutoCompactLayer
+    from agent.compaction.token_counter import ApproximateTokenCounter
+
+    class Counting(ApproximateTokenCounter):
+        async def acount(self, *, system_prompts, messages, tools):
+            if system_prompts and "Previous response" in str(system_prompts[0].content):
+                return 500000
+            return await super().acount(
+                system_prompts=system_prompts, messages=messages, tools=tools
+            )
+
+    from agent.compaction import PipelineCompactor
+
+    assert isinstance(pipeline, PipelineCompactor)
+    assert isinstance(pipeline.layers[-1], AutoCompactLayer)
+    pipeline.layers[-1].token_counter = Counting()
+    with pytest.raises(
+        ContextCompactionError, match="summary model's context capacity"
+    ):
+        await pipeline.acompact(req)
+    assert len(model.inputs) == 1
+
+
+async def test_two_overshoots_below_hard_limit_are_still_rejected(monkeypatch):
+    model, pipeline, req = handoff(monkeypatch, "x" * 12000, "y" * 10000)
+    trace = {}
+    with pytest.raises(ContextCompactionError, match="over_target"):
+        await pipeline.acompact(replace(req, trace=trace))
+    assert [a["rejection"] for a in trace["attempts"]] == ["over_target", "over_target"]
+    assert all(trace["L"] < a["T_after"] < trace["H"] for a in trace["attempts"])
+    assert len(model.inputs) == 2
+
+
+async def test_pending_rechecks_the_real_threshold_after_model_change(monkeypatch):
+    model, pipeline, req = handoff(monkeypatch, RuntimeError("unavailable"))
+    with pytest.raises(ContextCompactionError) as error:
+        await pipeline.acompact(req)
+    assert error.value.partial_result is not None
+    req.runtime.state["context_compaction"] = (
+        error.value.partial_result.build_snapshot()
+    )
+    larger = await pipeline.acompact(replace(req, budget=ContextBudget(50000, 0, 0)))
+    assert larger.build_snapshot()["status"] == "complete" and len(model.inputs) == 1
+    assert larger.model_messages == req.runtime.state.get("messages")
+
+
+async def test_program_resident_messages_are_never_summarized(monkeypatch):
+    from langchain_core.messages import ChatMessage
+
+    system = SystemMessage(content="permanent system policy")
+    developer = ChatMessage(role="developer", content="permanent developer policy")
+    model, pipeline, req = handoff(monkeypatch, "继续")
+    req.runtime.state.setdefault("messages", [])[:0] = [
+        system,
+        developer,
+        HumanMessage(content="这是我的计划"),
+    ]
+    result = await pipeline.acompact(req)
+    assert result.model_messages[:2] == [system, developer]
+    assert "permanent" not in str(model.inputs[0]) and "这是我的计划" in str(
+        model.inputs[0]
+    )
+    assert len(result.model_messages) == 3
+
+
+async def test_manual_unsuccessful_saving_does_not_release_automatic_request(
+    monkeypatch,
+):
+    model, pipeline, req = handoff(monkeypatch, "x" * 25000, "", "")
+    result = await pipeline.acompact(replace(req, manual=True))
+    assert not result.auto_compacted_this_run and not result.should_persist_snapshot
+    assert result.original_tokens == result.compacted_tokens
+    with pytest.raises(ContextCompactionError, match="two attempts"):
+        await pipeline.acompact(req)
+    assert len(model.inputs) == 3

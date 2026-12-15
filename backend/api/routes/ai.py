@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
+from agent.compaction import ContextCompactionError
 from db.repositories import (
     ChatFileRepository,
     ChatThreadFileRepository,
@@ -43,6 +44,8 @@ from schemas.ai import (
     AIChatRequest,
     AIChatResponse,
     AIChatStreamRequest,
+    CompactChatRequest,
+    CompactChatResponse,
     ThinkingOverride,
 )
 from schemas.chat_file import ChatFileDetail, ChatFileListItem
@@ -54,7 +57,7 @@ from services import (
     ModelSelectionService,
     UploadedChatFile,
 )
-from utils.i18n import request_locale
+from utils.i18n import public_run_error, request_locale
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -697,6 +700,57 @@ _RUN_ERRORS: dict[int | str, dict[str, Any]] = {
         429: "The conversation queue is full.",
     }.items()
 }
+
+_CONTEXT_ERRORS: dict[int | str, dict[str, Any]] = {
+    code: _error_response(msg, example=msg)
+    for code, msg in {
+        404: "Conversation or model selection not found.",
+        409: "The conversation is busy or compaction is disabled.",
+        422: "Invalid selection or thinking override.",
+        503: "Context could not be prepared. Check capacity and retry.",
+    }.items()
+}
+
+
+async def _context_request(
+    request: Request, thread_id: str, body: CompactChatRequest, *, estimate_only: bool
+) -> CompactChatResponse:
+    try:
+        return await request.app.state.chat_runs.compact(
+            thread_id, body, estimate_only=estimate_only
+        )
+    except ContextCompactionError as error:
+        detail = public_run_error(
+            f"Context compaction failed: {error}", request_locale(request)
+        )
+        raise HTTPException(503, detail) from error
+
+
+@router.post(
+    "/chats/{thread_id}/compact",
+    summary="Compact conversation context",
+    description="Synchronously replace the committed inference handoff using the current selection. No new messages, model answer or chat run. The operation conflicts with submission, queued or active work, pending input, deletion and other compactions.",
+    response_description="Estimated input before and after compaction and committed revision. No saving leaves the revision unchanged.",
+    responses=_CONTEXT_ERRORS,
+)
+async def compact_chat(
+    request: Request, thread_id: str, body: CompactChatRequest
+) -> CompactChatResponse:
+    return await _context_request(request, thread_id, body, estimate_only=False)
+
+
+@router.post(
+    "/chats/{thread_id}/context",
+    summary="Estimate conversation context",
+    description="Count the current deterministic input view including tools, system prompts and attachments. Does not generate a summary or write a checkpoint.",
+    response_description="Current input estimate in both token fields and the committed revision.",
+    responses=_CONTEXT_ERRORS,
+)
+async def estimate_chat_context(
+    request: Request, thread_id: str, body: CompactChatRequest
+) -> CompactChatResponse:
+    return await _context_request(request, thread_id, body, estimate_only=True)
+
 
 _RUN_BODY = {
     "requestBody": {

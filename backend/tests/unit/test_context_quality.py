@@ -9,9 +9,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from agent.compaction import ApproximateTokenCounter, build_supervisor_compactor
 from agent.compaction.index import RegistryCache
-from agent.compaction.memory import MINIMUM_MEMORY, Constraint, TaskMemory
 from agent.compaction.retrieval import context_tools
-from agent.compaction.summary_input import SUMMARY_ENVELOPE
 from schemas.config import Config, ContextCompactionConfig
 from tests.context_trace import EXPECTED, SYSTEM, score, stage
 from tests.flash_eval import FLASH, LUNA, Meter
@@ -63,16 +61,14 @@ async def test_repeat_preparation(temporary_database_manager, monkeypatch):
     """Replay identical messages. Measure preparation, excluding generation and indexing."""
 
     class Stub:
-        async def ainvoke(self, messages, *, max_repair_attempts):
-            assert max_repair_attempts == 0
-            return MINIMUM_MEMORY
+        async def ainvoke(self, messages, **kwargs):
+            return AIMessage(content="Continue")
 
     monkeypatch.setattr(
-        "agent.compaction.layers.auto.load_structured_model", lambda *a, **kw: Stub()
+        "agent.compaction.layers.auto.load_chat_model", lambda *a, **kw: Stub()
     )
     cfg = ContextCompactionConfig(
-        keep_recent_turns=0,
-        summary_max_tokens=2200,
+        summary_token_cap=2200,
         model_context_windows={"small": 36500, "summary": 128000},
     )
 
@@ -128,132 +124,53 @@ async def test_repeat_preparation(temporary_database_manager, monkeypatch):
     print("PREP_MS", timings)
 
 
-async def test_revocation_repair_reuses_history(
-    temporary_database_manager, monkeypatch
+@pytest.mark.parametrize("scenario", ["resume", "booking"])
+async def test_paid_harness_uses_only_synthetic_stub_offline(
+    temporary_database_manager,
+    temporary_async_database_manager,
+    monkeypatch,
+    tmp_path,
+    scenario,
 ):
-    history = []
+    from types import SimpleNamespace
 
-    class Summary:
-        async def ainvoke(self, messages, *, max_repair_attempts):
-            assert max_repair_attempts == 0
-            prompt, records = messages
-            history.append(records.content)
-            assert '"supersedes":[]' in prompt.content
-            if len(history) == 1:
-                return TaskMemory.model_validate(
-                    {
-                        **MINIMUM_MEMORY.model_dump(),
-                        "revoked_constraints": [
-                            {"constraint_id": "made-up", "refs": ["invalid"]}
-                        ],
-                    }
-                )
-            assert "singular ref" in prompt.content
-            return MINIMUM_MEMORY
+    from tests import flash_eval
+    from tests.context_trace import score_research
 
+    monkeypatch.setenv("OFFER_EVAL", "flash")
+    monkeypatch.setenv("OFFER_EVAL_SCENARIO", scenario)
     monkeypatch.setattr(
-        "agent.compaction.layers.auto.load_structured_model", lambda *a, **kw: Summary()
+        flash_eval, "dotenv_values", lambda *a, **kw: {"DEEPSEEK_API_KEY": "dummy"}
     )
-    cfg = ContextCompactionConfig(
-        keep_recent_turns=0, model_context_windows={"small": 36500}
-    )
-    pipeline = build_supervisor_compactor(
-        Config(context_compaction=cfg),
-        model_resolver=SummaryResolver(selection("summary")),
-    )
-    assert pipeline
-    raw = stage(0)
-    tools = context_tools(
-        RegistryCache(temporary_database_manager).build("repair", raw)
-    )
-    req = request(raw, model=selection("small"), settings=cfg)
-    result = await pipeline.acompact(replace(req, tools=tuple(tools)))
-    assert result.auto_compacted_this_run
-    assert len(history) == 2 and history[0] == history[1]
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "dev").mkdir()
 
+    async def generate(self, messages, tools, kind, limit):
+        if kind == "summary":
+            assert not tools and "<summary>" in messages[0].content
+            self.calls.append({"finish_reason": "stop", "input": 1000, "output": 50})
+            return SimpleNamespace(content="交接")
+        assert tools and "交接" in str(messages)
+        self.calls.append({"kind": kind})
+        return SimpleNamespace(content="{}", tool_calls=[])
 
-async def test_eight_revisions_with_replacement_and_revocation(
-    temporary_database_manager, monkeypatch
-):
-    """Script candidate dispositions. Verify the durable evidence and the next input."""
-
-    class Script:
-        async def ainvoke(self, messages, *, max_repair_attempts):
-            records = json.loads(messages[1].content)
-            prior = MINIMUM_MEMORY
-            if records[0]["role"] == "prior_summary":
-                assert 'Return "migration":[]' in messages[0].content
-                assert "For each legacy_constraints" not in messages[0].content
-                prior = TaskMemory.model_validate_json(
-                    records[0]["content"].removeprefix(SUMMARY_ENVELOPE)
-                )
-            row = next(
-                r
-                for r in records
-                if r["role"] == "human" and r["content"].startswith("要求")
-            )
-            ref = row["allowed_refs"][0]
-
-            def constraint(text, old=None):
-                return Constraint(
-                    text=text,
-                    origin="user",
-                    refs=[ref],
-                    supersedes=[old.constraint_id] if old else [],
-                )
-
-            items = list(prior.active_constraints)
-            revoked = []
-            if "上海" in row["content"]:
-                items = [constraint(t) for t in ["中文", "上海", "远程"]]
-            elif "杭州" in row["content"]:
-                items[1] = constraint("杭州", items[1])
-            elif "撤销" in row["content"]:
-                revoked = [dict(constraint_id=items.pop().constraint_id, ref=ref)]
-            return TaskMemory.model_validate(
-                {
-                    **MINIMUM_MEMORY.model_dump(),
-                    "active_constraints": items,
-                    "revoked_constraints": revoked,
-                }
-            )
-
-    monkeypatch.setattr(
-        "agent.compaction.layers.auto.load_structured_model", lambda *a, **kw: Script()
+    monkeypatch.setattr(Meter, "generate", generate)
+    await flash_eval.test_trace(
+        "pressure",
+        temporary_database_manager,
+        temporary_async_database_manager,
+        monkeypatch,
     )
-    cfg = ContextCompactionConfig(
-        keep_recent_turns=0, model_context_windows={"small": 36500}
+    report = json.loads(
+        (tmp_path / "dev/handoff-results.jsonl").read_text(encoding="utf8")
     )
-    pipeline = build_supervisor_compactor(
-        Config(context_compaction=cfg),
-        model_resolver=SummaryResolver(selection("summary")),
+    assert report["accepted"] == report["continued"] == 3 and report["completed"] == 0
+    assert all(
+        item["generations"] == 1
+        and item["T_after"] < min(item["L"], item["H"], item["T"])
+        and not item["task_complete"]
+        for item in report["triggers"]
     )
-    assert pipeline
-    raw = []
-    saved = None
-    for i in range(8):
-        update = {0: "中文，上海，远程", 2: "改投杭州", 4: "撤销远程"}.get(i, "不变")
-        raw.extend(
-            [
-                HumanMessage(content="要求：" + update),
-                AIMessage(content="建议投北京，未经确认。" + "旧版岗位资料" * 1200),
-                HumanMessage(content="继续"),
-            ]
-        )
-        reg = RegistryCache(temporary_database_manager).build("drift", raw)
-        req = request(raw, model=selection("small"), settings=cfg)
-        if saved:
-            req.runtime.state["context_compaction"] = saved
-        result = await pipeline.acompact(replace(req, tools=tuple(context_tools(reg))))
-        saved = result.build_snapshot()
-        assert saved.get("revision") == i + 1
-        memory = TaskMemory.model_validate_json(
-            str(saved["messages"][0].content).removeprefix(SUMMARY_ENVELOPE)
-        )
-        assert [c.text for c in memory.active_constraints] == [
-            "中文",
-            "上海" if i < 2 else "杭州",
-        ] + (["远程"] if i < 4 else [])
-        assert memory.active_constraints[0].refs == reg.refs(0)
-        assert memory.active_constraints[1].refs == reg.refs(0 if i < 2 else 6)
-        assert bool(memory.revoked_constraints) == (i == 4)
+    assert score_research(
+        2, json.dumps(dict(room="新厅", seats=26, ticket="Q77", next="签到草稿"))
+    )["complete"]

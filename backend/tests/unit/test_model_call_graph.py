@@ -1286,12 +1286,15 @@ class PersistedViewCompactor:
             original_tokens=100,
             compacted_tokens=20,
             applied_layers=("test",),
-            source_message_count=len(raw_messages),
-            source_message_ids=tuple(
-                getattr(message, "id", None) for message in raw_messages
-            ),
-            snapshot_status="complete",
-            auto_compacted=True,
+            durable={
+                "summary": "compact model view",
+                "source_message_count": len(raw_messages),
+                "source_message_ids": [
+                    getattr(message, "id", None) for message in raw_messages
+                ],
+                "status": "complete",
+                "auto_compacted": True,
+            },
             auto_compacted_this_run=True,
             should_persist_snapshot=True,
         )
@@ -1341,7 +1344,7 @@ async def test_compaction_sidecar_is_checkpointed_before_business_model_call(
     stored_snapshot = checkpoint.checkpoint["channel_values"]["context_compaction"]
     assert stored_snapshot["status"] == "complete"
     assert stored_snapshot["auto_compacted"] is True
-    assert stored_snapshot["messages"][0].content == "compact model view"
+    assert stored_snapshot["summary"] == "compact model view"
 
 
 async def test_successful_compaction_sidecar_survives_business_model_failure(
@@ -1382,7 +1385,7 @@ async def test_successful_compaction_sidecar_survives_business_model_failure(
     assert checkpoint is not None
     stored_snapshot = checkpoint.checkpoint["channel_values"]["context_compaction"]
     assert stored_snapshot["status"] == "complete"
-    assert stored_snapshot["messages"][0].content == "compact model view"
+    assert stored_snapshot["summary"] == "compact model view"
 
 
 async def test_bad_request_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:

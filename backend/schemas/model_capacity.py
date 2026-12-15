@@ -93,6 +93,10 @@ class ModelCapacityResponse(CapacityLimits):
         description="Estimated Supervisor input hard limit after output reserve and safety margin.",
         examples=[98_000, None],
     )
+    trigger_input_tokens: int | None = Field(
+        description="Estimated input threshold at which Supervisor blocks for compaction. Null if disabled or unavailable.",
+        examples=[88_200, None],
+    )
     budget_error: str | None = Field(
         description="Localized configuration error when the Supervisor budget cannot be prepared.",
         examples=[None],

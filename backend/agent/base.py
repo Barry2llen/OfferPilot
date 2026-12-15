@@ -36,7 +36,10 @@ type ContextCompactionStatus = Literal["complete", "pending_auto_compact"]
 class ContextCompactionSnapshot(TypedDict):
     """Durable memory and coverage, or a legacy rendered sidecar."""
 
-    messages: list[BaseMessage]
+    messages: NotRequired[list[BaseMessage]]
+    format_version: NotRequired[int]
+    summary: NotRequired[str]
+    deleted_indexes: NotRequired[list[int]]
     source_message_count: int
     source_message_ids: list[str | None]
     status: ContextCompactionStatus

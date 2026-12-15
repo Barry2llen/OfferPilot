@@ -101,10 +101,13 @@ def _selection_response(
     connection = resolve_model_connection(selection)
     capacity = policy.capacity_service.resolve(selection, connection)
     available_input_tokens = None
+    trigger_input_tokens = None
     budget_error = None
     try:
         budget = policy.prepare(selection, connection, capacity)
         available_input_tokens = budget.available_input_tokens
+        if policy.config.enabled:
+            trigger_input_tokens = budget.trigger_input_tokens
     except ValueError:
         budget_error = localize_error(
             model_budget_error(selection), request_locale(request)
@@ -133,6 +136,7 @@ def _selection_response(
             uses_stale_cache=capacity.uses_stale_cache,
             fallback_context_window_tokens=capacity.fallback_context_window_tokens,
             available_input_tokens=available_input_tokens,
+            trigger_input_tokens=trigger_input_tokens,
             budget_error=budget_error,
         ),
     )

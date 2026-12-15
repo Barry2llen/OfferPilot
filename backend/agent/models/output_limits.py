@@ -150,6 +150,37 @@ def _with_output_limit(
     provider = selection.provider.provider.lower()
     params = deepcopy(selection.extra_params)
     thinking = selection.thinking
+    if summary:
+        # Never inherit JSON mode, schema overrides, tool choices or streaming from chat.
+        for container in (
+            params,
+            params.get("extra_body"),
+            params.get("generationConfig"),
+            params.get("generation_config"),
+            params.get("model_kwargs"),
+        ):
+            if isinstance(container, dict):
+                for key in (
+                    "response_format",
+                    "response_schema",
+                    "responseSchema",
+                    "response_mime_type",
+                    "responseMimeType",
+                    "response_json_schema",
+                    "responseJsonSchema",
+                    "tools",
+                    "tool_choice",
+                    "functions",
+                    "function_call",
+                    "stream",
+                    "streaming",
+                ):
+                    container.pop(key, None)
+                for key in ("text", "output_config"):
+                    if isinstance(container.get(key), dict):
+                        container[key].pop("format", None)
+                        if not container[key]:
+                            container.pop(key)
     if provider == "google":
         fields = (
             (*_GOOGLE_LIMITS, "candidate_count", "candidateCount")
@@ -203,7 +234,11 @@ def summary_output_selection(selection: ModelSelection, limit: int) -> ModelSele
 
 
 def summary_thinking_reserve(selection: ModelSelection) -> int:
-    return _anthropic_thinking_budget(selection) or 0
+    thinking = selection.thinking
+    if thinking and thinking.type == "budget" and isinstance(thinking.value, int):
+        # A negative Google budget asks the model to choose dynamically.
+        return max(0, thinking.value)
+    return 0
 
 
 def _anthropic_thinking_budget(selection: ModelSelection) -> int | None:

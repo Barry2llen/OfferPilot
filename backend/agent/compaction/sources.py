@@ -15,7 +15,6 @@ from langchain_core.messages import (
     AIMessage,
     BaseMessage,
     HumanMessage,
-    SystemMessage,
     ToolMessage,
 )
 
@@ -105,13 +104,12 @@ class SourceRegistry:
         self.origins: dict[str, int] = {}
         self.sources: dict[str, ContextSourceRef] = {}
         self.by_message: dict[int, list[str]] = defaultdict(list)
-        self.user_files: dict[str, dict[str, str]] = {}
         self.files: dict[int, dict[str, str]] = {}
         self.missing_file_grant = False
         self.prefixes = [fingerprint(thread)]
         self.latest: dict[tuple[str, str], str] = {}
         self.keys: list[object] = []
-        self.payload_indexes: list[int] = []
+        self.images: dict[str, tuple[dict, ...]] = {}
         self.indexed_bytes = 0
         self.scope = (
             self.authorization()
@@ -252,12 +250,11 @@ class SourceRegistry:
         result._analysis_calls = self._analysis_calls.copy()
         result.sources = self.sources.copy()
         result.by_message = self.by_message.copy()
-        result.user_files = self.user_files.copy()
         result.files = self.files.copy()
         result.latest = self.latest.copy()
         result.prefixes = self.prefixes.copy()
         result.keys = self.keys.copy()
-        result.payload_indexes = self.payload_indexes.copy()
+        result.images = self.images.copy()
         result._extend(tail)
         return result
 
@@ -266,12 +263,6 @@ class SourceRegistry:
             self.keys.append(_signature(message))
             if not isinstance(message, ToolMessage):
                 self._pending_calls.clear()
-            if (
-                isinstance(message.content, list)
-                or message.additional_kwargs.get("attachments")
-                or isinstance(message, SystemMessage)
-            ):
-                self.payload_indexes.append(i)
             layout = (
                 attachment_content(message)
                 if isinstance(message, HumanMessage)
@@ -327,22 +318,6 @@ class SourceRegistry:
                 )
             )
 
-    def legacy_digest(self, messages: Sequence[BaseMessage]) -> str:
-        digest = fingerprint(self.thread)
-        for i, message in enumerate(messages):
-            digest = fingerprint(
-                encode(
-                    [
-                        digest,
-                        message.id,
-                        message.content,
-                        self.by_message[i],
-                        self.files.get(i),
-                    ]
-                )
-            )
-        return digest
-
     def _user(
         self,
         i: int,
@@ -351,6 +326,13 @@ class SourceRegistry:
         allowed: set[tuple[str, str]],
         latest: dict[tuple[str, str], str],
     ) -> None:
+        if (
+            layout is None
+            and message.additional_kwargs.get("attachments")
+            and isinstance(message.content, list)
+        ):
+            # Without a trusted span boundary, old injected data has no safe raw fallback.
+            self.missing_file_grant = True
         if layout is None and isinstance(message.content, list):
             # Legacy blocks can mix user text and injected documents.
             prompt = message.additional_kwargs.get("display_content")
@@ -358,7 +340,7 @@ class SourceRegistry:
                 return
         else:
             prompt = layout.prompt if layout else extract_text_content(message.content)
-        user = self._add(
+        self._add(
             i,
             message,
             "user",
@@ -366,6 +348,11 @@ class SourceRegistry:
             encode(layout.refs) if layout else "",
         )
         if layout:
+            if any(
+                (ref["file_id"], ref["injection_mode"]) not in allowed
+                for ref in layout.refs
+            ):
+                self.missing_file_grant = True
             for span in layout.spans:
                 identity = span["file_id"], span["injection_mode"]
                 latest.pop(identity, None)
@@ -375,7 +362,7 @@ class SourceRegistry:
                     continue
                 blocks = layout.payload(span)
                 if identity[1] == "image":
-                    # This is a file locator only, never a substitute for image bytes.
+                    # Keep bytes in the existing raw history, never in retrieval responses.
                     metadata = next(
                         r for r in layout.refs if r["file_id"] == identity[0]
                     )
@@ -387,7 +374,7 @@ class SourceRegistry:
                             {
                                 **metadata,
                                 "payload_sha256": fingerprint(encode(blocks)),
-                                "image_available": False,
+                                "image_pages": len(blocks),
                             }
                         ),
                         metadata["original_filename"],
@@ -396,6 +383,9 @@ class SourceRegistry:
                     )
                     if locator:
                         latest[identity] = locator
+                        self.images[locator] = tuple(
+                            b for b in blocks if isinstance(b, dict)
+                        )
                     continue
                 if (
                     len(blocks) != 1
@@ -424,8 +414,6 @@ class SourceRegistry:
                 for r in layout.refs
                 if (key := (r["file_id"], r["injection_mode"])) in latest
             }
-            if user:
-                self.user_files[user] = self.files[i]
 
     def _add(
         self,

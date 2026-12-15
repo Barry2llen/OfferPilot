@@ -1,5 +1,5 @@
+from decimal import Decimal
 from functools import lru_cache
-from math import floor
 from pathlib import Path
 from typing import Any, Literal
 
@@ -47,30 +47,46 @@ class ContextCompactionConfig(BaseModel):
     reserved_output_tokens: int = Field(default=20_000, ge=0)
     safety_margin_tokens: int = Field(default=10_000, ge=0)
     trigger_input_ratio: float = Field(
-        default=0.80,
+        default=0.90,
         gt=0,
         lt=1,
-        description="Fraction of the hard input limit that triggers proactive summarization.",
-        examples=[0.80],
+        description="Fraction of the hard input budget that requires a handoff.",
+        examples=[0.90],
     )
-    target_input_ratio: float = Field(
-        default=0.60,
-        gt=0,
-        lt=1,
-        description="Fraction of the hard input limit targeted by proactive summarization.",
-        examples=[0.60],
-    )
-    summary_max_tokens: int = Field(
-        default=4_000,
+    summary_base_tokens: int = Field(
+        default=2000,
         gt=0,
         strict=True,
-        description="Maximum total generation tokens for one summary request, including thinking where applicable.",
-        examples=[4000],
+        description="Space above fixed overhead in the dynamic target.",
+        examples=[2000],
     )
-    keep_recent_turns: int = Field(default=4, ge=0)
+    summary_token_cap: int | None = Field(
+        default=None,
+        gt=0,
+        strict=True,
+        description="Optional additional ceiling on summary generation including thinking.",
+        examples=[4000, None],
+    )
+
     tool_result_max_characters: int = Field(default=6_000, ge=1)
     compact_historical_attachments: bool = True
     model_context_windows: dict[str, int] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_settings(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        settings = dict(value)
+        legacy = "keep_recent_turns" in settings or "target_input_ratio" in settings
+        settings.pop("keep_recent_turns", None)
+        settings.pop("target_input_ratio", None)
+        if legacy and settings.get("trigger_input_ratio") == 0.8:
+            settings.pop("trigger_input_ratio")
+        old_limit = settings.pop("summary_max_tokens", None)
+        if old_limit is not None and old_limit != 4000:
+            settings.setdefault("summary_token_cap", old_limit)
+        return settings
 
     @field_validator("model_context_windows", mode="before")
     @classmethod
@@ -92,12 +108,11 @@ class ContextCompactionConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_capacity(self) -> "ContextCompactionConfig":
-        input_watermarks(
+        input_trigger(
             self.default_max_context_tokens
             - self.reserved_output_tokens
             - self.safety_margin_tokens,
             self.trigger_input_ratio,
-            self.target_input_ratio,
         )
         return self
 
@@ -109,9 +124,8 @@ class ContextCompactionConfig(BaseModel):
                 self.reserved_output_tokens,
                 self.safety_margin_tokens,
                 self.trigger_input_ratio,
-                self.target_input_ratio,
-                self.summary_max_tokens,
-                self.keep_recent_turns,
+                self.summary_base_tokens,
+                self.summary_token_cap,
                 self.tool_result_max_characters,
                 self.compact_historical_attachments,
                 tuple(sorted(self.model_context_windows.items())),
@@ -119,19 +133,13 @@ class ContextCompactionConfig(BaseModel):
         )
 
 
-def input_watermarks(
-    hard_limit: int, trigger_ratio: float, target_ratio: float
-) -> tuple[int, int]:
-    if not 0 < target_ratio < trigger_ratio < 1:
-        raise ValueError("Expected 0 < target_input_ratio < trigger_input_ratio < 1.")
-    trigger = floor(hard_limit * trigger_ratio)
-    target = floor(hard_limit * target_ratio)
-    if not 0 < target < trigger < hard_limit:
+def input_trigger(hard_limit: int, trigger_ratio: float) -> int:
+    trigger = int(Decimal(str(trigger_ratio)) * hard_limit)
+    if not 0 < trigger < hard_limit:
         raise ValueError(
-            "Context window, output reserve and safety margin must leave distinct "
-            f"positive input watermarks (target={target}, trigger={trigger}, hard={hard_limit})."
+            "Context window, output reserve and safety margin must leave a positive input trigger below the hard limit."
         )
-    return trigger, target
+    return trigger
 
 
 class ChatRunsConfig(BaseModel):

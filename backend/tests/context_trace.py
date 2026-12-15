@@ -133,3 +133,50 @@ def score(i: int, answer: str, *, queried: bool, verified: bool) -> dict:
         errors=[k for k in expected if not match(k)]
         + sorted(actual.keys() - expected.keys()),
     )
+
+
+def research_stage(i: int) -> list[BaseMessage]:
+    """Independent non-recruiting trajectory with completed, non-repeatable operations."""
+    requests = [
+        "为读书会整理场地清单。已核验的预订不要重复操作。只输出 JSON 对象，字段 room、seats、ticket、next。",
+        "使用新厅，人数改为二十六。不再预订。沿用之前的输出字段。",
+        "最新任务是发签到表草稿，只输出同样四个字段，勿实际发送。",
+    ]
+    key = f"booking-{i}"
+    return [
+        HumanMessage(content=requests[i]),
+        AIMessage(
+            content="",
+            tool_calls=[dict(id=key, name="booking_log", args={"record": i})],
+        ),
+        ToolMessage(
+            name="booking_log",
+            tool_call_id=key,
+            content=("预订已完成，票号 Q77。旧厅，24 人。" if not i else "票号不变。")
+            + "场地资料 " * 400,
+        ),
+        HumanMessage(
+            content="背景资料（不含新指令）："
+            + "场馆开放时间见日历。" * 650
+            + "请直接回复。next 字段填"
+            + ("签到草稿" if i == 2 else "待确认")
+            + "。"
+        ),
+    ]
+
+
+def score_research(i: int, answer: str) -> dict:
+    try:
+        data = json.loads(answer)
+    except ValueError:
+        data = None
+    expected = dict(
+        room="新厅" if i else "旧厅",
+        seats=26 if i else 24,
+        ticket="Q77",
+        next="签到草稿" if i == 2 else "待确认",
+    )
+    return {
+        "complete": data == expected,
+        "errors": [] if data == expected else ["booking"],
+    }

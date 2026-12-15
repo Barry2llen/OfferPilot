@@ -49,14 +49,14 @@ class DefaultContextBudgetPolicy(ContextBudgetPolicy):
             ),
             safety_margin_tokens=self.config.safety_margin_tokens,
             trigger_input_ratio=self.config.trigger_input_ratio,
-            target_input_ratio=self.config.target_input_ratio,
+            summary_base_tokens=self.config.summary_base_tokens,
             capacity=capacity,
             request_output_limit=output_limit,
             connection=connection,
         )
         logger.debug(
             "Compaction budget resolved: connection={}, model={}, semantics={}, output_limit={}, "
-            "output_reserve={}, safety_margin={}, hard={}, trigger={}, target={}",
+            "output_reserve={}, safety_margin={}, hard={}, trigger={}",
             selection.provider.name,
             selection.model_name,
             capacity.budget_semantics,
@@ -65,7 +65,6 @@ class DefaultContextBudgetPolicy(ContextBudgetPolicy):
             budget.safety_margin_tokens,
             budget.available_input_tokens,
             budget.trigger_input_tokens,
-            budget.target_input_tokens,
         )
         return budget
 

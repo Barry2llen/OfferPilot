@@ -14,6 +14,44 @@ class ThinkingOverride(BaseModel):
     )
 
 
+class CompactChatRequest(BaseModel):
+    selection_id: int = Field(
+        gt=0, description="Current main model selection ID.", examples=[1]
+    )
+    thinking_override: ThinkingOverride | None = Field(
+        default=None,
+        description="Temporary main model thinking settings.",
+        examples=[{"value": "high"}],
+    )
+
+
+class CompactChatResponse(BaseModel):
+    changed: bool = Field(
+        description="Whether a replacement handoff was committed.", examples=[True]
+    )
+    available_input_tokens: int = Field(
+        description="Hard input budget for this selection including any thinking override.",
+        examples=[98000],
+    )
+    trigger_input_tokens: int = Field(
+        description="Input threshold for automatic compaction.", examples=[88200]
+    )
+    before_tokens: int = Field(
+        description="Estimated complete input after deterministic preparation.",
+        examples=[90000],
+    )
+    after_tokens: int = Field(
+        description="Estimated complete input after the operation.", examples=[17520]
+    )
+    revision: int = Field(
+        description="Latest committed handoff revision.", examples=[3]
+    )
+    thread_id: str = Field(
+        description="Conversation whose context was checked.",
+        examples=["conversation-001"],
+    )
+
+
 class AIChatCommand(BaseModel):
     type: Literal["prompt", "continue", "retry", "query"] = Field(
         description=(
@@ -209,7 +247,7 @@ class AIChatHistorySummary(BaseModel):
     )
     context_compacted: bool = Field(
         default=False,
-        description="Whether Supervisor has successfully created a reusable auto-compacted context view for this thread.",
+        description="Whether a reusable automatic or manual handoff has been committed for this thread.",
         examples=[True],
     )
     updated_at: datetime = Field(

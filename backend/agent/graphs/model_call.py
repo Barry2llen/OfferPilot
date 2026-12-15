@@ -36,6 +36,7 @@ from ..checkpointers import DatabaseCheckpointer
 from ..compaction import (
     ApproximateTokenCounter,
     CompactionRequest,
+    CompactionResult,
     Compactor,
     ContextBudget,
     ContextBudgetPolicy,
@@ -206,109 +207,141 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 logger.exception("Failed to read model configuration")
                 await ask_user(InputRequest(type="error", message=str(error)))
 
+    async def prepare_request(
+        self,
+        state: State,
+        *,
+        thread_id: str,
+        manual: bool = False,
+        estimate_only: bool = False,
+    ) -> tuple[_PreparedModelCall, CompactionResult]:
+        """Assemble and validate the same request for graph and manual commits."""
+        if self.compactor is None:
+            raise ContextCompactionError("Context compaction is disabled.")
+        previous = state.get("context_compaction")
+        raw_revision = previous.get("revision") if isinstance(previous, dict) else None
+        revision = normalized_revision(raw_revision)
+        selection = self._resolve_model_selection(state)
+        if selection is None:
+            raise ContextCompactionError("Model selection is required.")
+        if isinstance(selection, ModelSelection):
+            selection = selection.model_copy(deep=True)
+        resolved_state = copy(state)
+        resolved_state["model"] = selection
+        runtime = self.get_runtime(resolved_state)
+        runtime = runtime._replace(
+            additional_keywords={**runtime.additional_keywords, "thread_id": thread_id}
+        )
+        tools = tuple(await resolve_tools(self.tools, runtime))
+        system_prompts = tuple(self.system_prompts(runtime))
+        try:
+            budget = self.context_budget_policy.resolve(selection)
+        except ValueError as error:
+            logger.warning("Invalid context compaction budget: {}", error)
+            detail = (
+                model_budget_error(selection)
+                if isinstance(selection, ModelSelection)
+                else "Invalid model context budget configuration."
+            )
+            raise ContextCompactionError(detail) from error
+        request_selection = selection
+        if budget.connection is not None:
+            request_selection = main_output_selection(
+                selection, budget.request_output_limit, budget.connection
+            )
+        result = await self.compactor.acompact(
+            CompactionRequest(
+                runtime=runtime,
+                system_prompts=system_prompts,
+                tools=tools,
+                budget=budget,
+                manual=manual,
+                thread_id=thread_id,
+                estimate_only=estimate_only,
+            )
+        )
+        messages = tuple(result.model_messages)
+        message_groups(messages)
+        tokens = await self.token_counter.acount(
+            system_prompts=system_prompts, messages=messages, tools=tools
+        )
+        if (
+            not manual
+            and not estimate_only
+            and isinstance(self.compactor, PipelineCompactor)
+            and tokens >= budget.trigger_input_tokens
+        ):
+            raise ContextCompactionError("Summary rejected at final request recount.")
+        if not manual and not estimate_only and tokens > budget.available_input_tokens:
+            raise ContextCompactionError("Model input exceeds the hard limit.")
+        if (
+            result.auto_compacted_this_run
+            and result.target
+            and not result.target.accepts(tokens)
+        ):
+            raise ContextCompactionError("Summary rejected at final request recount.")
+        registry = bound_registry(tools)
+        if (
+            registry
+            and registry.files
+            and not result.auto_compacted_this_run
+            and registry.scope != await asyncio.to_thread(registry.authorization)
+        ):
+            raise ContextCompactionError("Attachment access changed for this thread.")
+        if result.deleted_indexes is not None and (
+            registry is None
+            or await asyncio.to_thread(registry.deleted_indexes)
+            != result.deleted_indexes
+        ):
+            raise ContextCompactionError("Context changed during summarization.")
+        if result.auto_compacted_this_run and registry:
+            raw = state.get("messages", [])
+            if (
+                not await asyncio.to_thread(registry.still_current, raw)
+                or state.get("context_compaction") is not previous
+                or (
+                    isinstance(previous, dict)
+                    and (
+                        type(previous.get("revision")) is not type(raw_revision)
+                        or previous.get("revision") != raw_revision
+                    )
+                )
+                or result.durable.get("revision") != revision + 1
+            ):
+                raise ContextCompactionError("Context changed during summarization.")
+            configurable = {} if manual else get_config().get("configurable", {})
+            saver = configurable.get(CONFIG_KEY_CHECKPOINTER)
+            parent = configurable.get(CONFIG_KEY_CHECKPOINT_MAP, {}).get("")
+            if (
+                isinstance(saver, DatabaseCheckpointer)
+                and parent
+                and await saver.is_superseded(registry.thread, parent)
+            ):
+                raise ContextCompactionError("Context changed during summarization.")
+        prepared = _PreparedModelCall(
+            selection,
+            request_selection,
+            budget,
+            tools,
+            (*system_prompts, *messages),
+        )
+        return prepared, replace(result, compacted_tokens=tokens)
+
     async def _prepare_context_node(self, state: State) -> _PreparedState:
         """Prepare and checkpoint the Supervisor model view before inference."""
 
         assert self.compactor is not None
         state = await self._refresh_model_selection(state)
-        previous = state.get("context_compaction")
-        raw_revision = previous.get("revision") if isinstance(previous, dict) else None
-        revision = normalized_revision(raw_revision)
         try:
-            selection = self._resolve_model_selection(state)
-            if selection is None:
-                raise ContextCompactionError("Model selection is required.")
-            if isinstance(selection, ModelSelection):
-                selection = selection.model_copy(deep=True)
-            resolved_state = copy(state)
-            resolved_state["model"] = selection
-            runtime = self.get_runtime(resolved_state)
-            tools = tuple(await resolve_tools(self.tools, runtime))
-            system_prompts = tuple(self.system_prompts(runtime))
             try:
-                budget = self.context_budget_policy.resolve(selection)
-            except ValueError as error:
-                logger.warning("Invalid context compaction budget: {}", error)
-                detail = (
-                    model_budget_error(selection)
-                    if isinstance(selection, ModelSelection)
-                    else "Invalid model context budget configuration."
+                thread_id = str(
+                    get_config().get("configurable", {}).get("thread_id", "")
                 )
-                raise ContextCompactionError(detail) from error
-            request_selection = selection
-            if budget.connection is not None:
-                request_selection = main_output_selection(
-                    selection, budget.request_output_limit, budget.connection
-                )
-            result = await self.compactor.acompact(
-                CompactionRequest(
-                    runtime=runtime,
-                    system_prompts=system_prompts,
-                    tools=tools,
-                    budget=budget,
-                )
-            )
-            messages = tuple(result.model_messages)
-            message_groups(messages)
-            tokens = await self.token_counter.acount(
-                system_prompts=system_prompts, messages=messages, tools=tools
-            )
-            if tokens > budget.available_input_tokens:
-                raise ContextCompactionError(
-                    "Model input exceeds the hard limit with required content preserved."
-                )
-            registry = bound_registry(tools)
-            if (
-                registry
-                and registry.files
-                and not result.auto_compacted_this_run
-                and registry.scope != await asyncio.to_thread(registry.authorization)
-            ):
-                raise ContextCompactionError(
-                    "Attachment access changed for this thread."
-                )
-            if result.deleted_indexes is not None and (
-                registry is None
-                or await asyncio.to_thread(registry.deleted_indexes)
-                != result.deleted_indexes
-            ):
-                raise ContextCompactionError("Context changed during summarization.")
-            if result.auto_compacted_this_run and result.durable is not None:
-                raw = state.get("messages", [])
-                if (
-                    registry is None
-                    or not await asyncio.to_thread(registry.still_current, raw)
-                    or state.get("context_compaction") is not previous
-                    or (
-                        isinstance(previous, dict)
-                        and (
-                            type(previous.get("revision")) is not type(raw_revision)
-                            or previous.get("revision") != raw_revision
-                        )
-                    )
-                    or result.durable.get("revision") != revision + 1
-                ):
-                    raise ContextCompactionError(
-                        "Context changed during summarization."
-                    )
-                configurable = get_config().get("configurable", {})
-                saver = configurable.get(CONFIG_KEY_CHECKPOINTER)
-                parent = configurable.get(CONFIG_KEY_CHECKPOINT_MAP, {}).get("")
-                if (
-                    isinstance(saver, DatabaseCheckpointer)
-                    and parent
-                    and await saver.is_superseded(registry.thread, parent)
-                ):
-                    raise ContextCompactionError(
-                        "Context changed during summarization."
-                    )
-            prepared = _PreparedModelCall(
-                selection,
-                request_selection,
-                budget,
-                tools,
-                (*system_prompts, *messages),
-            )
+            except RuntimeError:
+                thread_id = ""
+            prepared, result = await self.prepare_request(state, thread_id=thread_id)
+            tokens = result.compacted_tokens
+            budget = prepared.budget
         except ContextCompactionError as error:
             message = f"Context compaction failed: {error}"
             logger.error(message)
@@ -342,7 +375,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 "Model input verified: "
                 f"original_tokens={result.original_tokens}, "
                 f"compacted_tokens={tokens}, "
-                f"memory_revision={result.durable.get('revision', 0) if result.durable else 0}, "
+                f"memory_revision={result.durable.get('revision', 0)}, "
                 f"available_input_tokens={budget.available_input_tokens}, "
                 f"applied_layers={result.applied_layers}, "
                 f"original_messages={len(state.get('messages', []))}, "

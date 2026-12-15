@@ -55,7 +55,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
     ) -> bool:
         return bool(
             row.parent_checkpoint_id
-            and row.source == "loop"
+            and row.source in {"loop", "update"}
             and "context_compaction" in new_versions
             and isinstance(sidecar := values.get("context_compaction"), dict)
             and "revision" in sidecar
@@ -65,6 +65,7 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
         """Check the parent generation without loading historical message blobs."""
         async with self._async_manager.session_scope() as session:
             latest = await AsyncCheckpointRepository(session).get_checkpoint(thread, "")
+            # Async graph durability may still be committing the expected parent.
             return latest is not None and latest.checkpoint_id > expected
 
     @override

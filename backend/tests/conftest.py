@@ -101,3 +101,17 @@ def temporary_async_database_manager(
         yield manager
     finally:
         asyncio.run(manager.dispose())
+
+
+@pytest.fixture(autouse=True)
+def offline_handoffs(request, monkeypatch):
+    """Ordinary context tests use controlled models or explicitly mocked transports."""
+    if request.path.parent.name == "unit" and request.path.name.startswith(
+        ("test_context", "test_handoff", "test_chat_runs")
+    ):
+        import httpx
+
+        async def block(*args, **kwargs):
+            pytest.fail("Unexpected outbound HTTP in offline handoff test")
+
+        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", block)

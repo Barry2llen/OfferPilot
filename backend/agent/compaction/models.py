@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Literal
+from typing import Any, Literal
 
 from langchain_core.messages import BaseMessage
 from langchain_core.tools import BaseTool
 from langgraph._internal._typing import StateLike
 
-from schemas.config.base import input_watermarks
+from schemas.config.base import input_trigger
 from schemas.model_provider import ModelConnection
 from services.model_capacity_service import ResolvedModelCapacity
 
@@ -43,8 +43,6 @@ class CompactedMessage:
     sources: tuple[MessageRef, ...]
     kind: CompactionEntryKind
     layer: str
-    protected: bool = False
-    recent: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,13 +50,12 @@ class ContextBudget:
     max_context_tokens: int | None
     reserved_output_tokens: int
     safety_margin_tokens: int
-    trigger_input_ratio: float = 0.80
-    target_input_ratio: float = 0.60
+    trigger_input_ratio: float = 0.90
+    summary_base_tokens: int = 2000
     capacity: ResolvedModelCapacity | None = None
     request_output_limit: int | None = None
     connection: ModelConnection | None = field(default=None, repr=False)
     trigger_input_tokens: int = field(init=False)
-    target_input_tokens: int = field(init=False)
 
     @property
     def available_input_tokens(self) -> int:
@@ -82,13 +79,47 @@ class ContextBudget:
             raise ValueError("reserved_output_tokens must be non-negative.")
         if self.safety_margin_tokens < 0:
             raise ValueError("safety_margin_tokens must be non-negative.")
-        trigger, target = input_watermarks(
-            self.available_input_tokens,
-            self.trigger_input_ratio,
-            self.target_input_ratio,
-        )
+        trigger = input_trigger(self.available_input_tokens, self.trigger_input_ratio)
         object.__setattr__(self, "trigger_input_tokens", trigger)
-        object.__setattr__(self, "target_input_tokens", target)
+
+    def target(self, before: int, fixed: int) -> CompactionTarget:
+        return CompactionTarget(
+            before, self.trigger_input_tokens, fixed, self.summary_base_tokens
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionTarget:
+    """One frozen baseline for initial generation, repair and final recount."""
+
+    before: int
+    trigger: int
+    fixed: int
+    base: int
+
+    @property
+    def triggered(self) -> bool:
+        return self.before >= self.trigger
+
+    @property
+    def low(self) -> float:
+        return max(self.before / 5, self.fixed + self.base)
+
+    @property
+    def maximum(self) -> int:
+        # ceil(T / 5) - 1 exactly, including at integer boundaries. H is below B.
+        return min(
+            self.before - 1,
+            self.trigger - 1,
+            max((self.before - 1) // 5, self.fixed + self.base - 1),
+        )
+
+    @property
+    def feasible(self) -> bool:
+        return self.maximum > self.fixed
+
+    def accepts(self, after: int) -> bool:
+        return after <= self.maximum
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +138,10 @@ class CompactionRequest[State: StateLike = BaseAgentState]:
     system_prompts: tuple[BaseMessage, ...]
     tools: tuple[BaseTool, ...]
     budget: ContextBudget
+    manual: bool = False
+    estimate_only: bool = False
+    thread_id: str = ""
+    trace: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,22 +157,14 @@ class CompactionContext[State: StateLike = BaseAgentState]:
     warnings: tuple[str, ...] = ()
     snapshot: ContextCompactionSnapshot | None = None
     base_revision: int = 0
+    target: CompactionTarget | None = None
+    summary: str | None = None
     # Request-local only. The graph independently recounts the live tools before use.
     tool_schemas: tuple[dict[str, Any], ...] = ()
 
     @property
     def model_messages(self) -> list[BaseMessage]:
         return [entry.rendered for entry in self.entries]
-
-    @property
-    def protected_entries(self) -> tuple[CompactedMessage, ...]:
-        return tuple(entry for entry in self.entries if entry.protected)
-
-    def map_entries(
-        self,
-        transform: Callable[[CompactedMessage], CompactedMessage],
-    ) -> CompactionContext[State]:
-        return replace(self, entries=tuple(transform(entry) for entry in self.entries))
 
     def with_entries(
         self,
@@ -175,15 +202,11 @@ class CompactionResult:
     original_tokens: int
     compacted_tokens: int
     applied_layers: tuple[str, ...]
+    durable: ContextCompactionSnapshot
     warnings: tuple[str, ...] = ()
-    source_message_count: int = 0
-    source_message_ids: tuple[str | None, ...] = ()
-    snapshot_status: ContextCompactionStatus = "complete"
-    auto_compacted: bool = False
     auto_compacted_this_run: bool = False
     should_persist_snapshot: bool = False
-    history_digest: str | None = None
-    durable: ContextCompactionSnapshot | None = None
+    target: CompactionTarget | None = None
     deleted_indexes: frozenset[int] | None = None
 
     @property
@@ -191,28 +214,14 @@ class CompactionResult:
         return [entry.rendered for entry in self.entries]
 
     def build_snapshot(self) -> ContextCompactionSnapshot:
-        if self.durable is not None:
-            return self.durable
-        snapshot: ContextCompactionSnapshot = {
-            "messages": list(self.model_messages),
-            "source_message_count": self.source_message_count,
-            "source_message_ids": list(self.source_message_ids),
-            "status": self.snapshot_status,
-            "auto_compacted": self.auto_compacted,
-        }
-        if None in self.source_message_ids:
-            snapshot["source_indexes"] = [
-                [s.index for s in e.sources] for e in self.entries
-            ]
-        if self.history_digest:
-            snapshot["history_digest"] = self.history_digest
-        return snapshot
+        return self.durable
 
 
 __all__ = [
     "CompactionAction",
     "CompactionActionKind",
     "CompactionContext",
+    "CompactionTarget",
     "CompactionEntryKind",
     "CompactionRequest",
     "CompactionResult",

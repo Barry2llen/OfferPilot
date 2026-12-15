@@ -2,12 +2,9 @@ from .budget import DefaultContextBudgetPolicy
 from .errors import ContextCompactionError
 from .layers import (
     AutoCompactLayer,
-    ContextCompactionSummary,
-    ContextSummary,
     HistoricalAttachmentCompactor,
     ToolResultCompactor,
 )
-from .memory import TaskMemory
 from .model_resolver import (
     DatabaseCompactionModelResolver,
     RuntimeCompactionModelResolver,
@@ -54,15 +51,12 @@ __all__ = [
     "ContextBudget",
     "ContextBudgetPolicy",
     "ContextCompactionError",
-    "ContextCompactionSummary",
-    "ContextSummary",
     "DatabaseCompactionModelResolver",
     "DefaultContextBudgetPolicy",
     "HistoricalAttachmentCompactor",
     "MessageRef",
     "PipelineCompactor",
     "RuntimeCompactionModelResolver",
-    "TaskMemory",
     "TokenCounter",
     "ToolResultCompactor",
     "build_supervisor_compactor",

@@ -1,48 +1,61 @@
-"""Checkpoint projection of accepted memory. Request configuration never enters it."""
+"""A handoff covers one contiguous raw prefix. Older formats rebuild from raw."""
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 from langchain_core.messages import BaseMessage
 
 from ..base import ContextCompactionSnapshot, ContextCompactionStatus
-from .errors import ContextCompactionError
-from .memory import TaskMemory
 from .models import CompactionContext
 from .sources import SourceRegistry, encode, fingerprint
-from .summary_input import SUMMARY_ENVELOPE
+
+FORMAT_VERSION = 3
 
 
 def normalized_revision(value: object) -> int:
-    """Invalid checkpoint generations restart at zero after raw-history recovery."""
     return value if type(value) is int and value >= 0 else 0
 
 
-def _evidence(registry: SourceRegistry, count: int, refs: set[str]) -> dict[str, int]:
-    # A retrieval page may refer to an earlier record. Map to the original source.
-    return {
-        ref: registry.origins[ref]
-        for ref in refs
-        if registry.origins.get(ref, count) < count
-    }
+def _prefix(
+    raw: Sequence[BaseMessage], registry: SourceRegistry | None, thread: str, count: int
+) -> str:
+    if registry:
+        return registry.prefixes[count]
+    digest = fingerprint(thread)
+    for message in raw[:count]:
+        digest = fingerprint(encode([digest, message.model_dump(mode="json")]))
+    return digest
 
 
 def _memory_digest(snapshot: Mapping[str, Any]) -> str:
+    if snapshot.get("format_version") != FORMAT_VERSION:
+        # Only empty v2 invalidation markers are adopted during interrupted recovery.
+        return fingerprint(
+            encode(
+                [
+                    snapshot.get("revision"),
+                    snapshot.get("history_digest"),
+                    snapshot.get("retained_indexes"),
+                    snapshot.get("auto_compacted"),
+                    [],
+                ]
+            )
+        )
     return fingerprint(
         encode(
             [
+                FORMAT_VERSION,
                 snapshot.get("revision"),
                 snapshot.get("history_digest"),
-                snapshot.get("retained_indexes"),
-                snapshot.get("auto_compacted"),
-                [m.content for m in snapshot["messages"]],
+                snapshot.get("source_message_count"),
+                snapshot.get("deleted_indexes"),
+                snapshot.get("summary"),
             ]
         )
     )
 
 
 def valid_empty_memory(snapshot: Mapping[str, Any], thread: str) -> bool:
-    """Recognize an explicit invalidation or pending marker during child recovery."""
     revision = snapshot.get("revision")
     return (
         type(revision) is int
@@ -50,112 +63,97 @@ def valid_empty_memory(snapshot: Mapping[str, Any], thread: str) -> bool:
         and snapshot.get("status") in ("complete", "pending_auto_compact")
         and type(snapshot.get("source_message_count")) is int
         and snapshot.get("source_message_count") == 0
-        and snapshot.get("messages") == []
         and snapshot.get("source_message_ids") == []
-        and snapshot.get("retained_indexes") == []
         and snapshot.get("auto_compacted") is False
-        and snapshot.get("evidence") == {}
-        and snapshot.get("versions") == {}
         and snapshot.get("history_digest") == fingerprint(thread)
+        and (
+            (
+                snapshot.get("format_version") == FORMAT_VERSION
+                and snapshot.get("summary") == ""
+                and snapshot.get("deleted_indexes") == []
+            )
+            or (
+                "format_version" not in snapshot
+                and snapshot.get("messages") == []
+                and snapshot.get("retained_indexes") == []
+                and snapshot.get("evidence") == {}
+                and snapshot.get("versions") == {}
+            )
+        )
         and snapshot.get("memory_digest") == _memory_digest(snapshot)
     )
 
 
-def valid_memory(snapshot: ContextCompactionSnapshot, registry: SourceRegistry) -> bool:
-    return _matches_snapshot(snapshot, registry) and registry.references_available(
-        set(snapshot.get("evidence", {}))
-    )
-
-
-def _matches_snapshot(
-    snapshot: ContextCompactionSnapshot, registry: SourceRegistry
-) -> bool:
-    count = snapshot["source_message_count"]
-    retained = snapshot.get("retained_indexes")
-    revision = snapshot.get("revision")
+def read_snapshot(
+    state: Mapping[str, Any],
+    messages: Sequence[BaseMessage],
+    registry: SourceRegistry | None = None,
+    thread: str = "",
+) -> ContextCompactionSnapshot | None:
+    snapshot = state.get("context_compaction")
+    # Rebuild v1/v2, including all retained holes, from the authoritative history.
+    # Never alternate between the old rendered tail and the new projection.
     if (
-        type(revision) is not int
+        not isinstance(snapshot, dict)
+        or snapshot.get("format_version") != FORMAT_VERSION
+    ):
+        return None
+    count = snapshot.get("source_message_count")
+    revision = snapshot.get("revision")
+    text = snapshot.get("summary")
+    if (
+        type(count) is not int
+        or not 0 <= count <= len(messages)
+        or type(revision) is not int
         or revision < 0
-        or not isinstance(retained, list)
-        or any(type(i) is not int or not 0 <= i < count for i in retained)
-        or sorted(set(retained)) != retained
+        or not isinstance(text, str)
+        or bool(text.strip()) != bool(count)
+        or (count and not revision)
+        or snapshot.get("auto_compacted") is not bool(count)
+        or snapshot.get("status") not in ("complete", "pending_auto_compact")
+        or snapshot.get("source_message_ids") != [m.id for m in messages[:count]]
+        or snapshot.get("history_digest") != _prefix(messages, registry, thread, count)
+        or snapshot.get("deleted_indexes") != _deleted(registry, count)
         or snapshot.get("memory_digest") != _memory_digest(snapshot)
     ):
-        return False
-    messages = snapshot["messages"]
-    if not messages:
-        return valid_empty_memory(snapshot, registry.thread)
-    if len(messages) != 1 or not str(messages[0].content).startswith(SUMMARY_ENVELOPE):
-        return False
-    message = messages[0]
-    refs = message.additional_kwargs.get("_task_memory_refs")
-    if refs is None:
-        return revision == 0
-    if not isinstance(refs, list) or not all(isinstance(r, str) for r in refs):
-        return False
-    try:
-        memory = TaskMemory.model_validate_json(
-            str(message.content).removeprefix(SUMMARY_ENVELOPE)
-        )
-    except ValueError:
-        return False
-    expected = memory.references()
-    return (
-        set(refs) == expected
-        and expected <= registry.sources.keys()
-        and snapshot.get("versions") == {r: registry.sources[r].version for r in refs}
-        and snapshot.get("evidence") == _evidence(registry, count, expected)
-        and set(snapshot.get("evidence", {})) == expected
-    )
+        return None
+    return cast(ContextCompactionSnapshot, snapshot)
+
+
+def _deleted(registry: SourceRegistry | None, count: int) -> list[int]:
+    return sorted(i for i in (registry.deleted or ()) if i < count) if registry else []
 
 
 def durable_snapshot(
     context: CompactionContext,
     raw: Sequence[BaseMessage],
     status: ContextCompactionStatus,
-    accepted: bool,
 ) -> ContextCompactionSnapshot:
-    registry = context.registry
-    assert registry is not None
-    previous = context.snapshot
-    if previous and "revision" in previous and not accepted:
-        return {**previous, "status": status}
-    summary = next((e for e in context.entries if e.kind == "summary"), None)
-    covered = {s.index for s in summary.sources} if summary else set()
-    count = max(covered, default=-1) + 1
-    refs = (
-        set(summary.rendered.additional_kwargs.get("_task_memory_refs", []))
-        if summary
-        else set()
-    )
-    # Invalidation drops coverage, never the generation counter.
-    revision = context.base_revision + int(accepted)
+    accepted = context.summary is not None
+    if not accepted and context.snapshot is not None:
+        return {**context.snapshot, "status": status}
+    count = len(raw) if accepted else 0
     snapshot: ContextCompactionSnapshot = {
-        "messages": [summary.rendered] if summary else [],
+        "format_version": FORMAT_VERSION,
+        "summary": context.summary or "",
         "source_message_count": count,
         "source_message_ids": [m.id for m in raw[:count]],
-        "retained_indexes": [i for i in range(count) if i not in covered],
-        "history_digest": registry.prefixes[count],
-        "evidence": _evidence(registry, count, refs),
-        "versions": {
-            r: registry.sources[r].version for r in refs if r in registry.sources
-        },
+        "history_digest": _prefix(
+            raw, context.registry, context.request.thread_id, count
+        ),
+        "deleted_indexes": _deleted(context.registry, count),
         "status": status,
-        "auto_compacted": accepted
-        or bool(summary and previous and previous["auto_compacted"]),
-        "revision": revision,
+        "auto_compacted": accepted,
+        "revision": context.base_revision + int(accepted),
     }
     snapshot["memory_digest"] = _memory_digest(snapshot)
-    # Candidate evidence was checked after generation. ModelCallGraph rechecks
-    # the live deletion set after the final budget and protocol checks.
-    if not _matches_snapshot(snapshot, registry):
-        raise ContextCompactionError("Invalid memory coverage or evidence.")
     return snapshot
 
 
 __all__ = [
+    "FORMAT_VERSION",
     "durable_snapshot",
     "normalized_revision",
     "valid_empty_memory",
-    "valid_memory",
+    "read_snapshot",
 ]

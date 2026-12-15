@@ -122,13 +122,42 @@ MESSAGES: dict[str, dict[Locale, str]] = {
         "zh-CN": "模型调用失败。",
         "en-US": "The model call failed.",
     },
+    "contextBusy": {
+        "zh-CN": "该会话正在处理其他操作，请稍后重试。",
+        "en-US": "Conversation is busy. Try again later.",
+    },
+    "contextDisabled": {
+        "zh-CN": "上下文压缩已关闭。",
+        "en-US": "Context compaction is disabled.",
+    },
+    "contextMissing": {"zh-CN": "未找到会话记录。", "en-US": "Chat history not found."},
+    "contextThinking": {
+        "zh-CN": "思考设置无效。",
+        "en-US": "Invalid thinking override.",
+    },
+    "contextFixed": {
+        "zh-CN": "常驻指令、工具和附件清单已占满可用空间，请减少工具或改用更大窗口的主模型。",
+        "en-US": "Fixed instructions, tools and attachment references leave no room. Reduce tools or select a larger main model.",
+    },
+    "contextLoop": {
+        "zh-CN": "连续回查相同内容且没有进展，请调整请求后重试。",
+        "en-US": "Repeated reads made no progress. Refine the request and retry.",
+    },
+    "contextRetry": {
+        "zh-CN": "未能生成有效且足够短的摘要，请重试或更换摘要模型。",
+        "en-US": "Could not produce a short enough usable handoff. Retry or change the summary model.",
+    },
+    "contextChanged": {
+        "zh-CN": "会话或附件访问权限已变更，请检查附件后重试。",
+        "en-US": "Conversation or attachment access changed. Check the files and retry.",
+    },
     "contextCompactionFailed": {
         "zh-CN": "上下文压缩失败：{detail}",
         "en-US": "Context compaction failed: {detail}",
     },
     "contextInputTooLarge": {
-        "zh-CN": "保留用户原文、系统指令和所需证据后，输入仍超出模型可用容量。",
-        "en-US": "The input exceeds the model's available capacity after retaining the original user text, system instructions, and required evidence.",
+        "zh-CN": "当前输入超出模型可用容量，请调整模型或安全余量。",
+        "en-US": "The input exceeds available capacity. Check the model and safety margin.",
     },
     "contextBudgetInvalid": {
         "zh-CN": "模型上下文预算无效，请检查窗口、输出上限、预留和压缩水位。",
@@ -329,6 +358,10 @@ def _suffix(raw: str, marker: str) -> str:
 
 
 _RUN_ERROR_KEYS: Mapping[str, str] = {
+    "Conversation is busy. Try again later.": "contextBusy",
+    "Context compaction is disabled.": "contextDisabled",
+    "Chat history not found.": "contextMissing",
+    "Invalid thinking override.": "contextThinking",
     "Analysis was cancelled.": "analysisCancelled",
     "Analysis was superseded by a newer job.": "analysisSuperseded",
     "Backend stopped; analysis was interrupted.": "analysisInterrupted",
@@ -769,12 +802,12 @@ def public_run_error(
                 key
                 for prefix, key in (
                     ("Model input exceeds the hard limit", "contextInputTooLarge"),
-                    ("Auto-compaction has no eligible history", "contextInputTooLarge"),
-                    (
-                        "Required content and the summary wrapper",
-                        "contextInputTooLarge",
-                    ),
-                    ("Auto-compaction produced input above", "contextInputTooLarge"),
+                    ("Fixed context", "contextFixed"),
+                    ("Summary rejected", "contextRetry"),
+                    ("Summary generation failed", "contextRetry"),
+                    ("Repeated retrieval", "contextLoop"),
+                    ("Context changed", "contextChanged"),
+                    ("Attachment access", "contextChanged"),
                     ("Invalid model context budget", "contextBudgetInvalid"),
                     ("Invalid tool exchange", "contextToolExchangeInvalid"),
                     ("The summary input exceeds", "contextSummaryCapacity"),

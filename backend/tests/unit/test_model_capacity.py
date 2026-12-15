@@ -12,10 +12,9 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
 from sqlalchemy import event
 
-from agent.compaction import ContextCompactionSummary, DefaultContextBudgetPolicy
+from agent.compaction import DefaultContextBudgetPolicy
 from agent.models.chat import load_chat_model
 from agent.models.output_limits import main_output_selection, summary_output_selection
-from agent.models.structured import load_structured_model
 from db.repositories import ModelSelectionRepository
 from main import create_app
 from schemas.config import Config, ContextCompactionConfig
@@ -918,11 +917,10 @@ async def test_compatible_output_limits_reach_both_chat_and_summary_requests(
         ),
         disable_streaming=True,
     )
-    summary_model = load_structured_model(
+    summary_model = load_chat_model(
         summary_output_selection(selection, 800),
-        ContextCompactionSummary,
         disable_streaming=True,
-        disable_retries=True,
+        max_retries=0,
     )
     for model_client in (main_model, summary_model):
         with pytest.raises(Exception, match="synthetic transport response"):
@@ -974,11 +972,10 @@ async def test_summary_sdks_do_not_retry_a_failed_http_request(
             "Google": "gemini-3-flash-preview",
         }[kind],
     )
-    summary_model = load_structured_model(
+    summary_model = load_chat_model(
         summary_output_selection(selected, 1024),
-        ContextCompactionSummary,
         disable_streaming=True,
-        disable_retries=True,
+        max_retries=1 if kind == "Google" else 0,
     )
     with pytest.raises(Exception, match="synthetic transport response"):
         async with asyncio.timeout(4):

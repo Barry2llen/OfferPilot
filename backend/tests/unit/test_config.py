@@ -26,7 +26,7 @@ def test_compaction_budget_preserves_defaults_and_old_config() -> None:
             }
         }
     ).context_compaction
-    assert settings.summary_max_tokens == 4_000
+    assert settings.summary_token_cap is None
     assert settings.tool_result_max_characters == 1
     model = ModelSelection(
         provider=ModelProvider(provider="OpenAI", name="test"), model_name="test"
@@ -36,8 +36,7 @@ def test_compaction_budget_preserves_defaults_and_old_config() -> None:
     assert (
         budget.available_input_tokens,
         budget.trigger_input_tokens,
-        budget.target_input_tokens,
-    ) == (98_000, 78_400, 58_800)
+    ) == (98_000, 88_200)
 
     policy = DefaultContextBudgetPolicy(
         ContextCompactionConfig(model_context_windows={"test": 40_000})
@@ -46,8 +45,7 @@ def test_compaction_budget_preserves_defaults_and_old_config() -> None:
     assert (
         budget.available_input_tokens,
         budget.trigger_input_tokens,
-        budget.target_input_tokens,
-    ) == (10_000, 8_000, 6_000)
+    ) == (10_000, 9_000)
     explicit = model.model_copy(
         update={"extra_params": {"max_completion_tokens": 24_000}}
     )
@@ -62,13 +60,12 @@ def test_compaction_budget_preserves_defaults_and_old_config() -> None:
     "settings",
     [
         {"trigger_input_ratio": 1.0},
-        {"target_input_ratio": 0.0},
-        {"target_input_ratio": 0.8},
-        {"trigger_input_ratio": 0.5, "target_input_ratio": 0.6},
+        {"summary_base_tokens": 0},
+        {"summary_token_cap": False},
         {"summary_max_tokens": 0},
         {"summary_max_tokens": 1.5},
         {"summary_max_tokens": True},
-        {"default_max_context_tokens": 30_002},
+        {"default_max_context_tokens": 30_001},
         {"reserved_output_tokens": -1},
     ],
 )
@@ -82,9 +79,9 @@ def test_resolving_small_window_and_invalid_explicit_limit_fails_clearly() -> No
         provider=ModelProvider(provider="OpenAI", name="test"), model_name="tiny"
     )
     policy = DefaultContextBudgetPolicy(
-        ContextCompactionConfig(model_context_windows={"tiny": 30_002})
+        ContextCompactionConfig(model_context_windows={"tiny": 30_001})
     )
-    with pytest.raises(ValueError, match="distinct positive input watermarks"):
+    with pytest.raises(ValueError, match="positive input trigger"):
         policy.resolve(model)
     for invalid in (0, -1, True):
         selection = model.model_copy(update={"extra_params": {"max_tokens": invalid}})
@@ -95,9 +92,9 @@ def test_resolving_small_window_and_invalid_explicit_limit_fails_clearly() -> No
 def test_load_config_reports_invalid_compaction_config(workspace_tmp_dir: Path) -> None:
     config_path = workspace_tmp_dir / "invalid-compaction.yaml"
     config_path.write_text(
-        "context_compaction:\n  target_input_ratio: 0.9\n", encoding="utf-8"
+        "context_compaction:\n  trigger_input_ratio: 1.0\n", encoding="utf-8"
     )
-    with pytest.raises(ValidationError, match="target_input_ratio"):
+    with pytest.raises(ValidationError, match="trigger_input_ratio"):
         load_config(str(config_path))
 
 
