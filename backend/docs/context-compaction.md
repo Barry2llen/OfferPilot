@@ -1,5 +1,24 @@
 # Supervisor context compaction
 
+## Round 5 validation
+
+See [evaluation procedure, costs, failures and acceptance results](context-evaluation.md).
+The standard estimator converts tool schemas once per preparation. Custom counters
+still receive the original tools and ModelCallGraph recounts the live request.
+The converted schemas never enter a checkpoint. The synchronous saver serializes
+each header and metadata object once, as the asynchronous saver already does.
+
+For a verified v2 update, the prompt specifies an empty migration array instead
+of the legacy disposition rules. New summaries and legacy upgrades retain the
+original migration instructions. A malformed revocation can receive a field-specific
+hint on the second attempt. The same history, schema validation, output ceiling
+and preflight still apply. No application settings changed.
+
+If a recognized attachment span lacks its thread and mode grant, preparation
+blocks before a fallback can send the original blocks. Non-summary requests
+also compare the file grants after final counting. Accepted summaries continue
+to use the existing full history and grant check.
+
 Supervisor keeps raw messages and tool artifacts in the conversation checkpoint. It prepares a separate model view before each inference. The history API continues to read the raw messages. In retrieval-enabled Supervisor runs, the existing sidecar holds accepted memory and its coverage. Prepared requests exist only for the current inference. There is no new table, public message type, HTTP field or SSE event.
 
 ## Model capacity and database upgrade

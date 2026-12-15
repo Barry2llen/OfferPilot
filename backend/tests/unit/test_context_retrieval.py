@@ -9,7 +9,12 @@ from langchain_core.tools import tool
 from pydantic import SecretStr
 
 from agent.agents.supervisor.agent import SupervisorAgent
-from agent.compaction import ApproximateTokenCounter, DatabaseCompactionModelResolver
+from agent.compaction import (
+    ApproximateTokenCounter,
+    ContextCompactionError,
+    DatabaseCompactionModelResolver,
+    build_supervisor_compactor,
+)
 from agent.compaction.durable import valid_memory
 from agent.compaction.index import RegistryCache
 from agent.compaction.layers.auto import _SUMMARY_ENVELOPE
@@ -251,6 +256,16 @@ async def test_checkpoint_pages_survive_budget_and_restore(
         assert cache.stats.full == 2 and ref not in revoked.sources
         assert revoked.prefixes == SourceRegistry(db, "pages", restored).prefixes
         assert revoked.prefixes != reg.prefixes
+        # A lost grant must not silently restore the original blocks or old read pages.
+        from dataclasses import replace
+
+        from tests.unit.test_context_compaction_integration import request
+
+        compactor = build_supervisor_compactor(config)
+        assert compactor
+        req = request(restored, model=model, settings=config.context_compaction)
+        with pytest.raises(ContextCompactionError, match="Attachment access"):
+            await compactor.acompact(replace(req, tools=tuple(context_tools(revoked))))
 
 
 async def test_real_analysis_versions_and_two_jds(temporary_app_config, monkeypatch):

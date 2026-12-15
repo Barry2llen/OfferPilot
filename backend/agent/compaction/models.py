@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 
 from langchain_core.messages import BaseMessage
 from langchain_core.tools import BaseTool
@@ -122,6 +122,8 @@ class CompactionContext[State: StateLike = BaseAgentState]:
     warnings: tuple[str, ...] = ()
     snapshot: ContextCompactionSnapshot | None = None
     base_revision: int = 0
+    # Request-local only. The graph independently recounts the live tools before use.
+    tool_schemas: tuple[dict[str, Any], ...] = ()
 
     @property
     def model_messages(self) -> list[BaseMessage]:

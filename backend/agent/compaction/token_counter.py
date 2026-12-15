@@ -26,6 +26,13 @@ class ApproximateTokenCounter(TokenCounter):
         return ceil(len(encoded.encode("utf-8", errors="surrogatepass")) / 3)
 
     @staticmethod
+    def tool_schemas(tools: Sequence[ToolSchema]) -> tuple[dict[str, Any], ...]:
+        return tuple(
+            convert_to_openai_tool(tool) if isinstance(tool, BaseTool) else tool
+            for tool in tools
+        )
+
+    @staticmethod
     def _message_tokens(message: BaseMessage) -> int:
         content = message.content
         image_tokens = 0
@@ -69,16 +76,7 @@ class ApproximateTokenCounter(TokenCounter):
         messages: Sequence[BaseMessage],
         tools: Sequence[ToolSchema],
     ) -> int:
-        tool_tokens = (
-            self.wire_tokens(
-                [
-                    convert_to_openai_tool(tool) if isinstance(tool, BaseTool) else tool
-                    for tool in tools
-                ]
-            )
-            if tools
-            else 0
-        )
+        tool_tokens = self.wire_tokens(self.tool_schemas(tools)) if tools else 0
         return tool_tokens + sum(
             self._message_tokens(message) for message in (*system_prompts, *messages)
         )

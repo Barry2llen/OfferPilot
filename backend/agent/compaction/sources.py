@@ -107,6 +107,7 @@ class SourceRegistry:
         self.by_message: dict[int, list[str]] = defaultdict(list)
         self.user_files: dict[str, dict[str, str]] = {}
         self.files: dict[int, dict[str, str]] = {}
+        self.missing_file_grant = False
         self.prefixes = [fingerprint(thread)]
         self.latest: dict[tuple[str, str], str] = {}
         self.keys: list[object] = []
@@ -369,6 +370,8 @@ class SourceRegistry:
                 identity = span["file_id"], span["injection_mode"]
                 latest.pop(identity, None)
                 if identity not in allowed:
+                    # Without a handle the attachment layer would retain the raw blocks.
+                    self.missing_file_grant = True
                     continue
                 blocks = layout.payload(span)
                 if identity[1] == "image":

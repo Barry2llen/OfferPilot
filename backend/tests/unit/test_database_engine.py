@@ -1,12 +1,15 @@
 import asyncio
 import os
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import event, text
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from agent.checkpointers import DatabaseCheckpointer
 from db.engine import (
     AsyncDatabaseManager,
     DatabaseManager,
@@ -18,6 +21,7 @@ from exceptions import DatabaseConfigurationError
 from schemas.config import PostgreSQLDatabaseConfig, SQLiteDatabaseConfig
 from schemas.model_capacity import CapacityDiscovery, CapacityLimits
 from services.model_selection_service import ModelSelectionService
+from tests.context_trace import stage, trace_checkpoint
 
 
 def test_build_database_url_for_sqlite(
@@ -354,7 +358,8 @@ def test_postgresql_connection_check_optional() -> None:
         manager.dispose()
 
 
-def test_postgresql_upgrades_populated_model_selections_and_refreshes_cache() -> None:
+@contextmanager
+def _isolated_postgres():
     manager = DatabaseManager(_postgresql_test_config())
     engine = manager.get_engine()
     schema = f"capacity_test_{uuid4().hex}"
@@ -372,6 +377,16 @@ def test_postgresql_upgrades_populated_model_selections_and_refreshes_cache() ->
             raw_connection.autocommit = False
 
     try:
+        yield manager
+    finally:
+        with engine.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        manager.dispose()
+
+
+def test_postgresql_upgrades_populated_model_selections_and_refreshes_cache() -> None:
+    with _isolated_postgres() as manager:
+        engine = manager.get_engine()
         with engine.begin() as connection:
             connection.execute(
                 text(
@@ -428,7 +443,38 @@ def test_postgresql_upgrades_populated_model_selections_and_refreshes_cache() ->
             assert updated.max_input_tokens_override is None
             assert updated.capacity_discovery
             assert updated.capacity_discovery.limits.context_window_tokens == 180_001
-    finally:
-        with engine.begin() as connection:
-            connection.execute(DropSchema(schema, cascade=True))
-        manager.dispose()
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+def test_checkpoint_payloads_serialized_once(
+    postgres, temporary_database_manager, temporary_async_database_manager
+):
+    from contextlib import nullcontext
+
+    with (
+        _isolated_postgres() if postgres else nullcontext(temporary_database_manager)
+    ) as db:
+        db.initialize_tables()
+        saver = DatabaseCheckpointer(db, temporary_async_database_manager)
+        cp = trace_checkpoint("1", stage(0))
+        cp["channel_values"] = {
+            "messages": stage(0),
+            "context_compaction": {
+                "status": "pending_auto_compact",
+                "revision": 0,
+                "messages": [],
+            },
+        }
+        cp["channel_versions"]["context_compaction"] = "1"
+        with patch.object(
+            saver.serde, "dumps_typed", wraps=saver.serde.dumps_typed
+        ) as dumps:
+            saved = saver.put(
+                {"configurable": {"thread_id": "round5"}},
+                cp,
+                {"source": "input", "step": 0, "parents": {}},
+                cp["channel_versions"],
+            )
+            assert dumps.call_count == 4
+        restored = saver.get(saved)
+        assert restored and restored["channel_values"] == cp["channel_values"]

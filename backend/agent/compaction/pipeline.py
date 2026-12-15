@@ -66,6 +66,8 @@ class PipelineCompactor(Compactor):
             if isinstance(message, BaseMessage)
         )
         registry = bound_registry(request.tools)
+        if registry and registry.missing_file_grant:
+            raise ContextCompactionError("Attachment access changed for this thread.")
         if registry and registry.resources:
             registry = await asyncio.to_thread(registry.for_request)
             snapshot = await asyncio.to_thread(
@@ -85,6 +87,9 @@ class PipelineCompactor(Compactor):
         original = request.runtime.state.get("context_compaction")
         base = original.get("revision", 0) if isinstance(original, dict) else 0
         context = CompactionContext(
+            tool_schemas=ApproximateTokenCounter.tool_schemas(request.tools)
+            if type(self.token_counter) is ApproximateTokenCounter
+            else (),
             base_revision=normalized_revision(base),
             request=request,
             entries=protect_entries(entries, keep_recent_turns=self.keep_recent_turns),
@@ -296,7 +301,7 @@ class PipelineCompactor(Compactor):
         return await self.token_counter.acount(
             system_prompts=context.request.system_prompts,
             messages=context.model_messages,
-            tools=context.request.tools,
+            tools=context.tool_schemas or context.request.tools,
         )
 
 

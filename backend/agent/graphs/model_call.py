@@ -258,6 +258,15 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                     "Model input exceeds the hard limit with required content preserved."
                 )
             registry = bound_registry(tools)
+            if (
+                registry
+                and registry.files
+                and not result.auto_compacted_this_run
+                and registry.scope != await asyncio.to_thread(registry.authorization)
+            ):
+                raise ContextCompactionError(
+                    "Attachment access changed for this thread."
+                )
             if result.deleted_indexes is not None and (
                 registry is None
                 or await asyncio.to_thread(registry.deleted_indexes)

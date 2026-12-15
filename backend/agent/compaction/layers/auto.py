@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 from openai import LengthFinishReasonError
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from schemas.model_selection import ModelSelection
 from services.model_capacity_service import ResolvedModelCapacity
@@ -30,7 +30,7 @@ from ...models.structured import (
 from ..budget import DefaultContextBudgetPolicy
 from ..errors import ContextCompactionError
 from ..legacy_summary import LEGACY_PROMPT, MINIMUM_LEGACY, ContextCompactionSummary
-from ..memory import MEMORY_PROMPT, MINIMUM_MEMORY, TaskMemory
+from ..memory import MEMORY_PROMPT, MINIMUM_MEMORY, UPDATE_PROMPT, TaskMemory
 from ..model_resolver import RuntimeCompactionModelResolver
 from ..models import CompactedMessage, CompactionAction, CompactionContext
 from ..protection import message_groups
@@ -215,6 +215,18 @@ class AutoCompactLayer:
             ) as error:
                 failure = f"Auto-compaction returned incomplete or invalid structured output ({type(error).__name__})."
                 repair = "Return shorter valid JSON with all required fields. Use only supplied refs, matching primary origin first. Include associated attachment refs."
+                if (
+                    context.registry
+                    and isinstance(error, ValidationError)
+                    and any(
+                        detail["loc"][:1] == ("revoked_constraints",)
+                        for detail in error.errors(include_input=False)
+                    )
+                ):
+                    repair += (
+                        ' Each revoked_constraints item must be exactly {"constraint_id":'
+                        '"<prior ID>","ref":"<later user ref>"}. Use singular ref, never refs.'
+                    )
                 continue
             except Exception as error:
                 raise ContextCompactionError(
@@ -405,7 +417,7 @@ class AutoCompactLayer:
         return await self.token_counter.acount(
             system_prompts=context.request.system_prompts,
             messages=[entry.rendered for entry in entries],
-            tools=context.request.tools,
+            tools=context.tool_schemas or context.request.tools,
         )
 
     async def _count_summary(
@@ -432,8 +444,16 @@ class AutoCompactLayer:
 def _summary_prompt(
     limit: int, context: CompactionContext, repair: str = ""
 ) -> SystemMessage:
+    instructions = LEGACY_PROMPT
+    if context.registry:
+        instructions = MEMORY_PROMPT
+        if any(
+            e.kind == "summary" and "_task_memory_refs" in e.rendered.additional_kwargs
+            for e in context.entries
+        ):
+            instructions = UPDATE_PROMPT
     content = (
-        f"{MEMORY_PROMPT if context.registry else LEGACY_PROMPT}\n\n"
+        f"{instructions}\n\n"
         f"Use at most {limit} total generation tokens, including any thinking. "
         "Keep the JSON concise enough for this limit."
     )

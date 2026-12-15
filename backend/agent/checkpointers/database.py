@@ -170,17 +170,19 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
         values = checkpoint.get("channel_values", {})
         checkpoint_body = checkpoint.copy()
         checkpoint_body.pop("channel_values", None)
+        checkpoint_type, checkpoint_payload = self.serde.dumps_typed(checkpoint_body)
         metadata_payload = get_checkpoint_metadata(config, metadata)
+        metadata_type, metadata_bytes = self.serde.dumps_typed(metadata_payload)
 
         checkpoint_row = GraphCheckpointORM(
             thread_id=thread_id,
             checkpoint_ns=checkpoint_ns,
             checkpoint_id=checkpoint["id"],
             parent_checkpoint_id=parent_checkpoint_id,
-            checkpoint_type=self.serde.dumps_typed(checkpoint_body)[0],
-            checkpoint_payload=self.serde.dumps_typed(checkpoint_body)[1],
-            metadata_type=self.serde.dumps_typed(metadata_payload)[0],
-            metadata_payload=self.serde.dumps_typed(metadata_payload)[1],
+            checkpoint_type=checkpoint_type,
+            checkpoint_payload=checkpoint_payload,
+            metadata_type=metadata_type,
+            metadata_payload=metadata_bytes,
             source=metadata_payload.get("source"),
             step=metadata_payload.get("step"),
             run_id=metadata_payload.get("run_id"),
