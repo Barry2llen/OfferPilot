@@ -156,6 +156,9 @@ The backend does not modify a local YAML file. See [the example](../config.examp
 [RegistryCache](../agent/compaction/index.py) is bounded per Supervisor and database.
 It checks the immutable signature of the cached prefix before appending. Live grants
 and resource deletions are checked again after generation and before using a view.
+Each view requires the file IDs and injection modes referenced by its own history.
+An upload queued on the same thread becomes visible only when its message enters
+that history. Revoking a required grant or changing its mode invalidates the view.
 
 [SourceRegistry](../agent/compaction/sources.py) derives an opaque reference from the thread, stable message ID (position for ID-less legacy data), kind, label, content hash and applicable record ID. The version is a full SHA-256 of the returned source before slicing. A checkpoint prefix digest detects changed content, attachment associations and copied threads. When the digest fails, the pipeline rebuilds from raw history. Runtime configuration, system prompts, hidden reasoning, error results and values matching credential patterns are excluded from the index. Pattern matching cannot guarantee redaction of arbitrary secrets in free text.
 
@@ -182,6 +185,8 @@ only. Original files, OCR, image bytes and full documents stay out of the manife
 The request layer preserves explicit previews for large retrievable results and
 validates complete parallel exchanges. Three repetitions of an identical retrieval
 exchange or a cycle of up to four exchanges in one turn block further inference.
-The same check includes business arguments and results when an accepted handoff
+The comparison includes the tool name, arguments and result, ignoring generated
+call IDs and argument key order. Different queries can return the same empty page.
+The same check includes business calls when an accepted handoff
 immediately fills again. New pages, changed work and new user turns permit progress.
 The safeguard imposes no lifetime limit on successful handoffs.

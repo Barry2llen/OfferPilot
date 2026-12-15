@@ -105,19 +105,15 @@ class SourceRegistry:
         self.sources: dict[str, ContextSourceRef] = {}
         self.by_message: dict[int, list[str]] = defaultdict(list)
         self.files: dict[int, dict[str, str]] = {}
+        # Queued uploads may already have grants, but only checkpoint references
+        # are dependencies of this request, including refs without payload spans.
+        self._required_grants: set[tuple[str, str]] = set()
         self.missing_file_grant = False
         self.prefixes = [fingerprint(thread)]
         self.latest: dict[tuple[str, str], str] = {}
         self.keys: list[object] = []
         self.images: dict[str, tuple[dict, ...]] = {}
         self.indexed_bytes = 0
-        self.scope = (
-            self.authorization()
-            if any(
-                isinstance(m, HumanMessage) and attachment_content(m) for m in messages
-            )
-            else set()
-        )
         self._extend(messages)
 
     def authorization(self) -> set[tuple[str, str]]:
@@ -126,6 +122,11 @@ class SourceRegistry:
                 (row.file_id, row.injection_mode)
                 for row in ChatThreadFileRepository(session).list_by_thread(self.thread)
             }
+
+    def file_grants_current(self) -> bool:
+        return not self.missing_file_grant and (
+            not self._required_grants or self._required_grants <= self.authorization()
+        )
 
     def deleted_indexes(self) -> frozenset[int]:
         return self._missing(self.resources)
@@ -223,25 +224,21 @@ class SourceRegistry:
         return (
             len(messages) == len(self.keys)
             and self.matches(messages)
-            and (not self.files or self.scope == self.authorization())
+            and self.file_grants_current()
         )
 
     def appended(self, messages: Sequence[BaseMessage]) -> SourceRegistry | None:
-        if not self.matches(messages):
+        if self.missing_file_grant or not self.matches(messages):
             return None
         tail = messages[len(self.keys) :]
-        scope = self.scope
-        if self.files or any(
-            isinstance(m, HumanMessage) and attachment_content(m) for m in tail
-        ):
-            scope = self.authorization()
-            if self.files and scope != self.scope:
-                return None
+        allowed = self.authorization() if self._required_grants else None
+        if allowed is not None and not self._required_grants <= allowed:
+            return None
         if not tail:
             return self
         # Published indexes remain stable for in-flight tools. Only new buckets mutate.
         result = copy(self)
-        result.scope = scope
+        result._required_grants = self._required_grants.copy()
         result._texts = self._texts.copy()
         result.origins = self.origins.copy()
         result.resources = self.resources.copy()
@@ -255,10 +252,14 @@ class SourceRegistry:
         result.prefixes = self.prefixes.copy()
         result.keys = self.keys.copy()
         result.images = self.images.copy()
-        result._extend(tail)
+        result._extend(tail, allowed)
         return result
 
-    def _extend(self, messages: Sequence[BaseMessage]) -> None:
+    def _extend(
+        self,
+        messages: Sequence[BaseMessage],
+        allowed: set[tuple[str, str]] | None = None,
+    ) -> None:
         for i, message in enumerate(messages, len(self.keys)):
             self.keys.append(_signature(message))
             if not isinstance(message, ToolMessage):
@@ -269,7 +270,9 @@ class SourceRegistry:
                 else None
             )
             if isinstance(message, HumanMessage):
-                self._user(i, message, layout, self.scope, self.latest)
+                if layout and allowed is None:
+                    allowed = self.authorization()
+                self._user(i, message, layout, allowed, self.latest)
             elif isinstance(message, AIMessage):
                 if text := extract_text_content(message.content):
                     self._add(i, message, "assistant", text)
@@ -323,7 +326,7 @@ class SourceRegistry:
         i: int,
         message: HumanMessage,
         layout: AttachmentContent | None,
-        allowed: set[tuple[str, str]],
+        allowed: set[tuple[str, str]] | None,
         latest: dict[tuple[str, str], str],
     ) -> None:
         if (
@@ -348,10 +351,10 @@ class SourceRegistry:
             encode(layout.refs) if layout else "",
         )
         if layout:
-            if any(
-                (ref["file_id"], ref["injection_mode"]) not in allowed
-                for ref in layout.refs
-            ):
+            assert allowed is not None
+            required = {(r["file_id"], r["injection_mode"]) for r in layout.refs}
+            self._required_grants.update(required)
+            if not required <= allowed:
                 self.missing_file_grant = True
             for span in layout.spans:
                 identity = span["file_id"], span["injection_mode"]

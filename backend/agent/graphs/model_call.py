@@ -285,7 +285,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             registry
             and registry.files
             and not result.auto_compacted_this_run
-            and registry.scope != await asyncio.to_thread(registry.authorization)
+            and not await asyncio.to_thread(registry.file_grants_current)
         ):
             raise ContextCompactionError("Attachment access changed for this thread.")
         if result.deleted_indexes is not None and (

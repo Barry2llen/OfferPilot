@@ -57,6 +57,63 @@ def app_config(config):
     )
 
 
+def test_file_grants_follow_the_indexed_prefix(
+    temporary_database_manager, temporary_chat_file_upload_dir
+):
+    from tests.unit.test_context_compaction_integration import selection
+
+    db = temporary_database_manager
+    db.initialize_tables()
+    cache = RegistryCache(db)
+    thread = "queued-uploads"
+
+    def upload(name):
+        with db.session_scope() as session:
+            return ChatFileService(
+                ChatFileRepository(session),
+                ChatThreadFileRepository(session),
+                temporary_chat_file_upload_dir,
+            ).prepare_prompt(
+                thread_id=thread,
+                selection=selection("main"),
+                prompt="Review the file",
+                file_ids=[],
+                uploaded_files=[UploadedChatFile(name, "text/plain", name.encode())],
+            )
+
+    first = upload("current.txt")
+    history = [first.human_message]
+    current = cache.build(thread, history)
+    queued = upload("queued.txt")
+    queued_id = queued.attachments[0].file_id
+    assert current.file_grants_current() and current.still_current(history)
+    assert cache.build(thread, history) is current
+
+    extended = [*history, queued.human_message]
+    following = cache.build(thread, extended)
+    assert cache.stats.incremental == 1
+    queued_ref = following.files[1][queued_id]
+    assert "queued.txt" in following.resolve(queued_ref)[0].text
+    with pytest.raises(LookupError, match="out_of_scope"):
+        current.resolve(queued_ref)
+
+    def change_mode(mode):
+        with db.session_scope() as session:
+            grant = ChatThreadFileRepository(session).get(thread, queued_id)
+            assert grant is not None
+            grant.injection_mode = mode
+
+    change_mode("ocr_text")
+    assert current.still_current(history)
+    assert not following.file_grants_current()
+    assert not following.still_current(extended)
+    assert cache.build(thread, extended).missing_file_grant
+    change_mode("text")
+    restored = cache.build(thread, extended)
+    assert restored.still_current(extended)
+    assert restored.prefixes == following.prefixes
+
+
 async def test_checkpoint_pages_survive_budget_and_restore(
     temporary_app_config, monkeypatch
 ):

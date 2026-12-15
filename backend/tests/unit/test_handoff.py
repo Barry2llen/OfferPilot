@@ -246,6 +246,34 @@ def test_progress_guard_stops_refill_cycles_only(period):
         check_progress([*messages, HumanMessage(content="再检查一次")], refill=True)
 
 
+@pytest.mark.parametrize("refill", [False, True])
+def test_lookup_progress_distinguishes_queries_with_the_same_error(refill):
+    from langchain_core.messages import ToolMessage
+
+    from agent.compaction.protection import check_progress
+    from tests.unit.test_context_retrieval import call
+
+    messages = []
+    for step, keyword in enumerate(("one", "two", "three", "three", "three")):
+        args = {"ref": "artifact_1", "keyword": keyword}
+        if step % 2:
+            args = dict(reversed(args.items()))
+        messages.extend(
+            [
+                call("read_context_source", step, **args),
+                ToolMessage(
+                    name="read_context_source",
+                    tool_call_id=f"step-{step}",
+                    content='{"error":"no_match"}',
+                ),
+            ]
+        )
+        if step < 4:
+            check_progress(messages, refill=refill)
+    with pytest.raises(ContextCompactionError, match="without progress"):
+        check_progress(messages, refill=refill)
+
+
 def test_manifest_is_escaped_and_deduplicated_by_id():
     from agent.compaction.summary_input import attachment_manifest
 

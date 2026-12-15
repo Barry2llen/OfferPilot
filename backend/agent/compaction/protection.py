@@ -67,8 +67,8 @@ def message_groups(messages: Sequence[BaseMessage]) -> list[range]:
 def check_progress(messages: Sequence[BaseMessage], *, refill: bool = False) -> None:
     """Three repeated exchanges or short cycles, reset by new user work.
 
-    Ignore generated call IDs. A different page, business argument or result
-    counts as progress even if a long task has already compressed many times.
+    Ignore generated call IDs. Include arguments even for retrieval tools:
+    distinct searches can return identical empty pages or errors.
     """
     recent = []
     outputs = {}
@@ -85,7 +85,7 @@ def check_progress(messages: Sequence[BaseMessage], *, refill: bool = False) -> 
             exchange = [
                 (
                     call["name"],
-                    call["args"] if call["name"] not in RETRIEVAL_NAMES else None,
+                    call["args"],
                     outputs.get(call.get("id") or ""),
                 )
                 for call in message.tool_calls
