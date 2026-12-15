@@ -121,6 +121,7 @@ class CompactionContext[State: StateLike = BaseAgentState]:
     applied_layers: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     snapshot: ContextCompactionSnapshot | None = None
+    base_revision: int = 0
 
     @property
     def model_messages(self) -> list[BaseMessage]:
@@ -180,12 +181,15 @@ class CompactionResult:
     auto_compacted_this_run: bool = False
     should_persist_snapshot: bool = False
     history_digest: str | None = None
+    durable: ContextCompactionSnapshot | None = None
 
     @property
     def model_messages(self) -> list[BaseMessage]:
         return [entry.rendered for entry in self.entries]
 
     def build_snapshot(self) -> ContextCompactionSnapshot:
+        if self.durable is not None:
+            return self.durable
         snapshot: ContextCompactionSnapshot = {
             "messages": list(self.model_messages),
             "source_message_count": self.source_message_count,
@@ -193,6 +197,10 @@ class CompactionResult:
             "status": self.snapshot_status,
             "auto_compacted": self.auto_compacted,
         }
+        if None in self.source_message_ids:
+            snapshot["source_indexes"] = [
+                [s.index for s in e.sources] for e in self.entries
+            ]
         if self.history_digest:
             snapshot["history_digest"] = self.history_digest
         return snapshot

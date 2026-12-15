@@ -1,25 +1,19 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import replace
-from typing import Any, cast, override
+from collections.abc import Sequence
+from typing import override
 
 from langchain_core.messages import (
-    AIMessage,
-    AIMessageChunk,
     BaseMessage,
-    HumanMessage,
-    SystemMessage,
-    ToolMessage,
 )
 
 from schemas.config.base import Config, ContextCompactionConfig
-from utils.chat_attachment_content import attachment_content
 from utils.custom_events import adispatch_custom_event_safely
 from utils.logger import logger
 
-from ..base import ContextCompactionSnapshot, ContextCompactionStatus
+from ..base import ContextCompactionStatus
 from .budget import DefaultContextBudgetPolicy
+from .durable import durable_snapshot, normalized_revision
 from .errors import ContextCompactionError
 from .layers import (
     AutoCompactLayer,
@@ -27,13 +21,11 @@ from .layers import (
     ToolResultCompactor,
 )
 from .models import (
-    CompactedMessage,
     CompactionContext,
     CompactionRequest,
     CompactionResult,
-    MessageRef,
 )
-from .protection import has_indispensable_payload, message_groups, protect_entries
+from .protection import message_groups, protect_entries
 from .protocols import (
     CompactionLayer,
     CompactionModelResolver,
@@ -41,392 +33,12 @@ from .protocols import (
     TokenCounter,
 )
 from .retrieval import bound_registry
-from .sources import SourceRegistry
 from .token_counter import ApproximateTokenCounter
-
-
-def _message_ref(index: int, message: BaseMessage) -> MessageRef:
-    return MessageRef(index=index, message_id=_message_id(message))
-
-
-def _message_id(message: BaseMessage) -> str | None:
-    value = getattr(message, "id", None)
-    return value if isinstance(value, str) else None
-
-
-def _identity_entries(
-    messages: Sequence[BaseMessage],
-    *,
-    start_index: int = 0,
-) -> tuple[CompactedMessage, ...]:
-    return tuple(
-        CompactedMessage(
-            rendered=message,
-            sources=(_message_ref(start_index + index, message),),
-            kind="identity",
-            layer="identity",
-        )
-        for index, message in enumerate(messages)
-    )
-
-
-def _is_summary_message(message: BaseMessage) -> bool:
-    additional_kwargs = getattr(message, "additional_kwargs", {})
-    if isinstance(additional_kwargs, Mapping):
-        if additional_kwargs.get("_offerpilot_context_compaction") == "summary":
-            return True
-    return isinstance(message.content, str) and message.content.startswith(
-        "[Historical context summary]"
-    )
-
-
-def _read_snapshot(
-    state: Mapping[str, Any],
-    messages: Sequence[BaseMessage],
-    registry: SourceRegistry | None = None,
-) -> ContextCompactionSnapshot | None:
-    raw_snapshot = state.get("context_compaction")
-    if not isinstance(raw_snapshot, Mapping):
-        return None
-
-    snapshot_messages = raw_snapshot.get("messages")
-    source_count = raw_snapshot.get("source_message_count")
-    source_ids = raw_snapshot.get("source_message_ids")
-    status = raw_snapshot.get("status")
-    auto_compacted = raw_snapshot.get("auto_compacted")
-    if (
-        not isinstance(snapshot_messages, list)
-        or not all(isinstance(message, BaseMessage) for message in snapshot_messages)
-        or isinstance(source_count, bool)
-        or not isinstance(source_count, int)
-        or source_count < 0
-        or source_count > len(messages)
-        or not isinstance(source_ids, list)
-        or len(source_ids) != source_count
-        or any(item is not None and not isinstance(item, str) for item in source_ids)
-        or status not in {"complete", "pending_auto_compact"}
-        or not isinstance(auto_compacted, bool)
-    ):
-        logger.debug(
-            lambda: "Compaction snapshot ignored: persisted sidecar failed validation."
-        )
-        return None
-
-    digest = raw_snapshot.get("history_digest")
-    if digest is not None and (
-        registry is None or digest != registry.prefixes[source_count]
-    ):
-        return None
-
-    for index, expected_id in enumerate(source_ids):
-        if expected_id is not None and _message_id(messages[index]) != expected_id:
-            logger.debug(
-                lambda: (
-                    "Compaction snapshot ignored: source message identity mismatch "
-                    f"at index={index}."
-                )
-            )
-            return None
-
-    return cast(
-        ContextCompactionSnapshot,
-        {
-            **({"history_digest": digest} if digest else {}),
-            "messages": list(snapshot_messages),
-            "source_message_count": source_count,
-            "source_message_ids": list(source_ids),
-            "status": status,
-            "auto_compacted": auto_compacted,
-        },
-    )
-
-
-def _snapshot_entries(
-    snapshot: ContextCompactionSnapshot,
-    raw_messages: Sequence[BaseMessage],
-    registry: SourceRegistry | None = None,
-) -> tuple[CompactedMessage, ...]:
-    raw_indexes = {
-        message.id: index
-        for index, message in enumerate(raw_messages)
-        if message.id is not None
-    }
-    entries = []
-    for view_index, message in enumerate(snapshot["messages"]):
-        raw_index = raw_indexes.get(message.id) if message.id is not None else None
-        is_summary = raw_index is None and _is_summary_message(message)
-        if is_summary and message in raw_messages:
-            # A real user can type the same prefix as a legacy summary.
-            is_summary = False
-        entries.append(
-            CompactedMessage(
-                rendered=message,
-                sources=()
-                if is_summary
-                else (
-                    _message_ref(
-                        raw_index if raw_index is not None else view_index, message
-                    ),
-                ),
-                kind="summary" if is_summary else "identity",
-                layer="persisted_snapshot",
-                protected=is_summary,
-            )
-        )
-    return tuple(entries)
-
-
-def _snapshot_preserves_required_content(
-    snapshot: ContextCompactionSnapshot,
-    raw_messages: Sequence[BaseMessage],
-    registry: SourceRegistry | None = None,
-) -> bool:
-    """Check legacy views for evidence older compaction layers could discard."""
-    prefix_count = snapshot["source_message_count"]
-    view = (*snapshot["messages"], *raw_messages[prefix_count:])
-    by_id = {message.id: message for message in view if message.id is not None}
-    current = next(
-        (
-            message
-            for message in reversed(raw_messages)
-            if isinstance(message, HumanMessage)
-        ),
-        None,
-    )
-    payloads: dict[tuple[str, str], list[list[str | dict]]] | None = None
-
-    for index, raw in enumerate(raw_messages[:prefix_count]):
-        saved = by_id.get(raw.id) if raw.id is not None else None
-        if isinstance(raw, ToolMessage) and isinstance(saved, ToolMessage):
-            if (
-                isinstance(saved.content, str)
-                and saved.content in {"0", "null", "false", "{}", "[]"}
-                and raw.content != saved.content
-            ):
-                return False
-        if raw is not current and not (
-            isinstance(raw, SystemMessage) or has_indispensable_payload(raw)
-        ):
-            continue
-        if saved == raw or (raw.id is None and raw in view):
-            continue
-        layout = attachment_content(raw) if isinstance(raw, HumanMessage) else None
-        if layout is None:
-            return False
-        # Only a digest-verified view with both tools can omit a unique
-        # historical injection. Image spans still require byte-for-byte copies.
-        if (
-            raw is not current
-            and snapshot.get("history_digest")
-            and layout.spans
-            and registry is not None
-            and all(
-                span["injection_mode"] == "text"
-                and span["file_id"] in registry.files.get(index, {})
-                for span in layout.spans
-            )
-            and (
-                saved is None
-                or saved.additional_kwargs.get("_context_files")
-                == registry.files[index]
-            )
-        ):
-            continue
-        if saved is not None or raw is current:
-            saved_layout = (
-                attachment_content(saved) if isinstance(saved, HumanMessage) else None
-            )
-            if (
-                saved_layout is None
-                or saved_layout.prompt != layout.prompt
-                or saved_layout.visible_block != layout.visible_block
-            ):
-                return False
-        # A historical message may be summarized after deduplication only if
-        # every original payload still has an exact copy in the view.
-        if not layout.spans:
-            continue
-        if payloads is None:
-            payloads = {}
-            for candidate in view:
-                candidate_layout = (
-                    attachment_content(candidate)
-                    if isinstance(candidate, HumanMessage)
-                    else None
-                )
-                if candidate_layout is not None:
-                    for span in candidate_layout.spans:
-                        identity = span["file_id"], span["injection_mode"]
-                        payloads.setdefault(identity, []).append(
-                            candidate_layout.payload(span)
-                        )
-        if any(
-            layout.payload(span)
-            not in payloads.get((span["file_id"], span["injection_mode"]), ())
-            for span in layout.spans
-        ):
-            return False
-    return True
-
-
-def _view_entries(
-    raw_messages: Sequence[BaseMessage],
-    snapshot: ContextCompactionSnapshot | None,
-    registry: SourceRegistry | None = None,
-) -> tuple[tuple[CompactedMessage, ...], bool]:
-    rebuilt = False
-    if snapshot is None:
-        entries = _identity_entries(raw_messages)
-    elif not _snapshot_preserves_required_content(snapshot, raw_messages, registry):
-        logger.debug(
-            "Rebuilt a legacy compaction view from raw history to preserve required content."
-        )
-        entries, rebuilt = _identity_entries(raw_messages), True
-    else:
-        count = snapshot["source_message_count"]
-        entries = (
-            *_snapshot_entries(snapshot, raw_messages),
-            *_identity_entries(raw_messages[count:], start_index=count),
-        )
-    if registry:
-        # Older sidecars could store the summary in a system message.
-        entries = tuple(
-            replace(
-                e,
-                rendered=HumanMessage(
-                    content=e.rendered.content,
-                    additional_kwargs={"_offerpilot_context_compaction": "summary"},
-                ),
-            )
-            if e.kind == "summary" and isinstance(e.rendered, SystemMessage)
-            else e
-            for e in entries
-        )
-    repaired = _repair_legacy_tool_calls(entries)
-    return repaired, rebuilt or repaired != entries
-
-
-def _without_rejected_tool_calls(message: AIMessage) -> AIMessage | None:
-    rejected_ids = {call.get("id") for call in message.invalid_tool_calls}
-    valid_ids = {call.get("id") for call in message.tool_calls}
-    error = ContextCompactionError(
-        "Invalid tool exchange: cannot safely identify rejected tool calls."
-    )
-    if (
-        isinstance(message, AIMessageChunk)
-        or any(not call_id or not call_id.strip() for call_id in rejected_ids)
-        or len(rejected_ids) != len(message.invalid_tool_calls)
-        or rejected_ids & valid_ids
-    ):
-        raise error
-    known_ids = rejected_ids | valid_ids
-
-    def keep_call(call_id: object) -> bool:
-        if not isinstance(call_id, str) or call_id not in known_ids:
-            raise error
-        return call_id not in rejected_ids
-
-    def keep_block(block: object) -> bool:
-        if isinstance(block, dict) and block.get("type") == "non_standard":
-            block = block.get("value")
-        if not isinstance(block, dict):
-            return True
-        kind = block.get("type")
-        if kind in ("function_call", "custom_tool_call"):
-            return keep_call(block.get("call_id"))
-        if kind == "tool_call":
-            return keep_call(block.get("id"))
-        if kind == "invalid_tool_call":
-            call_id = block.get("id")
-            if not isinstance(call_id, str) or call_id not in rejected_ids:
-                raise error
-            return False
-        return True
-
-    kwargs = dict(message.additional_kwargs)
-    item_ids_key = "__openai_function_call_ids__"
-    content = message.content
-    if isinstance(content, list) and content:
-        # Other providers can replay native tool blocks that this repair cannot reconcile.
-        if not (
-            message.response_metadata.get("object") == "response"
-            or item_ids_key in kwargs
-            or any(
-                isinstance(block, dict) and block.get("type") == "function_call"
-                for block in content
-            )
-        ):
-            raise error
-        content = [block for block in content if keep_block(block)]
-
-    # The SDK falls back to raw Chat Completions calls when the typed lists are empty.
-    if (raw_calls := kwargs.pop("tool_calls", None)) is not None:
-        if not isinstance(raw_calls, list) or any(
-            not isinstance(call, dict) for call in raw_calls
-        ):
-            raise error
-        if calls := [call for call in raw_calls if keep_call(call.get("id"))]:
-            kwargs["tool_calls"] = calls
-    if kwargs.pop("function_call", None) is not None:
-        # The deprecated single-call format has no call ID to reconcile.
-        raise error
-
-    # Responses v0 replays tool_outputs and uses the ID map to rebuild function items.
-    if "tool_outputs" in kwargs:
-        outputs = kwargs["tool_outputs"]
-        if not isinstance(outputs, list):
-            raise error
-        kwargs["tool_outputs"] = [block for block in outputs if keep_block(block)]
-    if item_ids_key in kwargs:
-        item_ids = kwargs[item_ids_key]
-        if not isinstance(item_ids, dict):
-            raise error
-        kwargs[item_ids_key] = {
-            call_id: item_id
-            for call_id, item_id in item_ids.items()
-            if call_id not in rejected_ids
-        }
-    if (
-        not content
-        and not message.tool_calls
-        and not any(
-            kwargs.get(key) for key in ("reasoning", "refusal", "tool_outputs", "audio")
-        )
-    ):
-        return None
-    return message.model_copy(
-        update={
-            "content": content,
-            "invalid_tool_calls": [],
-            "additional_kwargs": kwargs,
-        }
-    )
-
-
-def _repair_legacy_tool_calls(
-    entries: tuple[CompactedMessage, ...],
-) -> tuple[CompactedMessage, ...]:
-    """Exclude rejected tool calls from old replies in the model view."""
-    repaired = []
-    for entry in entries:
-        message = entry.rendered
-        if isinstance(message, AIMessage) and message.invalid_tool_calls:
-            if (rendered := _without_rejected_tool_calls(message)) is None:
-                continue
-            entry = replace(entry, rendered=rendered)
-        repaired.append(entry)
-    return tuple(repaired)
-
-
-def model_messages_for_state(state: Mapping[str, Any]) -> list[BaseMessage]:
-    """Build the reusable model view without mutating the raw graph messages."""
-    raw = tuple(
-        message
-        for message in (state.get("messages") or ())
-        if isinstance(message, BaseMessage)
-    )
-    entries, _ = _view_entries(raw, _read_snapshot(state, raw))
-    return [entry.rendered for entry in entries]
+from .views import (
+    model_messages_for_state,
+    read_snapshot,
+    view_entries,
+)
 
 
 class PipelineCompactor(Compactor):
@@ -453,9 +65,20 @@ class PipelineCompactor(Compactor):
             if isinstance(message, BaseMessage)
         )
         registry = bound_registry(request.tools)
-        snapshot = _read_snapshot(request.runtime.state, raw_messages, registry)
-        entries, rebuilt = _view_entries(raw_messages, snapshot, registry)
+        snapshot = read_snapshot(request.runtime.state, raw_messages, registry)
+        entries, rebuilt = view_entries(raw_messages, snapshot, registry)
+        if registry and rebuilt and not any(e.kind == "summary" for e in entries):
+            snapshot = None
+        if (
+            registry
+            and request.runtime.state.get("context_compaction")
+            and snapshot is None
+        ):
+            rebuilt = True
+        original = request.runtime.state.get("context_compaction")
+        base = original.get("revision", 0) if isinstance(original, dict) else 0
         context = CompactionContext(
+            base_revision=normalized_revision(base),
             request=request,
             entries=protect_entries(entries, keep_recent_turns=self.keep_recent_turns),
             current_tokens=0,
@@ -643,12 +266,22 @@ class PipelineCompactor(Compactor):
             warnings=context.warnings,
             history_digest=context.registry.prefixes[-1] if context.registry else None,
             source_message_count=len(raw_messages),
-            source_message_ids=tuple(_message_id(message) for message in raw_messages),
+            source_message_ids=tuple(message.id for message in raw_messages),
             snapshot_status=status,
             auto_compacted=accepted_summary
             or bool(context.snapshot and context.snapshot["auto_compacted"]),
             auto_compacted_this_run=accepted_summary,
-            should_persist_snapshot=force_persist or bool(context.applied_layers),
+            durable=durable_snapshot(context, raw_messages, status, accepted_summary)
+            if context.registry
+            else None,
+            should_persist_snapshot=force_persist
+            or accepted_summary
+            or (not context.registry and bool(context.applied_layers))
+            or bool(
+                context.registry
+                and context.snapshot
+                and "revision" not in context.snapshot
+            ),
         )
 
     async def _count(self, context: CompactionContext) -> int:

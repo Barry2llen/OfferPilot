@@ -49,6 +49,24 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
         self._sync_manager = sync_manager
         self._async_manager = async_manager
 
+    @staticmethod
+    def _requires_current_parent(
+        row: GraphCheckpointORM, values: dict[str, Any], new_versions: ChannelVersions
+    ) -> bool:
+        return bool(
+            row.parent_checkpoint_id
+            and row.source == "loop"
+            and "context_compaction" in new_versions
+            and isinstance(sidecar := values.get("context_compaction"), dict)
+            and "revision" in sidecar
+        )
+
+    async def is_superseded(self, thread: str, expected: str) -> bool:
+        """Check the parent generation without loading historical message blobs."""
+        async with self._async_manager.session_scope() as session:
+            latest = await AsyncCheckpointRepository(session).get_checkpoint(thread, "")
+            return latest is not None and latest.checkpoint_id > expected
+
     @override
     def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
         thread_id, checkpoint_ns, checkpoint_id = self._get_config_values(config)
@@ -183,7 +201,12 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
 
         with self._sync_manager.session_scope() as session:
             repository = CheckpointRepository(session)
-            repository.save_checkpoint(checkpoint_row)
+            repository.save_checkpoint(
+                checkpoint_row,
+                require_head=self._requires_current_parent(
+                    checkpoint_row, values, new_versions
+                ),
+            )
             if blob_rows:
                 repository.save_blobs(blob_rows)
 
@@ -507,7 +530,12 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
 
         async with self._async_manager.session_scope() as session:
             repository = AsyncCheckpointRepository(session)
-            await repository.save_checkpoint(checkpoint_row)
+            await repository.save_checkpoint(
+                checkpoint_row,
+                require_head=self._requires_current_parent(
+                    checkpoint_row, values, new_versions
+                ),
+            )
             if blob_rows:
                 await repository.save_blobs(blob_rows)
 

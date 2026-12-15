@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from langchain_core.messages import BaseMessage, ToolMessage, messages_from_dict
 from langgraph.graph.message import add_messages
+from langgraph.graph.state import CompiledStateGraph
 
 from agent.interactions import (
     InteractionBroker,
@@ -528,7 +529,15 @@ class ChatRunManager:
             if (
                 type(count) is int
                 and isinstance(origin, list)
-                and 0 < count <= min(len(origin), len(collected))
+                and (
+                    count > 0
+                    or (
+                        count == 0
+                        and "revision" in candidate
+                        and candidate.get("status") == "pending_auto_compact"
+                    )
+                )
+                and count <= min(len(origin), len(collected))
                 and origin[:count] == collected[:count]
             ):
                 sidecar = candidate
@@ -588,6 +597,12 @@ class ChatRunManager:
                     "recursion_limit": self.config.graph_recursion_limit,
                 },
                 version="v2",
+                # The completion node must see a committed child checkpoint.
+                **(
+                    {"durability": "sync"}
+                    if isinstance(self.agent, CompiledStateGraph)
+                    else {}
+                ),
             ):
                 name, kind = event.get("name"), event.get("event")
                 data = event.get("data") or {}

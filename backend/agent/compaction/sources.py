@@ -7,10 +7,17 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Sequence
+from copy import copy
 from dataclasses import dataclass
 from typing import Any
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 
 from db.engine import DatabaseManager
 from db.repositories import (
@@ -44,6 +51,29 @@ class ContextSourceRef:
     text: str
     file_id: str | None = None
     resource_id: int | None = None
+    mode: str | None = None
+
+
+def _freeze(value: Any) -> object:
+    # Preserve scalar types (True != 1 here) and share immutable strings, including
+    # large file blocks. Never retain mutable containers as comparison keys.
+    if isinstance(value, dict):
+        return tuple((k, _freeze(v)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return (type(value), tuple(_freeze(v) for v in value))
+    if isinstance(value, float):
+        return (float, value.hex())
+    if isinstance(value, (str, int, bytes, bool, type(None))):
+        return (type(value), value)
+    raise TypeError("Requires canonical serialization.")
+
+
+def _signature(message: BaseMessage) -> object:
+    try:
+        return (type(message), _freeze(vars(message)), _freeze(message.model_extra))
+    except TypeError:
+        # E.g. datetimes or provider models. Compare the full serialized value.
+        return (type(message), fingerprint(encode(message.model_dump(mode="json"))))
 
 
 class SourceRegistry:
@@ -52,28 +82,91 @@ class SourceRegistry:
     ) -> None:
         self.database = database
         self.thread = thread
+        self._texts: dict[str, str] = {}
+        self.origins: dict[str, int] = {}
         self.sources: dict[str, ContextSourceRef] = {}
         self.by_message: dict[int, list[str]] = defaultdict(list)
         self.user_files: dict[str, dict[str, str]] = {}
         self.files: dict[int, dict[str, str]] = {}
         self.prefixes = [fingerprint(thread)]
-        layouts = {
-            i: layout
-            for i, m in enumerate(messages)
-            if isinstance(m, HumanMessage) and (layout := attachment_content(m))
-        }
-        allowed: set[tuple[str, str]] = set()
-        if layouts:
-            with database.session_scope() as session:
-                allowed = {
-                    (row.file_id, row.injection_mode)
-                    for row in ChatThreadFileRepository(session).list_by_thread(thread)
-                }
-        latest: dict[tuple[str, str], str] = {}
-        for i, message in enumerate(messages):
-            layout = layouts.get(i)
+        self.latest: dict[tuple[str, str], str] = {}
+        self.keys: list[object] = []
+        self.payload_indexes: list[int] = []
+        self.indexed_bytes = 0
+        self.scope = (
+            self.authorization()
+            if any(
+                isinstance(m, HumanMessage) and attachment_content(m) for m in messages
+            )
+            else set()
+        )
+        self._extend(messages)
+
+    def authorization(self) -> set[tuple[str, str]]:
+        with self.database.session_scope() as session:
+            return {
+                (row.file_id, row.injection_mode)
+                for row in ChatThreadFileRepository(session).list_by_thread(self.thread)
+            }
+
+    def matches(self, messages: Sequence[BaseMessage]) -> bool:
+        return len(messages) >= len(self.keys) and all(
+            key == _signature(messages[i]) for i, key in enumerate(self.keys)
+        )
+
+    def still_current(self, messages: Sequence[BaseMessage]) -> bool:
+        """Recheck candidate inputs after generation, including live file grants."""
+        return (
+            len(messages) == len(self.keys)
+            and self.matches(messages)
+            and (not self.files or self.scope == self.authorization())
+        )
+
+    def appended(self, messages: Sequence[BaseMessage]) -> SourceRegistry | None:
+        if not self.matches(messages):
+            return None
+        tail = messages[len(self.keys) :]
+        scope = self.scope
+        if self.files or any(
+            isinstance(m, HumanMessage) and attachment_content(m) for m in tail
+        ):
+            scope = self.authorization()
+            if self.files and scope != self.scope:
+                return None
+        if not tail:
+            return self
+        # Published indexes remain stable for in-flight tools. Only new buckets mutate.
+        result = copy(self)
+        result.scope = scope
+        result._texts = self._texts.copy()
+        result.origins = self.origins.copy()
+        result.sources = self.sources.copy()
+        result.by_message = self.by_message.copy()
+        result.user_files = self.user_files.copy()
+        result.files = self.files.copy()
+        result.latest = self.latest.copy()
+        result.prefixes = self.prefixes.copy()
+        result.keys = self.keys.copy()
+        result.payload_indexes = self.payload_indexes.copy()
+        result._extend(tail)
+        return result
+
+    def _extend(self, messages: Sequence[BaseMessage]) -> None:
+        for i, message in enumerate(messages, len(self.keys)):
+            self.keys.append(_signature(message))
+            if (
+                isinstance(message.content, list)
+                or message.additional_kwargs.get("attachments")
+                or isinstance(message, SystemMessage)
+            ):
+                self.payload_indexes.append(i)
+            layout = (
+                attachment_content(message)
+                if isinstance(message, HumanMessage)
+                else None
+            )
             if isinstance(message, HumanMessage):
-                self._user(i, message, layout, allowed, latest)
+                self._user(i, message, layout, self.scope, self.latest)
             elif isinstance(message, AIMessage):
                 if text := extract_text_content(message.content):
                     self._add(i, message, "assistant", text)
@@ -99,19 +192,38 @@ class SourceRegistry:
                     and page.get("version") == self.sources[ref].version
                 ):
                     self.by_message[i].append(ref)
+            payload = encode(message.model_dump(mode="json")).encode(
+                "utf-8", errors="surrogatepass"
+            )
+            self.indexed_bytes += len(payload)
             self.prefixes.append(
                 fingerprint(
                     encode(
                         [
                             self.prefixes[-1],
-                            message.id,
-                            message.content,
+                            hashlib.sha256(payload).hexdigest(),
                             self.by_message[i],
                             self.files.get(i),
                         ]
                     )
                 )
             )
+
+    def legacy_digest(self, messages: Sequence[BaseMessage]) -> str:
+        digest = fingerprint(self.thread)
+        for i, message in enumerate(messages):
+            digest = fingerprint(
+                encode(
+                    [
+                        digest,
+                        message.id,
+                        message.content,
+                        self.by_message[i],
+                        self.files.get(i),
+                    ]
+                )
+            )
+        return digest
 
     def _user(
         self,
@@ -160,6 +272,7 @@ class SourceRegistry:
                         ),
                         metadata["original_filename"],
                         file_id=identity[0],
+                        mode=identity[1],
                     )
                     if locator:
                         latest[identity] = locator
@@ -182,6 +295,7 @@ class SourceRegistry:
                     blocks[0]["text"],
                     f"{identity[0]} {identity[1]} {name}",
                     file_id=identity[0],
+                    mode=identity[1],
                 )
                 if ref:
                     latest[identity] = ref
@@ -203,17 +317,20 @@ class SourceRegistry:
         *,
         file_id: str | None = None,
         resource_id: int | None = None,
+        mode: str | None = None,
     ) -> str | None:
         # Never serialize runtime state, provider metadata, hidden reasoning or exceptions.
         if _SECRET.search(text) or _SECRET.search(label):
             return None
         version = fingerprint(text)
+        text = self._texts.setdefault(version, text)
         key = fingerprint(
             encode([self.thread, message.id or i, kind, label, version, resource_id])
         )
         ref = f"{kind}_{key[:24]}"
+        self.origins.setdefault(ref, i)
         self.sources[ref] = ContextSourceRef(
-            ref, kind, version, label[:96], text, file_id, resource_id
+            ref, kind, version, label[:96], text, file_id, resource_id, mode
         )
         self.by_message[i].append(ref)
         return ref
@@ -277,9 +394,10 @@ class SourceRegistry:
         if source.file_id or source.resource_id is not None:
             with self.database.session_scope() as session:
                 if source.file_id:
-                    if not ChatThreadFileRepository(session).get(
+                    association = ChatThreadFileRepository(session).get(
                         self.thread, source.file_id
-                    ):
+                    )
+                    if not association or association.injection_mode != source.mode:
                         raise LookupError("deleted_or_out_of_scope")
                 elif source.resource_id is not None:
                     if source.kind == "resume":

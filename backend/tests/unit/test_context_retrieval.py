@@ -9,6 +9,7 @@ from pydantic import SecretStr
 
 from agent.agents.supervisor.agent import SupervisorAgent
 from agent.compaction import ApproximateTokenCounter, DatabaseCompactionModelResolver
+from agent.compaction.index import RegistryCache
 from agent.compaction.layers.auto import _SUMMARY_ENVELOPE
 from agent.compaction.memory import MINIMUM_MEMORY, TaskMemory
 from agent.compaction.protection import message_groups
@@ -218,7 +219,16 @@ async def test_checkpoint_pages_survive_budget_and_restore(
                 if isinstance(m, ToolMessage) and m.name in RETRIEVAL_NAMES
             ),
         )
-        reg = SourceRegistry(db, "pages", restored)
+        cache = RegistryCache(db)
+        cache.build("pages", restored[:1])
+        reg = cache.build("pages", restored)
+        baseline = SourceRegistry(db, "pages", restored)
+        assert (
+            cache.stats.incremental == 1
+            and reg.files == baseline.files
+            and reg.sources == baseline.sources
+        )
+        assert reg.prefixes == baseline.prefixes
         read = context_tools(reg)[1]
         ref = requests[-1]["ref"]
         assert (
@@ -230,6 +240,13 @@ async def test_checkpoint_pages_survive_budget_and_restore(
         with db.session_scope() as session:
             ChatThreadFileRepository(session).delete_by_thread("pages")
         assert "deleted" in read.invoke({"ref": ref})
+        assert not json.loads(context_tools(reg)[0].invoke({"kind": "attachment"}))[
+            "items"
+        ]
+        revoked = cache.build("pages", restored)
+        assert cache.stats.full == 2 and ref not in revoked.sources
+        assert revoked.prefixes == SourceRegistry(db, "pages", restored).prefixes
+        assert revoked.prefixes != reg.prefixes
 
 
 async def test_real_analysis_versions_and_two_jds(temporary_app_config, monkeypatch):
@@ -419,6 +436,15 @@ async def test_incremental_update_repair_and_legacy(temporary_app_config, monkey
                 with pytest.raises(ValueError, match="Legacy constraints"):
                     MINIMUM_MEMORY.check(registry, messages[1], 1500)
                 prior = MINIMUM_MEMORY.model_dump()
+                assert old["legacy_constraints"] == ["禁止自动投递"]
+                prior["migration"] = [
+                    dict(
+                        index=0,
+                        disposition="kept",
+                        target=0,
+                        refs=rows[1]["allowed_refs"],
+                    )
+                ]
             for row in rows:
                 if row["content"] == "禁止自动投递":
                     prior["active_constraints"].append(
@@ -705,6 +731,12 @@ def test_independent_constraints_from_one_message_and_query_answer(
         )
     )
     update = constraint("上海或杭州", answer, [city.constraint_id])
+    with pytest.raises(ValueError, match="Missing prior constraint"):
+        memory([update]).check(registry, history, 1500)
+    with pytest.raises(ValueError, match="later user evidence"):
+        memory(
+            [constraint("上海或杭州", original, [city.constraint_id]), salary, apply]
+        ).check(registry, history, 1500)
     current = memory([update, salary, apply])
     current.check(registry, history, 1500)
     assert current.references() == {original, answer}

@@ -143,12 +143,12 @@ MESSAGES: dict[str, dict[Locale, str]] = {
         "en-US": "The model request stopped because historical tool calls and results could not be matched.",
     },
     "contextSummaryCapacity": {
-        "zh-CN": "摘要模型的上下文窗口无法容纳这次摘要请求。",
-        "en-US": "The summary request exceeds the summary model's context window.",
+        "zh-CN": "摘要模型的上下文窗口无法容纳这次摘要请求。请选择输入容量更大的摘要模型。",
+        "en-US": "The summary request exceeds the summary model's context window. Choose a summary model with a larger input capacity.",
     },
     "contextSummaryCapacityFor": {
-        "zh-CN": "这次摘要请求超出了模型 {model} 的可用输入容量。",
-        "en-US": "The summary request exceeds the input capacity of {model}.",
+        "zh-CN": "这次摘要请求超出了模型 {model} 的可用输入容量。请选择输入容量更大的摘要模型。",
+        "en-US": "The summary request exceeds the input capacity of {model}. Choose a summary model with a larger input capacity.",
     },
     "contextSummaryOutputLimit": {
         "zh-CN": "无法为摘要模型应用足够的生成额度，请检查压缩配置和摘要模型的输出设置。",

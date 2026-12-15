@@ -11,8 +11,9 @@ from agent.compaction import (
     DefaultContextBudgetPolicy,
     build_supervisor_compactor,
 )
+from agent.compaction.index import RegistryCache
 from agent.compaction.retrieval import context_tools
-from agent.compaction.sources import RETRIEVAL_NAMES, SourceRegistry
+from agent.compaction.sources import RETRIEVAL_NAMES
 from agent.graphs.model_call import ModelCallGraph
 from agent.tools.base import normalize_tools, resolve_tools
 from db.engine import DatabaseManager
@@ -93,7 +94,7 @@ class SupervisorAgent(BaseAgent[State]):
         )
         if context_database is not None and resolved_compactor is not None:
             base_tools = normalize_tools(self.tools)
-            database = context_database
+            self.registry_cache = RegistryCache(context_database)
 
             async def with_history(runtime: GraphRuntime[State]):
                 business = await resolve_tools(base_tools, runtime)
@@ -101,8 +102,7 @@ class SupervisorAgent(BaseAgent[State]):
                 if not thread:
                     return business
                 registry = await asyncio.to_thread(
-                    SourceRegistry,
-                    database,
+                    self.registry_cache.build,
                     str(thread),
                     runtime.state.get("messages", []),
                 )

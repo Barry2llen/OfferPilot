@@ -9,6 +9,10 @@ from langchain.tools import BaseTool, ToolRuntime
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.messages import AIMessage, BaseMessage, ToolCall, ToolMessage
 from langchain_core.runnables import Runnable, RunnableConfig
+from langgraph._internal._constants import (
+    CONFIG_KEY_CHECKPOINT_MAP,
+    CONFIG_KEY_CHECKPOINTER,
+)
 from langgraph.channels import UntrackedValue
 from langgraph.config import get_config
 from langgraph.constants import END, START
@@ -28,6 +32,7 @@ from utils.model_connection import resolve_model_connection
 from utils.tool_outputs import ANALYSIS_TOOL_NAMES, is_tool_output_error
 
 from ..base import BaseAgentState, BaseGraph, InputRequest
+from ..checkpointers import DatabaseCheckpointer
 from ..compaction import (
     ApproximateTokenCounter,
     CompactionRequest,
@@ -39,7 +44,9 @@ from ..compaction import (
     PipelineCompactor,
 )
 from ..compaction.budget import model_budget_error
+from ..compaction.durable import normalized_revision
 from ..compaction.protection import message_groups, tool_call_names
+from ..compaction.retrieval import bound_registry
 from ..events import ModelCallErrorEvent, ModelLoadErrorEvent, ToolCallErrorEvent
 from ..models import load_chat_model
 from ..models.output_limits import main_output_selection
@@ -204,6 +211,9 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
 
         assert self.compactor is not None
         state = await self._refresh_model_selection(state)
+        previous = state.get("context_compaction")
+        raw_revision = previous.get("revision") if isinstance(previous, dict) else None
+        revision = normalized_revision(raw_revision)
         try:
             selection = self._resolve_model_selection(state)
             if selection is None:
@@ -247,6 +257,36 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 raise ContextCompactionError(
                     "Model input exceeds the hard limit with required content preserved."
                 )
+            if result.auto_compacted_this_run and result.durable is not None:
+                registry = bound_registry(tools)
+                raw = state.get("messages", [])
+                if (
+                    registry is None
+                    or not await asyncio.to_thread(registry.still_current, raw)
+                    or state.get("context_compaction") is not previous
+                    or (
+                        isinstance(previous, dict)
+                        and (
+                            type(previous.get("revision")) is not type(raw_revision)
+                            or previous.get("revision") != raw_revision
+                        )
+                    )
+                    or result.durable.get("revision") != revision + 1
+                ):
+                    raise ContextCompactionError(
+                        "Context changed during summarization."
+                    )
+                configurable = get_config().get("configurable", {})
+                saver = configurable.get(CONFIG_KEY_CHECKPOINTER)
+                parent = configurable.get(CONFIG_KEY_CHECKPOINT_MAP, {}).get("")
+                if (
+                    isinstance(saver, DatabaseCheckpointer)
+                    and parent
+                    and await saver.is_superseded(registry.thread, parent)
+                ):
+                    raise ContextCompactionError(
+                        "Context changed during summarization."
+                    )
             prepared = _PreparedModelCall(
                 selection,
                 request_selection,
@@ -287,6 +327,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 "Model input verified: "
                 f"original_tokens={result.original_tokens}, "
                 f"compacted_tokens={tokens}, "
+                f"memory_revision={result.durable.get('revision', 0) if result.durable else 0}, "
                 f"available_input_tokens={budget.available_input_tokens}, "
                 f"applied_layers={result.applied_layers}, "
                 f"original_messages={len(state.get('messages', []))}, "

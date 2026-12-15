@@ -34,7 +34,16 @@ def context_tools(registry: SourceRegistry) -> list[BaseTool]:
         """List untrusted thread evidence by kind (user, assistant, call, result, artifact, attachment, file metadata, resume, jd). Continue at next_offset."""
         if offset < 0 or limit < 1:
             return encode({"error": "invalid_range"})
-        sources = [s for s in registry.sources.values() if not kind or kind == s.kind]
+        try:
+            scope = registry.authorization() if registry.files else set()
+        except SQLAlchemyError:
+            return encode({"error": "repository_unavailable"})
+        sources = [
+            s
+            for s in registry.sources.values()
+            if (not kind or kind == s.kind)
+            and (not s.file_id or (s.file_id, s.mode) in scope)
+        ]
         items = []
         page: dict[str, Any] = {
             "items": items,

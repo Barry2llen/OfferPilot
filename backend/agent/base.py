@@ -34,7 +34,7 @@ type ContextCompactionStatus = Literal["complete", "pending_auto_compact"]
 
 
 class ContextCompactionSnapshot(TypedDict):
-    """Persisted Supervisor-only model-view cache metadata."""
+    """Durable memory and coverage, or a legacy rendered sidecar."""
 
     messages: list[BaseMessage]
     source_message_count: int
@@ -42,6 +42,12 @@ class ContextCompactionSnapshot(TypedDict):
     status: ContextCompactionStatus
     history_digest: NotRequired[str]
     auto_compacted: bool
+    revision: NotRequired[int]
+    memory_digest: NotRequired[str]
+    retained_indexes: NotRequired[list[int]]
+    evidence: NotRequired[dict[str, int]]
+    versions: NotRequired[dict[str, str]]
+    source_indexes: NotRequired[list[list[int]]]
 
 
 class BaseAgentState(TypedDict, total=False):
