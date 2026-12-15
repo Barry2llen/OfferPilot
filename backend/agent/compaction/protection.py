@@ -10,6 +10,7 @@ from langchain_core.messages import (
 )
 
 from .errors import ContextCompactionError
+from .retrieval import effective_tool_args
 from .sources import RETRIEVAL_NAMES, encode, fingerprint
 
 _INVALID_EXCHANGE = "Invalid tool exchange"
@@ -67,8 +68,8 @@ def message_groups(messages: Sequence[BaseMessage]) -> list[range]:
 def check_progress(messages: Sequence[BaseMessage], *, refill: bool = False) -> None:
     """Three repeated exchanges or short cycles, reset by new user work.
 
-    Ignore generated call IDs. Include arguments even for retrieval tools:
-    distinct searches can return identical empty pages or errors.
+    Ignore generated call IDs and normalize omitted retrieval defaults.
+    Distinct searches can return identical empty pages or errors.
     """
     recent = []
     outputs = {}
@@ -85,7 +86,7 @@ def check_progress(messages: Sequence[BaseMessage], *, refill: bool = False) -> 
             exchange = [
                 (
                     call["name"],
-                    call["args"],
+                    effective_tool_args(call["name"], call["args"]),
                     outputs.get(call.get("id") or ""),
                 )
                 for call in message.tool_calls

@@ -185,8 +185,11 @@ only. Original files, OCR, image bytes and full documents stay out of the manife
 The request layer preserves explicit previews for large retrievable results and
 validates complete parallel exchanges. Three repetitions of an identical retrieval
 exchange or a cycle of up to four exchanges in one turn block further inference.
-The comparison includes the tool name, arguments and result, ignoring generated
-call IDs and argument key order. Different queries can return the same empty page.
+The comparison includes the tool name, effective arguments and result, ignoring
+generated call IDs and argument key order. For the two retrieval tools, omitted
+arguments compare equal to their declared defaults. Different keywords, source
+references, filters or page ranges remain distinct even on identical empty results.
+This comparison leaves the recorded tool calls and business arguments unchanged.
 The same check includes business calls when an accepted handoff
 immediately fills again. New pages, changed work and new user turns permit progress.
 The safeguard imposes no lifetime limit on successful handoffs.

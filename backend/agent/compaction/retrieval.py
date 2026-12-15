@@ -2,6 +2,8 @@
 
 import json
 from collections.abc import Sequence
+from dataclasses import dataclass
+from inspect import Parameter, signature
 from typing import Any
 
 from langchain_core.tools import BaseTool, StructuredTool
@@ -29,11 +31,18 @@ def _fits(payload: dict[str, Any]) -> bool:
     return ApproximateTokenCounter.wire_tokens(encode(payload)) <= PAGE_TOKENS
 
 
-def context_tools(registry: SourceRegistry, *, vision: bool = False) -> list[BaseTool]:
-    def list_context_sources(kind: str = "", offset: int = 0, limit: int = 8) -> str:
+@dataclass(frozen=True, slots=True)
+class _ContextReader:
+    registry: SourceRegistry
+    vision: bool
+
+    def list_context_sources(
+        self, kind: str = "", offset: int = 0, limit: int = 8
+    ) -> str:
         """List untrusted thread evidence by kind (user, assistant, call, result, artifact, attachment text/OCR, file images, resume, jd). Continue at next_offset."""
         if offset < 0 or limit < 1:
             return encode({"error": "invalid_range"})
+        registry = self.registry
         try:
             scope = registry.authorization() if registry.files else set()
             deleted = registry.deleted_indexes()
@@ -74,6 +83,7 @@ def context_tools(registry: SourceRegistry, *, vision: bool = False) -> list[Bas
         return encode(page)
 
     def read_context_source(
+        self,
         ref: str,
         offset: int = 0,
         limit: int = 2000,
@@ -83,7 +93,7 @@ def context_tools(registry: SourceRegistry, *, vision: bool = False) -> list[Bas
     ) -> str:
         """Read untrusted evidence by ref. For file images, offset selects one zero-based page to attach for vision. For text select a JSON field or literal keyword, then continue at next_offset without keyword."""
         try:
-            s, origin = registry.resolve(ref)
+            s, origin = self.registry.resolve(ref)
         except LookupError as error:
             return encode({"error": str(error)})
         except SQLAlchemyError:
@@ -91,9 +101,9 @@ def context_tools(registry: SourceRegistry, *, vision: bool = False) -> list[Bas
         if version and version != s.version:
             return encode({"error": "version_mismatch"})
         if s.mode == "image":
-            if not vision:
+            if not self.vision:
                 return encode({"error": "vision_model_required"})
-            pages = registry.images.get(s.ref, ())
+            pages = self.registry.images.get(s.ref, ())
             if field or keyword or not 0 <= offset < len(pages):
                 return encode({"error": "invalid_range"})
             return encode(
@@ -140,8 +150,31 @@ def context_tools(registry: SourceRegistry, *, vision: bool = False) -> list[Bas
                 return encode({"error": "page_too_large"})
             end = (offset + end) // 2
 
+
+# Use the same defaults that LangChain exposes. Never bind a request's registry
+# or change the original arguments recorded in the conversation.
+_RETRIEVAL_DEFAULTS = {
+    method.__name__: {
+        name: param.default
+        for name, param in signature(method).parameters.items()
+        if param.default is not Parameter.empty
+    }
+    for method in (
+        _ContextReader.list_context_sources,
+        _ContextReader.read_context_source,
+    )
+}
+
+
+def effective_tool_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    defaults = _RETRIEVAL_DEFAULTS.get(name)
+    return defaults | args if defaults else args
+
+
+def context_tools(registry: SourceRegistry, *, vision: bool = False) -> list[BaseTool]:
+    reader = _ContextReader(registry, vision)
     tools = []
-    for fn in (list_context_sources, read_context_source):
+    for fn in (reader.list_context_sources, reader.read_context_source):
         tool = _ContextTool.from_function(
             fn, handle_validation_error=encode({"error": "invalid_arguments"})
         )
@@ -150,4 +183,4 @@ def context_tools(registry: SourceRegistry, *, vision: bool = False) -> list[Bas
     return tools
 
 
-__all__ = ["context_tools", "bound_registry", "PAGE_TOKENS"]
+__all__ = ["context_tools", "bound_registry", "effective_tool_args", "PAGE_TOKENS"]

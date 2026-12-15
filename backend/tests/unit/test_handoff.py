@@ -247,6 +247,63 @@ def test_progress_guard_stops_refill_cycles_only(period):
 
 
 @pytest.mark.parametrize("refill", [False, True])
+@pytest.mark.parametrize(
+    "name, required, defaults",
+    [
+        ("list_context_sources", {}, {"kind": "", "offset": 0, "limit": 8}),
+        (
+            "read_context_source",
+            {"ref": "artifact_1"},
+            {"offset": 0, "limit": 2000, "keyword": "", "field": "", "version": ""},
+        ),
+    ],
+)
+def test_progress_compares_effective_defaults_without_changing_history(
+    name, required, defaults, refill
+):
+    from langchain_core.messages import ToolMessage
+
+    from agent.compaction.protection import check_progress
+    from tests.unit.test_context_retrieval import call
+
+    messages = []
+    for step, args in enumerate(
+        (required, {**required, "offset": 0}, required | defaults)
+    ):
+        messages.extend(
+            [
+                call(name, step, **args),
+                ToolMessage(name=name, tool_call_id=f"step-{step}", content="same"),
+            ]
+        )
+    original = [message.model_dump() for message in messages]
+    check_progress(messages[:-2], refill=refill)
+    with pytest.raises(ContextCompactionError, match="without progress"):
+        check_progress(messages, refill=refill)
+    assert [message.model_dump() for message in messages] == original
+
+
+def test_retrieval_defaults_preserve_nondefault_and_business_arguments():
+    from agent.compaction.retrieval import effective_tool_args
+
+    read = "read_context_source"
+    args = {"ref": "artifact_1"}
+    for key, value in (
+        ("ref", "artifact_2"),
+        ("offset", 1),
+        ("limit", 8),
+        ("field", "body"),
+        ("keyword", "XP47"),
+        ("version", "previous"),
+    ):
+        assert effective_tool_args(read, {**args, key: value}) != effective_tool_args(
+            read, args
+        )
+    assert effective_tool_args("lookup", {"offset": 0}) == {"offset": 0}
+    assert effective_tool_args("lookup", {}) == {}
+
+
+@pytest.mark.parametrize("refill", [False, True])
 def test_lookup_progress_distinguishes_queries_with_the_same_error(refill):
     from langchain_core.messages import ToolMessage
 
