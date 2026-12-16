@@ -7,11 +7,9 @@ from langchain_core.messages import BaseMessage
 
 from ..base import ContextCompactionSnapshot, ContextCompactionStatus
 from .models import CompactionContext
-from .sources import SourceRegistry, encode, fingerprint
-from .summary_input import is_input
-from .summary_xml import parse_summary
+from .sources import SourceRegistry, encode, fingerprint, is_input
 
-FORMAT_VERSION = 5
+FORMAT_VERSION = 6
 
 
 def normalized_revision(value: object) -> int:
@@ -95,7 +93,7 @@ def read_snapshot(
     thread: str = "",
 ) -> ContextCompactionSnapshot | None:
     snapshot = state.get("context_compaction")
-    # Rebuild v1–v4, including all retained holes, from the authoritative history.
+    # Rebuild v1–v5, including all retained holes, from the authoritative history.
     # Never alternate between the old rendered tail and the new projection.
     if (
         not isinstance(snapshot, dict)
@@ -114,7 +112,6 @@ def read_snapshot(
         or bool(text.strip()) != bool(count)
         or type(snapshot.get("user_input_count")) is not int
         or snapshot.get("user_input_count") != sum(map(is_input, messages[:count]))
-        or (count and parse_summary(text, snapshot["user_input_count"]) is None)
         or (count and not revision)
         or snapshot.get("auto_compacted") is not bool(count)
         or snapshot.get("status") not in ("complete", "pending_auto_compact")

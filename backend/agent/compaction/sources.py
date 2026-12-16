@@ -33,6 +33,17 @@ _SECRET = re.compile(
 )
 
 
+def is_input(m: BaseMessage) -> bool:
+    """Stable one-based slots, allocated before visibility or importance filtering."""
+    return isinstance(m, HumanMessage) or (
+        isinstance(m, ToolMessage) and m.name == "query" and m.status == "success"
+    )
+
+
+def sensitive(text: str) -> bool:
+    return bool(_SECRET.search(text))
+
+
 def encode(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
@@ -51,6 +62,7 @@ class ContextSourceRef:
     file_id: str | None = None
     resource_id: int | None = None
     mode: str | None = None
+    index: int | None = None
 
 
 def _freeze(value: Any) -> object:
@@ -101,6 +113,8 @@ class SourceRegistry:
         self._call_results: dict[str, int] = {}
         self._analysis_calls: dict[int, tuple[int, str]] = {}
         self._hidden_calls: dict[int, set[str]] = {}
+        self.input_count = 0
+        self.user_refs: dict[int, str] = {}
         self.origins: dict[str, int] = {}
         self.sources: dict[str, ContextSourceRef] = {}
         self.by_message: dict[int, list[str]] = defaultdict(list)
@@ -241,6 +255,7 @@ class SourceRegistry:
         result._required_grants = self._required_grants.copy()
         result._texts = self._texts.copy()
         result.origins = self.origins.copy()
+        result.user_refs = self.user_refs.copy()
         result.resources = self.resources.copy()
         result._pending_calls = self._pending_calls.copy()
         result._call_results = self._call_results.copy()
@@ -262,6 +277,8 @@ class SourceRegistry:
     ) -> None:
         for i, message in enumerate(messages, len(self.keys)):
             self.keys.append(_signature(message))
+            if is_input(message):
+                self.input_count += 1
             if not isinstance(message, ToolMessage):
                 self._pending_calls.clear()
             layout = (
@@ -431,7 +448,7 @@ class SourceRegistry:
         mode: str | None = None,
     ) -> str | None:
         # Never serialize runtime state, provider metadata, hidden reasoning or exceptions.
-        if _SECRET.search(text) or _SECRET.search(label):
+        if sensitive(text) or sensitive(label):
             return None
         version = fingerprint(text)
         text = self._texts.setdefault(version, text)
@@ -440,8 +457,11 @@ class SourceRegistry:
         )
         ref = f"{kind}_{key[:24]}"
         self.origins.setdefault(ref, i)
+        index = self.input_count if kind == "user" else None
+        if index is not None:
+            self.user_refs[index] = ref
         self.sources[ref] = ContextSourceRef(
-            ref, kind, version, label[:96], text, file_id, resource_id, mode
+            ref, kind, version, label[:96], text, file_id, resource_id, mode, index
         )
         self.by_message[i].append(ref)
         return ref
@@ -451,7 +471,7 @@ class SourceRegistry:
         if message.status == "error":
             return
         text = extract_text_content(message.content)
-        if message.name == "query":
+        if is_input(message):
             self._add(i, message, "user", text, label)
         self._add(i, message, "result", text, label)
         data = message.artifact
@@ -550,4 +570,11 @@ class SourceRegistry:
         return source, "checkpoint"
 
 
-__all__ = ["ContextSourceRef", "SourceRegistry", "RETRIEVAL_NAMES", "encode"]
+__all__ = [
+    "ContextSourceRef",
+    "SourceRegistry",
+    "RETRIEVAL_NAMES",
+    "encode",
+    "is_input",
+    "sensitive",
+]

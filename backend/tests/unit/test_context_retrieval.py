@@ -805,7 +805,14 @@ async def test_image_page_and_ocr_are_really_delivered_once(
             assert "base64" not in str(messages) and "OCR transcript" not in str(
                 messages
             )
-            return AIMessage(content=xml_reply(messages, "有两份附件，待读取"))
+            assert messages[0].content.count('<attachment name="same.png"/>') == 2
+            return AIMessage(
+                content=(
+                    '<attachment name="same.png">图像</attachment>\n'
+                    '<attachment name="same.png">OCR</attachment>\n'
+                    "有两份附件，待读取"
+                )
+            )
 
     monkeypatch.setattr("agent.graphs.model_call.load_chat_model", lambda _: Main())
     monkeypatch.setattr(

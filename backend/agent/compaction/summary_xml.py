@@ -1,26 +1,34 @@
-"""Validate generated history before accepting or restoring a handoff."""
+"""Best-effort recovery of selected source text inside an unrestricted handoff."""
 
 import json
 import re
 from collections.abc import Sequence
 from html import escape
-from xml.etree import ElementTree as ET
 
-from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
-from .summary_input import attachment_files, is_input, user_text
+from utils.chat_attachment_content import attachment_content
+from utils.message_content import extract_text_content
 
-_SECTIONS = {
-    "goal",
-    "user_history",
-    "requirements",
-    "context",
-    "decisions",
-    "attachments",
-    "progress",
-    "blockers",
-    "continuation",
-}
+from .sources import SourceRegistry, is_input, sensitive
+
+SHORT_INPUT_CHARS = 512
+
+# Only consume recognizable selection markers. Prose needs no parser.
+_INPUT = re.compile(
+    r"<user_input\b([^<>]{0,160}?)(?:\s*/>|>(?:(?!<user_input\b|</user_input>).)*</user_input>)",
+    re.DOTALL,
+)
+_INDEX = re.compile(r"""\bindex\s*=\s*["']?([1-9][0-9]{0,9})(?=["'\s]|$)""")
+
+
+def user_text(m: BaseMessage) -> str:
+    if isinstance(m, HumanMessage):
+        if layout := attachment_content(m):
+            return layout.prompt
+        if m.additional_kwargs.get("attachments"):
+            return str(m.additional_kwargs.get("display_content", ""))
+    return extract_text_content(m.content)
 
 
 def input_limit(tokens: int) -> int:
@@ -65,84 +73,60 @@ def _query_fields(question: dict, result: ToolMessage) -> list[tuple[str, str]]:
         ):
             return []
         fields.append(("selection", label))
-    for key, tag in (("free_text", "answer"), ("note", "note")):
+    for key in ("free_text", "note"):
         value = data.get(key)
         if isinstance(value, str) and value.strip():
-            fields.append((tag, value))
+            fields.append((key, value))
     return fields if len(fields) > 1 else []
 
 
-def _inputs(prefix: Sequence[BaseMessage]) -> list[str | list[tuple[str, str]]]:
+def _escape(text: str) -> str:
+    return escape(text, quote=False).replace("\r", "&#13;")
+
+
+def _queries(prefix: Sequence[BaseMessage]) -> dict[int, str]:
     calls = {}
-    inputs = []
+    records = {}
+    index = 0
     for m in prefix:
         if isinstance(m, AIMessage):
-            calls = {c["id"]: c["args"] for c in m.tool_calls if c["name"] == "query"}
+            calls = {
+                c["id"]: c["args"]
+                for c in m.tool_calls
+                if c["name"] == "query" and c.get("id")
+            }
         elif is_input(m):
-            if isinstance(m, ToolMessage):
-                inputs.append(_query_fields(calls.pop(m.tool_call_id, {}), m))
-            else:
-                inputs.append(user_text(m))
-    return inputs
+            index += 1
+            if not isinstance(m, ToolMessage):
+                calls.clear()
+                continue
+            fields = _query_fields(calls.pop(m.tool_call_id, {}), m)
+            if fields and not any(sensitive(value) for _, value in fields):
+                body = "".join(
+                    f"<{tag}>{_escape(value)}</{tag}>" for tag, value in fields
+                )
+                records[index] = (
+                    f'<user_input index="{index}" type="query">{body}</user_input>'
+                )
+    return records
 
 
-def parse_summary(text: str, count: int) -> ET.Element | None:
-    if re.search(r"<!|<\?|\x00", text):
-        return None
-    try:
-        root = ET.fromstring(text)
-    except (ET.ParseError, ValueError):
-        return None
-    if (
-        root.tag != "summary"
-        or len(root) != len(_SECTIONS)
-        or {n.tag for n in root} != _SECTIONS
-        or root.find("./*/*/*/*/*/*") is not None
-        or any(len(list(root.iter(tag))) != 1 for tag in (*_SECTIONS, "summary"))
-    ):
-        return None
-    history = root.find("user_history")
-    files = root.find("attachments")
-    assert history is not None and files is not None
-    for parent, tag in ((history, "user_input"), (files, "attachment")):
-        if (
-            parent.attrib
-            or (parent.text or "").strip()
-            or len(list(root.iter(tag))) != len(parent)
-            or any(n.tag != tag or (n.tail or "").strip() for n in parent)
-        ):
-            return None
-    seen = set()
-    for node in files:
-        fid = node.get("id")
-        if not fid or fid in seen or len(node) or set(node.attrib) != {"id", "name"}:
-            return None
-        seen.add(fid)
-    previous = 0
-    for node in history:
-        value = node.get("index", "")
-        if (
-            not re.fullmatch("[1-9][0-9]{0,9}", value)
-            or not previous < int(value) <= count
-        ):
-            return None
-        previous = int(value)
-        if node.attrib == {"index": value, "type": "query"}:
-            if (node.text or "").strip() or any(
-                child.tag not in {"question", "selection", "answer", "note"}
-                or child.attrib
-                or len(child)
-                or (child.tail or "").strip()
-                for child in node
-            ):
-                return None
-        elif (
-            node.attrib != {"index": value}
-            or len(node)
-            or not (node.text or "").strip()
-        ):
-            return None
-    return root
+def query_history(prefix: Sequence[BaseMessage]) -> str:
+    """Include mandatory records in the fixed cost before generation."""
+    queries = _queries(prefix)
+    return (
+        "<user_history>\n" + "\n".join(queries.values()) + "\n</user_history>\n"
+        if queries
+        else ""
+    )
+
+
+def _selected(text: str) -> set[int]:
+    return {
+        int(m[1])
+        for record in _INPUT.finditer(text)
+        if (m := _INDEX.search(record[1])) and "query" not in record[1]
+    }
 
 
 def normalize_summary(
@@ -150,65 +134,54 @@ def normalize_summary(
     prefix: Sequence[BaseMessage],
     allowance: int,
     *,
-    restore: bool = True,
     previous_count: int = 0,
-    previous_indexes: frozenset[int] = frozenset(),
-) -> str | None:
-    inputs = _inputs(prefix)
-    root = parse_summary(text, len(inputs))
-    if root is None:
-        return None
-    nodes = root.findall("user_history/user_input")
-    if len(nodes) > input_limit(allowance):
-        return None
-    files = root.find("attachments")
-    assert files is not None
-    names = attachment_files(prefix)
-    notes = {}
-    for item in files:
-        fid = item.attrib["id"]
-        if names.get(fid) != item.get("name"):
-            return None
-        notes[fid] = item.text
-    files.clear()
-    for fid, name in names.items():
-        ET.SubElement(files, "attachment", id=fid, name=name).text = notes.get(fid)
-    ordinary = []
-    for node in nodes:
-        index = int(node.attrib["index"])
-        if index <= previous_count and index not in previous_indexes:
-            return None
-        source = inputs[index - 1]
-        if isinstance(source, str):
-            if node.get("type"):
-                return None
-            ordinary.append((node, source))
-        else:
-            if node.get("type") != "query" or not source:
-                return None
-            node[:] = []
-            node.text = None
-            for tag, value in source:
-                ET.SubElement(node, tag).text = value
-    remaining = max(0, allowance * 3 - len(ET.tostring(root, encoding="utf-8")))
-    for node, original in ordinary:
-        if (
-            not restore
-            or not original.strip()
-            or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", original)
-        ):
+    prior: str | None = None,
+    registry: SourceRegistry | None = None,
+) -> str:
+    """Merge the model's ordinary selections with all source-backed query decisions."""
+    records = _queries(prefix)
+    selected = _selected(text)
+    prior_indexes = _selected(prior or "")
+    limit = input_limit(allowance)
+    added = 0
+    for index, m in enumerate((m for m in prefix if is_input(m)), 1):
+        if added >= limit:
+            break
+        if index not in selected or isinstance(m, ToolMessage):
             continue
-        extra = len(escape(original, quote=False).encode()) - len(
-            escape(node.text or "", quote=False).encode()
-        )
-        if extra <= 0 or (
-            len(original.encode()) <= allowance * 3 // max(2, len(nodes))
-            and extra <= remaining
-        ):
-            node.text = original
-            remaining -= extra
-    result = ET.tostring(root, encoding="unicode").replace("\r", "&#13;")
-    return result if parse_summary(result, len(inputs)) is not None else None
+        if index <= previous_count and index not in prior_indexes:
+            continue
+        if registry is not None:
+            ref = registry.user_refs.get(index)
+            if not ref or ref not in registry.sources:
+                continue
+            source = registry.sources[ref].text
+        else:
+            source = user_text(m)
+            if sensitive(source):
+                continue
+        if source and len(source) <= SHORT_INPUT_CHARS:
+            line = f'<user_input index="{index}">{_escape(source)}</user_input>'
+        else:
+            line = f'<user_input index="{index}"/>'
+        records[index] = line
+        added += 1
+
+    body = "\n".join(records[i] for i in sorted(records))
+    # Old handoffs may use a wrapper. Replace its recognized records without
+    # requiring a root, a particular section order, or even valid XML.
+    prose = _INPUT.sub("", text)
+    if not body:
+        return prose if prose.strip() else text
+    if "<user_history>" in prose:
+        return prose.replace("<user_history>", "<user_history>" + body, 1)
+    return "<user_history>\n" + body + "\n</user_history>\n" + prose
 
 
-__all__ = ["input_limit", "normalize_summary", "parse_summary"]
+__all__ = [
+    "SHORT_INPUT_CHARS",
+    "input_limit",
+    "normalize_summary",
+    "query_history",
+    "user_text",
+]

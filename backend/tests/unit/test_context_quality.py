@@ -148,9 +148,9 @@ async def test_paid_harness_uses_only_synthetic_stub_offline(
 
     async def generate(self, messages, tools, kind, limit):
         if kind == "summary":
-            assert not tools and "<summary>" in messages[0].content
+            assert not tools and "free-text summary" in messages[0].content
             self.calls.append({"finish_reason": "stop", "input": 1000, "output": 50})
-            return AIMessage(content=xml_reply(messages, "交接"))
+            return AIMessage(content="交接")
         assert tools and "交接" in str(messages)
         self.calls.append({"kind": kind})
         return SimpleNamespace(content="{}", tool_calls=[])

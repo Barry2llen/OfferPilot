@@ -181,7 +181,7 @@ async def test_repair_and_prior_are_single_batch(monkeypatch, first):
     assert second.build_snapshot().get("revision") == 2
 
 
-@pytest.mark.parametrize("rev", [None, 2, 3, 4])
+@pytest.mark.parametrize("rev", [None, 2, 3, 4, 5])
 async def test_legacy_rebuild_includes_retained_holes_once(monkeypatch, rev):
 
     model, pipeline, req = handoff(monkeypatch, "new")
@@ -363,6 +363,7 @@ def test_manifest_is_escaped_and_deduplicated_by_id():
     assert 'name="a&#10;b"' in attachment_manifest([newline])
     assert (
         manifest.count("<attachment ") == 2
+        and " id=" not in manifest
         and manifest.count("a&amp;&quot;&lt;&gt;.txt") == 2
     )
 

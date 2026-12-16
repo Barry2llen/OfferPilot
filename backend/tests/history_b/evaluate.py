@@ -38,7 +38,6 @@ from agent.models.output_limits import configured_output_limit
 from db.engine import DatabaseManager
 from schemas.config import Config, ContextCompactionConfig, SQLiteDatabaseConfig
 from schemas.model_selection import ThinkingSettings
-from tests.handoff_fixture import xml_reply
 from tests.history_b.assemble import save
 from tests.history_b.audit import _local_o200k_encoding
 from tests.history_b.materials import MODEL, ROOT
@@ -129,7 +128,7 @@ class ReplayCounter:
         return _wire_tokens(_items([*system_prompts, *messages]), _tools(tools))
 
 
-def ab_pipeline(mode: str) -> PipelineCompactor:
+def ab_pipeline(mode: str, model=BASE) -> PipelineCompactor:
     if mode not in AB_MODES:
         raise ValueError(mode)
     counter = ReplayCounter()
@@ -138,7 +137,7 @@ def ab_pipeline(mode: str) -> PipelineCompactor:
         if mode == "A"
         else (
             AutoCompactLayer(
-                model_resolver=SummaryResolver(BASE),
+                model_resolver=SummaryResolver(model),
                 budget_policy=DefaultContextBudgetPolicy(CFG),
                 token_counter=counter,
                 full_history=True,
@@ -149,17 +148,28 @@ def ab_pipeline(mode: str) -> PipelineCompactor:
 
 
 class Trial:
-    def __init__(self, db, api, size, mode, rep, *, offline=False):
+    def __init__(
+        self,
+        db,
+        api,
+        size,
+        mode,
+        rep,
+        *,
+        offline=False,
+        window_folder: str | None = None,
+    ):
         self.api = None if offline else api
+        root = ROOT / "windows" if window_folder else ROOT
         folder_out = (
-            ROOT / ("preflight-v5" if offline else "evaluation-v5")
+            root / ("preflight-v5" if offline else "evaluation-v5")
             if mode in AB_MODES
             else OUT
         )
         if BASE.thinking and BASE.thinking.value in ("medium", "xhigh"):
             folder_out = folder_out / str(BASE.thinking.value)
-            folder_out.mkdir(parents=True, exist_ok=True)
-        self.path = folder_out / f"{size}-{mode}-{rep}.json"
+        folder_out.mkdir(parents=True, exist_ok=True)
+        self.path = folder_out / f"{window_folder or size}-{mode}-{rep}.json"
         self.data: dict[str, Any] = dict(
             size=size,
             mode=mode,
@@ -171,19 +181,33 @@ class Trial:
             hops=[],
             complete=False,
         )
-        folder = ROOT / "sets" / f"{size}k"
+        folder = root / "sets" / (window_folder or f"{size}k")
         cut = next(
-            c for c in _read(folder.parent / "cuts.json") if c["target"] == size * 1000
+            c
+            for c in _read(folder.parent / "cuts.json")
+            if c["target"] == size * 1000
+            and (not window_folder or c["folder"] == window_folder)
         )
         body = (folder / "messages.jsonl").read_bytes()
         assert hashlib.sha256(body).hexdigest() == cut["sha256"]
         self.data["sha256"] = cut["sha256"]
         self.raw = messages_from_dict([json.loads(x) for x in body.splitlines()])
         self.task = _read(folder / "task.json")["user"]
-        self.thread = _read(folder / "recovery.json")["thread_id"]
+        self.model = BASE
+        if window_folder:
+            self.thread = cut["thread_id"]
+            self.model = BASE.model_copy(
+                update={
+                    "context_window_tokens_override": cut["target"],
+                    "max_input_tokens_override": cut["input_cap"],
+                }
+            )
+            self.data.update(window=cut["target"], window_folder=window_folder)
+        else:
+            self.thread = _read(folder / "recovery.json")["thread_id"]
         self.cache = RegistryCache(db)
         self.pipeline = (
-            ab_pipeline(mode)
+            ab_pipeline(mode, self.model)
             if mode in AB_MODES
             else build_supervisor_compactor(
                 Config(context_compaction=CFG), model_resolver=SummaryResolver(BASE)
@@ -308,7 +332,7 @@ class Trial:
             if self.data["offline"]:
                 call["simulated"] = True
                 content = (
-                    xml_reply([], "offline", count=0)
+                    "<decision>Offline replay</decision>\n\nContinue the historical task."
                     if kind == "summary"
                     else "offline"
                 )
@@ -467,14 +491,14 @@ class Trial:
         CURRENT.set(self)
         mode = self.data["mode"]
         self.raw.append(HumanMessage(content=self.task, id="history-b-evaluation"))
-        await self.prepare(BASE, estimate=True)
+        await self.prepare(self.model, estimate=True)
         pre = self.data["hops"].pop()
         self.data["initial"] = pre
         if mode == "dry":
             print(self.data["size"], pre, flush=True)
             return
-        model = BASE
-        if mode in ("auto", "B-auto"):
+        model = self.model
+        if mode in ("auto", "B-auto") and not self.data.get("window_folder"):
             # Keep H below the measured T with unchanged production ratios.
             window = max(64000, 30000 + pre["tokens"])
             model = BASE.model_copy(update={"context_window_tokens_override": window})
@@ -647,8 +671,11 @@ async def main(args):
         (ROOT / ("evaluation-v5" if args.live else "preflight-v5")).mkdir(exist_ok=True)
     if not ab and not args.live and args.mode != ["dry"]:
         raise ValueError("Use --live for paid calls")
+    if args.windows and not set(args.mode) <= {"A", "B", "B-auto", "B-manual"}:
+        raise ValueError("Use independent A/B modes for the window cuts")
+    root = ROOT / "windows" if args.windows else ROOT
     manager = DatabaseManager(
-        SQLiteDatabaseConfig(path=str((ROOT / "replay/history.sqlite3").resolve()))
+        SQLiteDatabaseConfig(path=str((root / "replay/history.sqlite3").resolve()))
     )
     gate = asyncio.Semaphore(args.workers)
     async with AsyncOpenAI(
@@ -664,7 +691,22 @@ async def main(args):
 
         async def trial(size, mode, rep):
             async with gate:
-                item = Trial(manager, api, size, mode, rep, offline=not args.live)
+                window_folder = None
+                if args.windows:
+                    window_folder = (
+                        "1000k-luna"
+                        if size == 1000 and args.windows == "luna"
+                        else f"{size}k"
+                    )
+                item = Trial(
+                    manager,
+                    api,
+                    size,
+                    mode,
+                    rep,
+                    offline=not args.live,
+                    window_folder=window_folder,
+                )
                 item.steps = args.steps
                 if args.cap_probe or args.floor_probe:
                     assert mode == "chain"
@@ -796,6 +838,11 @@ if __name__ == "__main__":
     p.add_argument("--reps", nargs="+", type=int, default=[1])
     p.add_argument("--workers", type=int, default=6)
     p.add_argument("--effort", choices=["low", "medium", "xhigh"], default="low")
+    p.add_argument(
+        "--windows",
+        choices=["shared", "luna"],
+        help="Use fixed-window cuts for both models; luna adds the 922k limit at 1M",
+    )
     p.add_argument("--live", action="store_true")
     p.add_argument("--locators", action="store_true")
     p.add_argument("--prefetch", action="store_true")

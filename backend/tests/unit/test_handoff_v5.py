@@ -8,6 +8,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from agent.compaction.pipeline import build_supervisor_compactor
+from agent.compaction.summary_input import HANDOFF_PROMPT, attachment_manifest
 from agent.compaction.summary_xml import input_limit, normalize_summary
 from schemas.config import Config, ContextCompactionConfig
 from schemas.model_selection import ThinkingSettings
@@ -37,10 +38,13 @@ def test_limits_and_origin_recovery():
         for n in (1999, 2000, 3999, 4000, 7999, 8000, 15999, 16000, 31999, 32000)
     ] == [12, 20, 20, 32, 32, 48, 48, 64, 64, 80]
     raw = [HumanMessage(content=f"{i}<a>&\r") for i in range(1, 14)]
-    for idx in ((0,), (14,), (2, 1), (3, 3), (-3,), tuple(range(1, 14))):
-        assert normalize_summary(_summary(*idx), raw, 1999) is None
-    assert normalize_summary(_summary(), raw, 1999)
-    assert normalize_summary(_summary(*range(1, 14)), raw, 2000)
+    selected = normalize_summary(_summary(3, 1, 1, 14, 2), raw, 1999)
+    assert [
+        n.get("index")
+        for n in ET.fromstring(selected).findall("user_history/user_input")
+    ] == ["1", "2", "3"]
+    limited = normalize_summary(_summary(*range(1, 14)), raw, 1999)
+    assert len(ET.fromstring(limited).findall("user_history/user_input")) == 12
     out = normalize_summary(_summary(1, 13), raw, 1999)
     assert out
     assert [n.text for n in ET.fromstring(out).findall("user_history/user_input")] == [
@@ -76,45 +80,68 @@ def test_query_binding_multiple_parallel_answers():
             content="failed", tool_call_id="error", status="error", name="query"
         ),
     ]
-    out = normalize_summary(_summary(-1, -2), raw, 2000, restore=False)
+    out = normalize_summary(_summary(-1, -2), raw, 2000)
     assert out and "invented" not in out and "hidden" not in out
     first, second = ET.fromstring(out).findall("user_history/user_input")
     assert [(n.tag, n.text) for n in first] == [
         ("question", "second?"),
         ("selection", "A&B"),
         ("selection", "<B>"),
-        ("answer", "extra"),
+        ("free_text", "extra"),
         ("note", "memo"),
     ]
     assert [n.text for n in second] == ["first?", "A&B"]
     for idx in (1, -3, -4):
-        assert normalize_summary(_summary(idx), raw, 2000) is None
-    assert normalize_summary(_summary(-1), raw[1:], 2000) is None
+        assert normalize_summary(_summary(idx), raw, 2000) == out
+    assert "invented" not in normalize_summary(_summary(-1), raw[1:], 2000)
 
 
 def test_attachment_identity_and_missing_note():
     refs = [dict(file_id=f, original_filename="same&.md") for f in ("v1", "v2", "v1")]
     raw = [HumanMessage(content="file", additional_kwargs={"attachments": refs})]
-    entry = '<attachment id="v2" name="same&amp;.md">latest</attachment>'
-
-    def wrap(item):
-        return _summary().replace(
-            "<attachments />", f"<attachments>{item}</attachments>"
-        )
-
-    out = normalize_summary(wrap(entry), raw, 2000)
-    assert out
-    assert [
-        (n.attrib["id"], n.text)
-        for n in ET.fromstring(out).findall("attachments/attachment")
-    ] == [("v1", None), ("v2", "latest")]
-    for bad in (entry * 2, entry.replace("v2", "fake"), entry.replace("same", "other")):
-        assert normalize_summary(wrap(bad), raw, 2000) is None
+    assert attachment_manifest(raw).count('<attachment name="same&amp;.md"/>') == 2
+    assert '<attachment name="filename">' in HANDOFF_PROMPT
+    assert "free-text summary" in HANDOFF_PROMPT
+    text = """<attachment name="same&amp;.md">latest</attachment>
+The user withdrew the earlier payment claim. A & B remain pending."""
+    assert normalize_summary(text, raw, 2000) == text
 
 
-async def test_sparse_snapshot_reselection_and_retry(monkeypatch):
+@pytest.mark.parametrize(
+    "prior",
+    [
+        "只保留自然语言摘要，下一步继续核对。",
+        "<attachment name='简历.md'>第一版\n\n下一步确认变更 & 撤销项。",
+        '<user_input index="888">unknown</user_input>\n<goal>继续',
+        '<!DOCTYPE summary [<!ENTITY x "test">]><summary>&x;</summary>',
+    ],
+)
+async def test_free_form_snapshot_restores_without_format_retry(monkeypatch, prior):
     model, pipeline, req = handoff(
-        monkeypatch, *[AIMessage(content=_summary(i)) for i in (2, 1, 4)]
+        monkeypatch, AIMessage(content=prior), AIMessage(content="继续处理新的限制")
+    )
+    trace = {}
+    first = (await pipeline.acompact(replace(req, trace=trace))).build_snapshot()
+    assert first.get("summary") and len(trace["attempts"]) == 1
+    if "888" not in prior:
+        assert first.get("summary") == prior
+    req.runtime.state["context_compaction"] = json.loads(json.dumps(first))
+    req.runtime.state.setdefault("messages", []).extend(
+        [AIMessage(content="x" * 21000), HumanMessage(content="new")]
+    )
+    second = (await pipeline.acompact(req)).build_snapshot()
+    assert second.get("summary") == "继续处理新的限制"
+    assert (
+        len(model.inputs) == 2
+        and sum(m.content == first.get("summary") for m in model.inputs[1]) == 1
+    )
+
+
+async def test_sparse_snapshot_reselection(monkeypatch):
+    model, pipeline, req = handoff(
+        monkeypatch,
+        AIMessage(content=_summary(2)),
+        AIMessage(content=_summary(1, 4) + "\n继续。"),
     )
     messages = req.runtime.state.setdefault("messages", [])
     messages.insert(1, HumanMessage(content="old preference"))
@@ -130,10 +157,7 @@ async def test_sparse_snapshot_reselection_and_retry(monkeypatch):
     )
     trace = {}
     second = (await pipeline.acompact(replace(req, trace=trace))).build_snapshot()
-    assert (
-        trace["attempts"][0]["rejection"] == "invalid_xml"
-        and trace["attempts"][1]["repair"]
-    )
+    assert len(trace["attempts"]) == 1 and "abc" not in second.get("summary", "")
     assert second.get("user_input_count", "") == 4 and second.get("revision", "") == 2
     assert "changed" in second.get(
         "summary", ""
@@ -173,7 +197,7 @@ async def test_isolated_native_payload_and_active_turn(monkeypatch):
         ),
         HumanMessage(content="latest"),
         AIMessage(content="", tool_calls=[dict(name="search", id="b", args={})]),
-        ToolMessage(content="active", name="search", tool_call_id="b"),
+        ToolMessage(content="CURRENT_TURN_RESULT", name="search", tool_call_id="b"),
     ]
     req.runtime.state["messages"] = raw
     a = await evaluate.ab_pipeline("A").acompact(replace(req, estimate_only=True))
@@ -185,8 +209,10 @@ async def test_isolated_native_payload_and_active_turn(monkeypatch):
     for messages in (a.model_messages, model.inputs[0]):
         wire = str(evaluate._items(messages))
         assert body in wire and result in wire and "private" not in wire
-    assert "latest" not in str(model.inputs[0]) and "active" not in str(model.inputs[0])
-    assert str(b.model_messages[0].content).count("<attachments>") == 1
+    assert "latest" not in str(model.inputs[0]) and "CURRENT_TURN_RESULT" not in str(
+        model.inputs[0]
+    )
+    assert '<attachment name="test.md"/>' in model.inputs[0][0].content
 
 
 @pytest.mark.parametrize(
@@ -222,7 +248,7 @@ async def test_reasoning_room_does_not_expand_main_target(monkeypatch, effort, c
     assert attempt["limit"] == expected
     assert attempt["visible_limit"] == min(room, expected)
     assert (
-        f"visible XML within {min(room, expected)} tokens"
+        f"visible handoff within {min(room, expected)} tokens"
         in replies.inputs[0][0].content
     )
     assert trace["generation_limit"] >= 16000 > room

@@ -11,7 +11,6 @@ from google.genai._api_client import BaseApiClient
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from agent.compaction import ContextCompactionError, build_supervisor_compactor
-from agent.compaction.summary_xml import parse_summary
 from agent.models.chat import load_chat_model
 from agent.models.output_limits import summary_output_selection
 from agent.models.summary_messages import project_summary
@@ -143,7 +142,7 @@ async def test_history_controls_on_wire(monkeypatch, provider, mode, limit, endi
     assert "FINAL_REMINDER" in turns
 
 
-async def test_active_turn_isolation_and_xml_repair(monkeypatch):
+async def test_active_turn_isolation_and_empty_reply_repair(monkeypatch):
     raw = [
         HumanMessage(content="上海 <A> & B"),
         AIMessage(
@@ -181,7 +180,7 @@ async def test_active_turn_isolation_and_xml_repair(monkeypatch):
                     '<user_input index="2" type="query"><answer>wrong</answer></user_input>',
                 )
                 if len(calls) == 2 and "LATEST_FILE" not in str(messages)
-                else "invalid"
+                else ""
             )
 
     monkeypatch.setattr(
@@ -211,10 +210,10 @@ async def test_active_turn_isolation_and_xml_repair(monkeypatch):
     assert (
         snap["source_message_count"] == 4
         and snap.get("user_input_count") == 2
-        and snap.get("format_version") == 5
+        and snap.get("format_version") == 6
     )
     assert [
-        n.findtext("answer") if len(n) else n.text
+        n.findtext("free_text") if len(n) else n.text
         for n in ET.fromstring(snap.get("summary", "")).findall(
             "user_history/user_input"
         )
@@ -222,21 +221,9 @@ async def test_active_turn_isolation_and_xml_repair(monkeypatch):
     assert "LATEST_" not in snap.get("summary", "")
     assert [m.model_dump() for m in raw] == original
     calls.clear()
-    with pytest.raises(ContextCompactionError, match="invalid_xml"):
+    with pytest.raises(ContextCompactionError, match="empty"):
         await pipeline.acompact(replace(req, manual=True))
     assert len(calls) == 2 and all("LATEST_FILE" in str(batch) for batch in calls)
-
-
-def test_xml_rejects_nested_history_and_entities():
-    valid = xml_reply([], count=2)
-    assert parse_summary(valid, 2) is not None
-    for broken in (
-        valid.replace('index="2"', 'index="1"'),
-        valid.replace("done", "<summary/>"),
-        '<!DOCTYPE summary [<!ENTITY x "test">]>' + valid,
-        valid.replace("user_history", "other"),
-    ):
-        assert parse_summary(broken, 2) is None
 
 
 async def test_three_replacements_keep_all_six_corrections(monkeypatch):

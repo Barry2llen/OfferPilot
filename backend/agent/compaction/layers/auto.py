@@ -3,7 +3,6 @@
 import asyncio
 from dataclasses import replace
 from time import perf_counter
-from xml.etree import ElementTree as ET
 
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
 from openai import LengthFinishReasonError
@@ -29,10 +28,10 @@ from ..errors import ContextCompactionError
 from ..model_resolver import RuntimeCompactionModelResolver
 from ..models import CompactedMessage, CompactionAction, CompactionContext
 from ..protocols import CompactionModelResolver, TokenCounter
+from ..sources import is_input
 from ..summary_input import (
     HANDOFF_PROMPT,
     CompactionPlan,
-    is_input,
     plan_history,
     summary_input,
 )
@@ -205,14 +204,6 @@ class AutoCompactLayer:
         )
         previous_count = sum(map(is_input, plan.prefix[: plan.previous_end]))
         prior = context.snapshot.get("summary") if context.snapshot else None
-        previous_indexes = (
-            frozenset(
-                int(n.attrib["index"])
-                for n in ET.fromstring(prior).findall("user_history/user_input")
-            )
-            if prior
-            else frozenset()
-        )
         visible_room = target.maximum - target.fixed
         repair = ""
         for attempt in range(2):
@@ -280,30 +271,16 @@ class AutoCompactLayer:
                     plan.prefix,
                     limit,
                     previous_count=previous_count,
-                    previous_indexes=previous_indexes,
+                    prior=prior,
+                    registry=context.registry,
                 )
-                if normalized is None or reply.tool_calls or reply.invalid_tool_calls:
-                    reason = "invalid_xml"
+                if reply.tool_calls or reply.invalid_tool_calls:
+                    reason = "tool_call"
                     metric["rejection"] = reason
-                    repair = "\nPrevious response violated the XML structure. Use all sections, valid file IDs, names, input types and increasing original indices within the limit."
+                    repair = "\nReturn a text handoff without calling tools."
                     continue
                 entries = plan.render(normalized)
                 after = await self._count(context, entries)
-                if not target.accepts(after) and normalized != text:
-                    # XML escaping or provider framing may consume the remaining space.
-                    minimal = normalize_summary(
-                        text,
-                        plan.prefix,
-                        limit,
-                        restore=False,
-                        previous_count=previous_count,
-                        previous_indexes=previous_indexes,
-                    )
-                    assert minimal is not None
-                    compact = plan.render(minimal)
-                    compact_tokens = await self._count(context, compact)
-                    if compact_tokens < after:
-                        normalized, entries, after = minimal, compact, compact_tokens
                 text = normalized
                 metric["T_after"] = after
                 if request.trace is not None:
@@ -331,7 +308,7 @@ class AutoCompactLayer:
                     metric["rejection"] = "no_saving"
                     return context
                 reason = "over_target"
-                repair = f"\nPrevious response was too long ({after} total vs {target.maximum} allowed). Make the handoff substantially shorter."
+                repair = f"\nPrevious response was too long ({after} total vs {target.maximum} allowed). Select fewer ordinary inputs and shorten the prose."
             metric["rejection"] = reason
         raise ContextCompactionError(f"Summary rejected after two attempts ({reason}).")
 
@@ -352,7 +329,7 @@ class AutoCompactLayer:
         while low <= high:
             limit = ceiling if high == ceiling else (low + high) // 2
             prompt = SystemMessage(
-                content=f"{instructions}\nUse at most {limit} generation tokens including thinking. Fit the visible XML within {min(limit, visible_room)} tokens. Keep at most {input_limit(limit)} user_input elements."
+                content=f"{instructions}\nUse at most {limit} generation tokens including thinking. Fit the visible handoff within {min(limit, visible_room)} tokens. Select at most {input_limit(limit)} ordinary user_input indices. Query records are separate."
             )
             messages = project_summary(model.provider.provider.lower(), prompt, history)
             estimate = await self.token_counter.acount(

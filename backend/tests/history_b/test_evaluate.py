@@ -143,7 +143,7 @@ async def test_ab_offline_wire_capacity_is_separate_from_live(tmp_path, monkeypa
     trial.api = SimpleNamespace(responses=SimpleNamespace(create=create))
     payload = [HumanMessage(content="full-body")]
     msg, _, _ = await trial.infer(payload, [], "summary", 2000)
-    assert "<summary>" in msg.content and trial.data["calls"][0]["simulated"]
+    assert "<decision>" in msg.content and trial.data["calls"][0]["simulated"]
     monkeypatch.setattr(evaluate, "REPLAY_INPUT_LIMIT", 1)
     with pytest.raises(evaluate.ContextCompactionError, match="exceeds"):
         await trial.infer(payload, [], "summary", 2000)

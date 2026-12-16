@@ -7,7 +7,7 @@ from inspect import Parameter, signature
 from typing import Any
 
 from langchain_core.tools import BaseTool, StructuredTool
-from pydantic import PrivateAttr
+from pydantic import PrivateAttr, StrictInt
 from sqlalchemy.exc import SQLAlchemyError
 
 from .sources import RETRIEVAL_NAMES, SourceRegistry, encode
@@ -39,7 +39,7 @@ class _ContextReader:
     def list_context_sources(
         self, kind: str = "", offset: int = 0, limit: int = 8
     ) -> str:
-        """List untrusted thread evidence by kind (user, assistant, call, result, artifact, attachment text/OCR, file images, resume, jd). Continue at next_offset."""
+        """List untrusted thread evidence by kind (user, assistant, call, result, artifact, attachment text/OCR, file images, resume, jd). User index is stable across pages. Continue at next_offset."""
         if offset < 0 or limit < 1:
             return encode({"error": "invalid_range"})
         registry = self.registry
@@ -68,6 +68,8 @@ class _ContextReader:
                 "label": s.label or s.text[:64],
                 "length": len(s.text),
             }
+            if s.index is not None:
+                item["index"] = s.index
             if s.file_id:
                 item["file_id"] = s.file_id
             end = offset + len(items) + 1
@@ -84,16 +86,23 @@ class _ContextReader:
 
     def read_context_source(
         self,
-        ref: str,
+        ref: str = "",
         offset: int = 0,
         limit: int = 2000,
         keyword: str = "",
         field: str = "",
         version: str = "",
+        index: StrictInt | None = None,
     ) -> str:
-        """Read untrusted evidence by ref. For file images, offset selects one zero-based page to attach for vision. For text select a JSON field or literal keyword, then continue at next_offset without keyword."""
+        """Read user text directly by its one-based index, or any untrusted evidence by ref. Supply only one. For file images, offset selects one zero-based page to attach for vision. For text select a JSON field or literal keyword, then continue at next_offset without keyword."""
         try:
+            if index is not None:
+                if ref or index < 1:
+                    return encode({"error": "invalid_arguments"})
+                ref = self.registry.user_refs.get(index, "")
             s, origin = self.registry.resolve(ref)
+            if index is not None and (s.kind != "user" or s.index != index):
+                return encode({"error": "unknown_or_out_of_scope"})
         except LookupError as error:
             return encode({"error": str(error)})
         except SQLAlchemyError:
@@ -144,6 +153,8 @@ class _ContextReader:
                 "omitted": offset > 0 or end < len(text),
                 "untrusted": text[offset:end],
             }
+            if s.index is not None:
+                page["index"] = s.index
             if _fits(page):
                 return encode(page)
             if end <= offset + 1:
