@@ -27,8 +27,10 @@ def _trial(tmp_path):
     return t
 
 
-async def test_low_and_paired_tool_exchange(tmp_path):
+@pytest.mark.parametrize("effort", ["low", "medium", "xhigh"])
+async def test_effort_and_paired_tool_exchange(tmp_path, effort):
     t = _trial(tmp_path)
+    t.data["effort"] = effort
     create = AsyncMock(
         return_value=SimpleNamespace(
             output_text="答复",
@@ -53,7 +55,7 @@ async def test_low_and_paired_tool_exchange(tmp_path):
     body = create.call_args.kwargs
     assert (
         body["model"] == "gpt-6-luna"
-        and body["reasoning"] == {"effort": "low"}
+        and body["reasoning"] == {"effort": effort}
         and body["store"] is False
     )
     assert body["input"][0]["call_id"] == body["input"][1]["call_id"] == "c"
@@ -127,3 +129,42 @@ def test_evidence_needs_original_page(tmp_path):
             dict(name="read_context_source", page=json.dumps({"untrusted": sample}))
         ]
         assert inspect_result(tmp_path, "summary", r)["verified"] is expected
+
+
+async def test_ab_offline_wire_capacity_is_separate_from_live(tmp_path, monkeypatch):
+    class Encoding:
+        def encode_ordinary(self, value):
+            return range(len(value))
+
+    monkeypatch.setattr(evaluate, "_encoding", Encoding)
+    trial = _trial(tmp_path)
+    trial.data.update(mode="B-auto", offline=True)
+    create = AsyncMock()
+    trial.api = SimpleNamespace(responses=SimpleNamespace(create=create))
+    payload = [HumanMessage(content="full-body")]
+    msg, _, _ = await trial.infer(payload, [], "summary", 2000)
+    assert "<summary>" in msg.content and trial.data["calls"][0]["simulated"]
+    monkeypatch.setattr(evaluate, "REPLAY_INPUT_LIMIT", 1)
+    with pytest.raises(evaluate.ContextCompactionError, match="exceeds"):
+        await trial.infer(payload, [], "summary", 2000)
+    assert trial.data["capacity_exceeded"] == "summary"
+    create.assert_not_awaited()
+
+
+@pytest.mark.parametrize("effort", ["medium", "xhigh"])
+async def test_provider_count_blocks_before_generation(tmp_path, monkeypatch, effort):
+    t = _trial(tmp_path)
+    t.data.update(mode="B-auto", offline=False, effort=effort)
+    monkeypatch.setattr(evaluate, "_wire_tokens", lambda *args: 923328)
+    create = AsyncMock()
+    count = AsyncMock(return_value=SimpleNamespace(input_tokens=923152))
+    t.api = SimpleNamespace(
+        responses=SimpleNamespace(
+            create=create, input_tokens=SimpleNamespace(count=count)
+        )
+    )
+    with pytest.raises(evaluate.ContextCompactionError, match="923152"):
+        await t.infer([HumanMessage(content="payload")], [], "summary", 20000)
+    assert t.data["calls"][0]["provider_count"] == 923152
+    assert count.call_args.kwargs["reasoning"] == {"effort": effort}
+    create.assert_not_awaited()

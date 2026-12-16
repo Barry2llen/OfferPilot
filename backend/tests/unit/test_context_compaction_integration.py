@@ -137,7 +137,7 @@ def install_summary_model(
 ) -> None:
     def load(selection: ModelSelection, **kwargs) -> FakeSummaryModel:
         assert kwargs["disable_streaming"] and kwargs["max_retries"] == 0
-        assert 0 < int(selection.extra_params["max_tokens"]) <= 24000
+        assert 0 < int(selection.extra_params["max_tokens"]) <= 40000
         return model
 
     monkeypatch.setattr("agent.compaction.layers.auto.load_chat_model", load)

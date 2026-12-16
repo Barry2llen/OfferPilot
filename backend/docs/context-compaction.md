@@ -76,13 +76,17 @@ differ. Usage counters and window size never substitute for T.
   18,000 passes. S never forces the model to fill the space.
 * The output ceiling uses linear interpolation rounded down between the anchors
   below and stays constant beyond the endpoints. It is further capped by the
-  strict remaining space, optional configuration, provider capability, explicit
-  selection limits and the summary model's own input/output constraints.
-  A numerical thinking budget must leave space for visible text.
+  optional configuration, provider capability, explicit selection limits and
+  the summary model's own input/output constraints. With explicitly enabled
+  reasoning, the generation limit covers thinking and XML together. The prompt
+  separately limits visible XML to the smaller of that allowance and the space
+  remaining above P. With thinking disabled or unspecified the remaining space
+  also caps generation. The final recount enforces the same strict target in
+  both cases. A numerical thinking budget must leave space for visible text.
 
 | T, thousands | 16 | 32 | 64 | 128 | 256 | 512 | 1,000 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Generation ceiling, thousands | 2 | 4 | 6 | 8 | 12 | 16 | 24 |
+| Generation ceiling, thousands | 2 | 8 | 16 | 20 | 24 | 32 | 40 |
 
 Supervisor freezes the resolved connection, capacity and output settings during preparation. An explicit output limit is checked against the selected API and known model capability. Anthropic's adapter keeps its existing default limit within any known capability. Other adapters send a limit based on the configured reserve when the model's output limit is known. With unknown output capacity, main requests use the provider's default and estimate input using the configured reserve. The main reserve is the larger of that configured reserve and any known request output limit.
 
@@ -114,8 +118,8 @@ Summary   S(instructions, resolved agent reference, F1 manifest, budget)
           S(<history_context_start>) [S(previous XML)]
           H(analyze F1) A(call c1) T(c1, parsed F1)
           S(<history_context_end>) S(summarize now)
-Main      S(agent) S(continuation, F1 manifest, XML) H(compare F2)
-Manual    S(agent) S(continuation, F1 and F2 manifest, XML)
+Main      S(agent) S(continuation, XML with F1) H(compare F2)
+Manual    S(agent) S(continuation, XML with F1 and F2)
 ```
 
 The example has an exclusive automatic boundary of 3 and manual boundary of 4.
@@ -127,23 +131,78 @@ and developer instructions stay available. No continuation is appended to chat.
 
 [The prompt](../agent/compaction/summary_input.py) requests the conversation
 language and a single summary root with goal, user_history, requirements,
-context, decisions, attachment_notes, progress, blockers and continuation.
-Every user input, including each successful query answer, gets its own position:
+context, decisions, attachments, progress, blockers and continuation.
+Number human messages and successful query results from 1 in raw history order.
+The snapshot stores the total input count. The selected subset keeps its original
+indices, in strictly increasing order. Zero entries and gaps are valid. A later
+summary can drop older selections but cannot restore an unseen index.
+
+| Actual generation allowance (tokens) | <2,000 | 2,000–3,999 | 4,000–7,999 | 8,000–15,999 | 16,000–31,999 | ≥32,000 |
+|---|---:|---:|---:|---:|---:|---:|
+| Maximum selected inputs | 12 | 20 | 32 | 48 | 64 | 80 |
+
+These experimental ceilings are recalculated on each preflight, including repair.
+The prompt prioritizes direction, preferences, limits, decisions, corrections,
+withdrawals and unfinished work. Effective requirements survive in the relevant
+sections even when their original messages are omitted. Structural validation
+cannot guarantee that the model captured every fact.
 
 ```xml
 <user_history>
   <user_input index="1">Shanghai or Hangzhou, 20k minimum.</user_input>
-  <user_input index="2">Only Shanghai. Change the minimum to 25k.</user_input>
+  <user_input index="7" type="query">
+    <question>Which cities?</question><selection>Shanghai</selection>
+    <answer>Only Shanghai.</answer><note>Change the minimum to 25k.</note>
+  </user_input>
 </user_history>
+<attachments>
+  <attachment id="RST64D" name="resume.md">First draft, superseded.</attachment>
+  <attachment id="3P3TW2" name="resume.md">Current draft, local test only.</attachment>
+</attachments>
 ```
 
-Keep changes and withdrawals in chronological order while applying only current
-constraints. Long inputs retain intent, constraints and precise evidence. The
-validator checks section structure, input count and consecutive indices, rejects
-nested summaries and entity declarations, and restores original wording from
-raw messages where the budget permits. Structural checks cannot prove semantic
-accuracy. If the required history cannot fit, generation fails within the normal
-attempt limit. No input is silently omitted to meet the target.
+The validator matches each retained index to its source. It restores short
+ordinary inputs when space permits. It always reconstructs query fields from
+the matching call ID, question, selected option IDs and labels, free text and
+note. A missing or inconsistent selected source invalidates that attempt.
+Only the authorized history supplies attachment IDs and names. Unknown IDs,
+duplicates and name mismatches fail validation. Missing IDs are restored with
+empty descriptions. The handoff includes one list with brief model-authored
+notes. The smaller fallback still restores query fields and attachment identities.
+
+### Isolated history-b evaluation
+
+Run from backend with the six local cuts, replay database and verified local
+o200k_base vocabulary. The following command runs offline.
+
+```sh
+uv run --frozen python -m tests.history_b.evaluate --mode A B B-auto B-manual B-chain
+```
+
+A uses the authorized raw view. B leaves the normal trigger in place. B-auto
+sets the main window to the estimated input plus 30,000 (minimum 64,000) to
+exercise automatic replacement. B-manual summarizes all committed history
+before adding the probe. B-chain reuses one snapshot across all six cuts with
+a 64,000-token main window. No A/B mode runs tool previews, historical file
+reduction or current-turn folding. B sends the full visible historical file
+blocks and tool results with source annotations. It excludes hidden artifacts.
+Production retains its normal layers and estimator.
+
+The replay counts decoded Responses fields and tool schemas with o200k_base.
+It checks the configured budgets and a conservative 922,000-token input ceiling
+observed in round four. Counts are estimates. Capacity failures stay separate
+from paired comparisons. Each request records a payload hash and estimate.
+Offline replies use a minimal XML fixture to exercise normalization, restoration
+and recounting. Files under dev/history-b/preflight-v5 have complete=false and
+a separate preflight_passed flag. Only explicit --live runs may call the model
+and write dev/history-b/evaluation-v5. Never score offline fixtures as answers.
+
+The replay defaults to low reasoning effort. Pass `--effort medium` or `--effort xhigh` to select the same effort
+for both the summary and all main requests. These runs use separate subdirectories named after the selected effort. Each call records the requested effort. In live medium and xhigh replays,
+local estimates above the input ceiling are checked against the Responses input
+token count endpoint. If counting fails, the local ceiling remains in force.
+The diagnostic output allowance used in round five is separate from the normal
+replay. See [round five](context-evaluation-round-5.md) and [round six](context-evaluation-round-6.md).
 
 OpenAI Chat and Responses keep the closing controls in the input sequence.
 Compatible gateways, Anthropic, Google and DeepSeek use one leading system
@@ -173,7 +232,7 @@ terminate. SSE `context_compaction` uses `started`, `completed` and `failed`.
 The scheduler uses synchronous checkpoint durability and publishes completion
 after the child commit. Summary text and reasoning do not enter chat events.
 
-[Version 4](../agent/compaction/durable.py) records the XML, user input count, exclusive raw
+[Version 5](../agent/compaction/durable.py) records the XML, user input count, exclusive raw
 prefix boundary, IDs, revision, status, history digest, deletion set and handoff
 digest in the existing checkpoint channel. One accepted replacement advances
 revision once. Branches, changed content or resource bindings invalidate coverage.
@@ -183,7 +242,7 @@ against the parent thread. On cancellation, recovery can adopt a committed child
 whose prefix matches the collected raw history, including an explicit empty marker.
 Prepared requests, indexes and model clients are runtime-only. There is no new table.
 
-Older nine-field, TaskMemory v2 and plain-text v3 snapshots, including retained exceptions and
+Older nine-field, TaskMemory v2, plain-text v3 and XML v4 snapshots, including retained exceptions and
 pending markers, rebuild from all raw messages. No model-generated migration
 records are needed. This can require a larger summary model for a long first
 migration. A failed migration leaves the old snapshot in place. Empty and pending
@@ -214,7 +273,7 @@ that history. Revoking a required grant or changing its mode invalidates the vie
 [SourceRegistry](../agent/compaction/sources.py) derives an opaque reference from the thread, stable message ID (position for ID-less legacy data), kind, label, content hash and applicable record ID. The version is a full SHA-256 of the returned source before slicing. A checkpoint prefix digest detects changed content, attachment associations and copied threads. When the digest fails, the pipeline rebuilds from raw history. Runtime configuration, system prompts, hidden reasoning, error results and values matching credential patterns are excluded from the index. Pattern matching cannot guarantee redaction of arbitrary secrets in free text.
 
 * User and assistant entries contain visible text. Legacy attachment messages contribute only a saved display prompt to the user index. Successful query answers have user references in addition to the original tool result. The question and offered options remain separate artifacts. Calls contain tool arguments. Successful result text and JSON-serializable artifacts have separate references. Retrieval outputs do not create an expanding index of copies.
-* An attachment uses the exact injected text block, including its header. File IDs, names and injection modes come from the trusted ingestion layout. Later references point back to the corresponding injected version. Listing and reading require a thread-file association. OCR uses the same text paging path. A `file` entry identifies image pages. The independent XML manifest escapes names and deduplicates by stable ID in order of first appearance.
+* An attachment uses the exact injected text block, including its header. File IDs, names and injection modes come from the trusted ingestion layout. Later references point back to the corresponding injected version. Listing and reading require a thread-file association. OCR uses the same text paging path. A `file` entry identifies image pages. The integrated XML attachment list escapes names and deduplicates by stable ID in order of first appearance.
 * A parsed analysis artifact anchors a resume or JD reference to a specific operation. Reading compares the repository projection (raw text and sections or JD result) with the historical artifact. A match returns the verified projection. A changed projection returns the historical bytes with origin `checkpoint_artifact_record_changed`. A missing row produces `deleted`. The business projection, its tool result, serialized artifact and matching call share the same deletion policy. Source listings omit these aliases. Prepared requests suppress the deleted arguments and use an explicit error result for the operation and its historical read pages. Sibling calls remain independently accessible. The original chat and checkpoint artifacts remain intact. This does not erase independent user messages or prose already written by the assistant. A record ID alone grants no access.
 
 [Retrieval tools](../agent/compaction/retrieval.py) accept no thread ID, file path, URL or arbitrary database selector. Each JSON response is capped at 1,024 estimated content tokens. Framing, call arguments and parallel results still count toward B.

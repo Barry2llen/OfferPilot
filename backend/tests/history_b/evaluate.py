@@ -1,4 +1,4 @@
-"""Paid long-history evaluation. Only frozen history-b inputs and read-only tools."""
+"""Offline preflight and opt-in paid replay of frozen history-b with read-only tools."""
 
 import argparse
 import asyncio
@@ -8,6 +8,7 @@ import re
 import time
 from contextvars import ContextVar
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,15 +28,19 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 
 from agent.agents.supervisor.agent import _system_prompt
-from agent.compaction import build_supervisor_compactor
+from agent.compaction import ContextCompactionError, build_supervisor_compactor
+from agent.compaction.budget import DefaultContextBudgetPolicy
 from agent.compaction.index import RegistryCache
-from agent.compaction.layers.auto import generation_limit
+from agent.compaction.layers.auto import AutoCompactLayer, generation_limit
+from agent.compaction.pipeline import PipelineCompactor
 from agent.compaction.retrieval import context_tools
 from agent.models.output_limits import configured_output_limit
 from db.engine import DatabaseManager
 from schemas.config import Config, ContextCompactionConfig, SQLiteDatabaseConfig
 from schemas.model_selection import ThinkingSettings
+from tests.handoff_fixture import xml_reply
 from tests.history_b.assemble import save
+from tests.history_b.audit import _local_o200k_encoding
 from tests.history_b.materials import MODEL, ROOT
 from tests.unit.test_context_compaction_integration import (
     SummaryResolver,
@@ -44,6 +49,10 @@ from tests.unit.test_context_compaction_integration import (
 )
 
 OUT = ROOT / "evaluation"
+AB_MODES = ("A", "B", "B-auto", "B-manual", "B-chain")
+# Conservative bound observed during round four, independent of the shared window.
+REPLAY_INPUT_LIMIT = 922_000
+_encoding = cache(_local_o200k_encoding)
 CURRENT: ContextVar["Trial"] = ContextVar("trial")
 CFG = ContextCompactionConfig()
 BASE = selection(MODEL, api_mode="responses")
@@ -55,12 +64,112 @@ def _read(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf8"))
 
 
+def _items(messages):
+    items = []
+    for m in convert_to_openai_messages(messages):
+        if m["role"] == "tool":
+            items.append(
+                dict(
+                    type="function_call_output",
+                    call_id=m["tool_call_id"],
+                    output=m["content"],
+                )
+            )
+            continue
+        if m.get("content"):
+            items.append(dict(role=m["role"], content=m["content"]))
+        for tc in m.get("tool_calls", []):
+            items.append(dict(type="function_call", call_id=tc["id"], **tc["function"]))
+    return items
+
+
+def _tools(tools):
+    return [
+        dict(
+            type="function",
+            strict=False,
+            **convert_to_openai_tool(t)["function"],
+        )
+        for t in tools
+    ]
+
+
+def _wire(items, tools):
+    return json.dumps([items, tools], ensure_ascii=False, separators=(",", ":"))
+
+
+def _wire_tokens(items, tools) -> int:
+    # Count decoded field values as in audit.py. JSON-escaping a tool result twice
+    # charges for transport backslashes that never reach the model.
+    encoding = _encoding()
+    total = 3
+    for item in items:
+        total += 3
+        for value in item.values():
+            if value is not None:
+                text = (
+                    value
+                    if isinstance(value, str)
+                    else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+                )
+                total += len(encoding.encode_ordinary(text))
+    if tools:
+        total += len(
+            encoding.encode_ordinary(
+                json.dumps(tools, ensure_ascii=False, separators=(",", ":"))
+            )
+        )
+    return total
+
+
+class ReplayCounter:
+    """Estimate the actual text-only Responses payload, including schemas."""
+
+    async def acount(self, *, system_prompts, messages, tools) -> int:
+        return _wire_tokens(_items([*system_prompts, *messages]), _tools(tools))
+
+
+def ab_pipeline(mode: str) -> PipelineCompactor:
+    if mode not in AB_MODES:
+        raise ValueError(mode)
+    counter = ReplayCounter()
+    layers = (
+        ()
+        if mode == "A"
+        else (
+            AutoCompactLayer(
+                model_resolver=SummaryResolver(BASE),
+                budget_policy=DefaultContextBudgetPolicy(CFG),
+                token_counter=counter,
+                full_history=True,
+            ),
+        )
+    )
+    return PipelineCompactor(token_counter=counter, layers=layers)
+
+
 class Trial:
-    def __init__(self, db, api, size, mode, rep):
-        self.api = api
-        self.path = OUT / f"{size}-{mode}-{rep}.json"
+    def __init__(self, db, api, size, mode, rep, *, offline=False):
+        self.api = None if offline else api
+        folder_out = (
+            ROOT / ("preflight-v5" if offline else "evaluation-v5")
+            if mode in AB_MODES
+            else OUT
+        )
+        if BASE.thinking and BASE.thinking.value in ("medium", "xhigh"):
+            folder_out = folder_out / str(BASE.thinking.value)
+            folder_out.mkdir(parents=True, exist_ok=True)
+        self.path = folder_out / f"{size}-{mode}-{rep}.json"
         self.data: dict[str, Any] = dict(
-            size=size, mode=mode, rep=rep, calls=[], reads=[], hops=[], complete=False
+            size=size,
+            mode=mode,
+            rep=rep,
+            offline=offline,
+            effort=BASE.thinking.value if BASE.thinking else "low",
+            calls=[],
+            reads=[],
+            hops=[],
+            complete=False,
         )
         folder = ROOT / "sets" / f"{size}k"
         cut = next(
@@ -73,8 +182,12 @@ class Trial:
         self.task = _read(folder / "task.json")["user"]
         self.thread = _read(folder / "recovery.json")["thread_id"]
         self.cache = RegistryCache(db)
-        self.pipeline = build_supervisor_compactor(
-            Config(context_compaction=CFG), model_resolver=SummaryResolver(BASE)
+        self.pipeline = (
+            ab_pipeline(mode)
+            if mode in AB_MODES
+            else build_supervisor_compactor(
+                Config(context_compaction=CFG), model_resolver=SummaryResolver(BASE)
+            )
         )
         assert self.pipeline
         self.snapshot = None
@@ -141,45 +254,75 @@ class Trial:
                 ),
                 saved["finish"],
             )
-        items = []
-        for m in convert_to_openai_messages(messages):
-            if m["role"] == "tool":
-                items.append(
-                    dict(
-                        type="function_call_output",
-                        call_id=m["tool_call_id"],
-                        output=m["content"],
-                    )
-                )
-                continue
-            if m.get("content"):
-                items.append(dict(role=m["role"], content=m["content"]))
-            for tc in m.get("tool_calls", []):
-                items.append(
-                    dict(type="function_call", call_id=tc["id"], **tc["function"])
-                )
+        items = _items(messages)
         body: dict[str, Any] = dict(
             model=MODEL,
-            reasoning={"effort": "low"},
+            reasoning={"effort": self.data.get("effort", "low")},
             store=False,
             max_output_tokens=limit,
             input=items,
         )
         if tools:
-            body["tools"] = [
-                dict(
-                    type="function",
-                    strict=False,
-                    **convert_to_openai_tool(t)["function"],
-                )
-                for t in tools
-            ]
+            body["tools"] = _tools(tools)
         t = time.monotonic()
         call: dict[str, Any] = dict(
-            kind=kind, limit=limit, hop=len(self.data["hops"]) - 1, retries=0
+            kind=kind,
+            effort=body["reasoning"]["effort"],
+            limit=limit,
+            hop=len(self.data["hops"]) - 1,
+            retries=0,
         )
         self.data["calls"].append(call)
+        if self.data.get("mode") in AB_MODES:
+            wire = _wire(items, body.get("tools", []))
+            tokens = _wire_tokens(items, body.get("tools", []))
+            call.update(
+                wire_estimate=tokens,
+                wire_sha256=hashlib.sha256(wire.encode()).hexdigest(),
+                input_limit=REPLAY_INPUT_LIMIT,
+            )
+            if (
+                tokens > REPLAY_INPUT_LIMIT
+                and not self.data["offline"]
+                and self.api is not None
+                and self.data["effort"] in ("medium", "xhigh")
+            ):
+                try:
+                    counted = await self.api.responses.input_tokens.count(
+                        **{
+                            k: v
+                            for k, v in body.items()
+                            if k in {"input", "model", "tools", "reasoning"}
+                        }
+                    )
+                    tokens = counted.input_tokens
+                    call["provider_count"] = tokens
+                except (APIConnectionError, APIStatusError) as exc:
+                    call["count_error"] = type(exc).__name__
+            if tokens > REPLAY_INPUT_LIMIT:
+                call["error"] = "input_capacity"
+                self.data["capacity_exceeded"] = kind
+                raise ContextCompactionError(
+                    f"{kind} input {tokens} exceeds {REPLAY_INPUT_LIMIT}"
+                )
+            if self.data["offline"]:
+                call["simulated"] = True
+                content = (
+                    xml_reply([], "offline", count=0)
+                    if kind == "summary"
+                    else "offline"
+                )
+                msg = SimpleNamespace(content=content, tool_calls=[])
+                usage = SimpleNamespace(
+                    input_tokens=tokens,
+                    output_tokens=0,
+                    total_tokens=tokens,
+                    input_tokens_details=None,
+                )
+                return msg, usage, "stop"
         self.record()
+        if self.api is None:
+            raise RuntimeError("Offline trials cannot call the provider")
         for i in range(25):
             try:
                 res = await self.api.responses.create(**body)
@@ -257,7 +400,7 @@ class Trial:
             system_prompts=prompts,
             trace=trace,
             thread_id=self.thread,
-            estimate_only=estimate,
+            estimate_only=estimate or self.data["mode"] == "A",
             manual=manual,
         )
         if self.snapshot:
@@ -268,11 +411,36 @@ class Trial:
             trace=trace,
             manual=manual,
         )
+        if isinstance(self.pipeline, PipelineCompactor):
+            info["enabled_layers"] = [layer.name for layer in self.pipeline.layers]
         self.data["hops"].append(info)
         if self.data["mode"] == "raw" and not estimate:
             return [*prompts, *self.raw], tools, req.budget.request_output_limit
         assert self.pipeline
-        result = await self.pipeline.acompact(req)
+        try:
+            result = await self.pipeline.acompact(req)
+        except ContextCompactionError as exc:
+            if "summary input exceeds" in str(exc):
+                self.data["capacity_exceeded"] = "summary"
+            raise
+        if self.data["mode"] in AB_MODES:
+            if (
+                not (estimate or manual)
+                and self.data["mode"] == "B-auto"
+                and not self.snapshot
+                and not result.auto_compacted_this_run
+            ):
+                raise RuntimeError("B-auto did not trigger an initial handoff")
+            assert set(result.applied_layers) <= {"auto_compact"}
+            if self.data["mode"] == "A":
+                assert not result.applied_layers and not self.snapshot
+            if (
+                not (estimate or manual)
+                and result.compacted_tokens > req.budget.available_input_tokens
+            ):
+                self.data["capacity_exceeded"] = "main"
+                info["tokens"] = result.compacted_tokens
+                raise ValueError("Main request exceeds the configured input capacity")
         info.update(
             tokens=result.compacted_tokens,
             layers=result.applied_layers,
@@ -306,14 +474,14 @@ class Trial:
             print(self.data["size"], pre, flush=True)
             return
         model = BASE
-        if mode == "auto":
-            # Keep H just below the actual post-preview T with unchanged production ratios.
+        if mode in ("auto", "B-auto"):
+            # Keep H below the measured T with unchanged production ratios.
             window = max(64000, 30000 + pre["tokens"])
             model = BASE.model_copy(update={"context_window_tokens_override": window})
             self.data["window"] = window
             if pre["tokens"] < 30600:
                 raise ValueError("Below minimum automatic threshold")
-        if mode == "manual":
+        if mode in ("manual", "B-manual"):
             task = self.raw.pop()
             await self.prepare(model, manual=True)
             self.raw.append(task)
@@ -374,7 +542,14 @@ class Trial:
         last = []
         self.data["probes"] = []
         for size in [64, 128, 256, 512, 900, 1000]:
-            source = Trial(db, self.api, size, "auto", self.data["rep"])
+            source = Trial(
+                db,
+                self.api,
+                size,
+                self.data["mode"],
+                self.data["rep"],
+                offline=self.data["offline"],
+            )
             assert source.raw[: len(last)] == last
             last = source.raw
             self.raw = [
@@ -385,6 +560,8 @@ class Trial:
             self.data["probes"].append(size)
             messages, _, _ = await self.prepare(model)
             assert messages[-1].content == self.task
+            if self.data["mode"] == "B-chain" and not self.data["hops"][-1]["accepted"]:
+                raise RuntimeError(f"Missing automatic handoff at {size}k")
             if self.data["hops"][-1]["accepted"]:
                 assert self.snapshot and self.snapshot["source_message_count"] == len(
                     last
@@ -443,6 +620,7 @@ def _limit(before: int) -> int:
 
 
 async def main(args):
+    BASE.thinking = ThinkingSettings(type="effort", value=args.effort)
     OUT.mkdir(exist_ok=True)
     key = (
         dotenv_values(".env.test", interpolate=False).get("OPENAI_API_KEY")
@@ -451,7 +629,23 @@ async def main(args):
     )
     if not key:
         raise RuntimeError("Missing test key")
-    if not args.live and args.mode != ["dry"]:
+    ab = any(m in AB_MODES for m in args.mode)
+    if ab:
+        if not all(m in AB_MODES for m in args.mode) or any(
+            (
+                args.cap_probe,
+                args.floor_probe,
+                args.locators,
+                args.prefetch,
+                args.extend,
+                args.long,
+                args.retry_file,
+                args.interrupted,
+            )
+        ):
+            raise ValueError("Run isolated A/B modes without legacy experiments")
+        (ROOT / ("evaluation-v5" if args.live else "preflight-v5")).mkdir(exist_ok=True)
+    if not ab and not args.live and args.mode != ["dry"]:
         raise ValueError("Use --live for paid calls")
     manager = DatabaseManager(
         SQLiteDatabaseConfig(path=str((ROOT / "replay/history.sqlite3").resolve()))
@@ -462,13 +656,15 @@ async def main(args):
         base_url="https://api.openai.com/v1",
         max_retries=0,
         http_client=httpx.AsyncClient(
-            trust_env=False, follow_redirects=False, timeout=240
+            trust_env=False,
+            follow_redirects=False,
+            timeout=600 if args.effort in ("medium", "xhigh") else 240,
         ),
     ) as api:
 
         async def trial(size, mode, rep):
             async with gate:
-                item = Trial(manager, api, size, mode, rep)
+                item = Trial(manager, api, size, mode, rep, offline=not args.live)
                 item.steps = args.steps
                 if args.cap_probe or args.floor_probe:
                     assert mode == "chain"
@@ -540,10 +736,10 @@ async def main(args):
                     )
                     if args.retry_file:
                         item.path = item.path.with_suffix(".retry.json")
-                if item.path.exists() and mode != "dry":
+                if item.path.exists() and args.live and mode != "dry":
                     return
                 try:
-                    if mode == "chain":
+                    if mode in ("chain", "B-chain"):
                         await item.chain(manager)
                     else:
                         await item.run()
@@ -558,11 +754,15 @@ async def main(args):
                         flush=True,
                     )
                 finally:
+                    if ab and not args.live:
+                        item.data["preflight_passed"] = item.data["complete"]
+                        item.data["complete"] = False
+                        item.data.pop("answer", None)
                     item.record()
                     print(
                         item.path.name,
                         len(item.data["calls"]),
-                        item.data["complete"],
+                        item.data.get("preflight_passed", item.data["complete"]),
                         flush=True,
                     )
 
@@ -576,6 +776,7 @@ async def main(args):
                     for r in args.reps
                     for s in args.sizes
                     for m in args.mode
+                    if m != "B-chain" or s == max(args.sizes)
                 )
             )
     manager.dispose()
@@ -589,11 +790,12 @@ if __name__ == "__main__":
     p.add_argument(
         "--mode",
         nargs="+",
-        choices=["dry", "raw", "default", "auto", "manual", "chain"],
+        choices=[*AB_MODES, "dry", "raw", "default", "auto", "manual", "chain"],
         default=["dry"],
     )
     p.add_argument("--reps", nargs="+", type=int, default=[1])
     p.add_argument("--workers", type=int, default=6)
+    p.add_argument("--effort", choices=["low", "medium", "xhigh"], default="low")
     p.add_argument("--live", action="store_true")
     p.add_argument("--locators", action="store_true")
     p.add_argument("--prefetch", action="store_true")

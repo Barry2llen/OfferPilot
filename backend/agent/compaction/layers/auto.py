@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import replace
 from time import perf_counter
+from xml.etree import ElementTree as ET
 
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
 from openai import LengthFinishReasonError
@@ -35,16 +36,16 @@ from ..summary_input import (
     plan_history,
     summary_input,
 )
-from ..summary_xml import normalize_summary
+from ..summary_xml import input_limit, normalize_summary
 
 _LIMITS = (
     (16000, 2000),
-    (32000, 4000),
-    (64000, 6000),
-    (128000, 8000),
-    (256000, 12000),
-    (512000, 16000),
-    (1000000, 24000),
+    (32000, 8000),
+    (64000, 16000),
+    (128000, 20000),
+    (256000, 24000),
+    (512000, 32000),
+    (1000000, 40000),
 )
 
 
@@ -80,10 +81,12 @@ class AutoCompactLayer:
         model_resolver: CompactionModelResolver | None = None,
         budget_policy: DefaultContextBudgetPolicy,
         token_counter: TokenCounter,
+        full_history: bool = False,
     ) -> None:
         self.model_resolver = model_resolver or RuntimeCompactionModelResolver()
         self.budget_policy = budget_policy
         self.token_counter = token_counter
+        self.full_history = full_history
 
     async def apply(self, context: CompactionContext) -> CompactionContext:
         request = context.request
@@ -91,7 +94,7 @@ class AutoCompactLayer:
         if not request.manual and context.current_tokens < budget.trigger_input_tokens:
             return context
         plan = plan_history(context)
-        if not request.manual and plan.retained_entries:
+        if not self.full_history and not request.manual and plan.retained_entries:
             context, plan = await shrink_turn(context, plan, self._count)
             if context.current_tokens < budget.trigger_input_tokens:
                 return context
@@ -121,7 +124,15 @@ class AutoCompactLayer:
             )
             connection = resolve_model_connection(model)
             capacity = self.budget_policy.capacity_service.resolve(model, connection)
-            ceiling = min(generation_limit(target.before), target.maximum - fixed)
+            # Reasoning consumes generation tokens but never enters the main context.
+            ceiling = generation_limit(target.before)
+            if not model.thinking or model.thinking.value in (
+                None,
+                0,
+                "none",
+                "disabled",
+            ):
+                ceiling = min(ceiling, target.maximum - fixed)
             for cap in (
                 self.budget_policy.config.summary_token_cap,
                 configured_output_limit(model),
@@ -133,6 +144,12 @@ class AutoCompactLayer:
                 minimum_output_limit(model, connection),
                 1 + summary_thinking_reserve(model),
             )
+            if request.trace is not None:
+                request.trace.update(
+                    generation_limit=generation_limit(target.before),
+                    ceiling=ceiling,
+                    minimum=minimum,
+                )
             if ceiling < minimum:
                 if (
                     request.manual
@@ -170,7 +187,12 @@ class AutoCompactLayer:
         request = context.request
         target = context.target
         assert target is not None
-        history = summary_input(context, plan, model.provider.provider.lower())
+        history = summary_input(
+            context,
+            plan,
+            model.provider.provider.lower(),
+            full_history=self.full_history,
+        )
         reference = "\n".join(
             extract_text_content(m.content) for m in request.system_prompts
         )
@@ -179,12 +201,29 @@ class AutoCompactLayer:
             HANDOFF_PROMPT
             + f"\n<agent_system_reference>\n{reference}\n</agent_system_reference>\n"
             + plan.historical_manifest
-            + f"\nExpected user_input count: {count}."
+            + f"\nTotal indexed inputs: {count}."
         )
+        previous_count = sum(map(is_input, plan.prefix[: plan.previous_end]))
+        prior = context.snapshot.get("summary") if context.snapshot else None
+        previous_indexes = (
+            frozenset(
+                int(n.attrib["index"])
+                for n in ET.fromstring(prior).findall("user_history/user_input")
+            )
+            if prior
+            else frozenset()
+        )
+        visible_room = target.maximum - target.fixed
         repair = ""
         for attempt in range(2):
             messages, limit, estimate = await self._preflight(
-                model, capacity, history, instructions + repair, minimum, ceiling
+                model,
+                capacity,
+                history,
+                instructions + repair,
+                minimum,
+                ceiling,
+                visible_room,
             )
             google = model.provider.provider.lower() == "google"
             summarizer = load_chat_model(
@@ -197,7 +236,13 @@ class AutoCompactLayer:
                 await adispatch_custom_event_safely(
                     "on_context_compaction", {"phase": "started"}
                 )
-            metric: dict = {"estimated_input": estimate, "limit": limit}
+            metric: dict = {
+                "estimated_input": estimate,
+                "limit": limit,
+                "visible_limit": min(limit, visible_room),
+                "input_limit": input_limit(limit),
+                "repair": bool(attempt),
+            }
             if request.trace is not None:
                 request.trace["attempts"].append(metric)
             start = perf_counter()
@@ -230,20 +275,35 @@ class AutoCompactLayer:
                 reason = "truncated" if truncated else "empty"
                 repair = f"\nPrevious response was {reason}. Return a short nonempty handoff, finishing within the allowance."
             else:
-                normalized = normalize_summary(text, plan.prefix, limit)
+                normalized = normalize_summary(
+                    text,
+                    plan.prefix,
+                    limit,
+                    previous_count=previous_count,
+                    previous_indexes=previous_indexes,
+                )
                 if normalized is None or reply.tool_calls or reply.invalid_tool_calls:
                     reason = "invalid_xml"
                     metric["rejection"] = reason
-                    repair = f"\nPrevious response violated the XML structure. Return all required sections and {count} numbered user_input elements."
+                    repair = "\nPrevious response violated the XML structure. Use all sections, valid file IDs, names, input types and increasing original indices within the limit."
                     continue
                 entries = plan.render(normalized)
                 after = await self._count(context, entries)
                 if not target.accepts(after) and normalized != text:
                     # XML escaping or provider framing may consume the remaining space.
-                    compact = plan.render(text)
+                    minimal = normalize_summary(
+                        text,
+                        plan.prefix,
+                        limit,
+                        restore=False,
+                        previous_count=previous_count,
+                        previous_indexes=previous_indexes,
+                    )
+                    assert minimal is not None
+                    compact = plan.render(minimal)
                     compact_tokens = await self._count(context, compact)
                     if compact_tokens < after:
-                        normalized, entries, after = text, compact, compact_tokens
+                        normalized, entries, after = minimal, compact, compact_tokens
                 text = normalized
                 metric["T_after"] = after
                 if request.trace is not None:
@@ -283,6 +343,7 @@ class AutoCompactLayer:
         instructions: str,
         minimum: int,
         ceiling: int,
+        visible_room: int,
     ) -> tuple[list[BaseMessage], int, int]:
         # Try the ceiling first, then find the largest output that fits this exact prompt.
         margin = self.budget_policy.config.safety_margin_tokens
@@ -291,7 +352,7 @@ class AutoCompactLayer:
         while low <= high:
             limit = ceiling if high == ceiling else (low + high) // 2
             prompt = SystemMessage(
-                content=f"{instructions}\nUse at most {limit} generation tokens including thinking."
+                content=f"{instructions}\nUse at most {limit} generation tokens including thinking. Fit the visible XML within {min(limit, visible_room)} tokens. Keep at most {input_limit(limit)} user_input elements."
             )
             messages = project_summary(model.provider.provider.lower(), prompt, history)
             estimate = await self.token_counter.acount(

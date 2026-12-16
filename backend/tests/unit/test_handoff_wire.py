@@ -146,8 +146,11 @@ async def test_history_controls_on_wire(monkeypatch, provider, mode, limit, endi
 async def test_active_turn_isolation_and_xml_repair(monkeypatch):
     raw = [
         HumanMessage(content="上海 <A> & B"),
-        AIMessage(content="", tool_calls=[dict(name="query", args={}, id="q")]),
-        ToolMessage(content="撤销 B", name="query", tool_call_id="q"),
+        AIMessage(
+            content="",
+            tool_calls=[dict(name="query", args={"question": "更改？"}, id="q")],
+        ),
+        ToolMessage(content='{"free_text":"撤销 B"}', name="query", tool_call_id="q"),
         AIMessage(content="history" * 4500),
         HumanMessage(
             content=[
@@ -173,7 +176,12 @@ async def test_active_turn_isolation_and_xml_repair(monkeypatch):
         async def ainvoke(self, messages, **kwargs):
             calls.append(messages)
             return AIMessage(
-                content=xml_reply(messages, count=1 if len(calls) == 1 else 2)
+                content=xml_reply(messages, count=2).replace(
+                    '<user_input index="2">input</user_input>',
+                    '<user_input index="2" type="query"><answer>wrong</answer></user_input>',
+                )
+                if len(calls) == 2 and "LATEST_FILE" not in str(messages)
+                else "invalid"
             )
 
     monkeypatch.setattr(
@@ -203,10 +211,10 @@ async def test_active_turn_isolation_and_xml_repair(monkeypatch):
     assert (
         snap["source_message_count"] == 4
         and snap.get("user_input_count") == 2
-        and snap.get("format_version") == 4
+        and snap.get("format_version") == 5
     )
     assert [
-        n.text
+        n.findtext("answer") if len(n) else n.text
         for n in ET.fromstring(snap.get("summary", "")).findall(
             "user_history/user_input"
         )

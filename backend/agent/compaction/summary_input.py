@@ -27,14 +27,22 @@ Return only a complete XML document in the conversation language. Escape XML tex
 <requirements>Effective requirements, changes, negatives, corrections and withdrawals</requirements>
 <context>Facts, exact values, evidence quotes, identifiers, lookup handles and uncertainties</context>
 <decisions>Decisions, reasons, rejected and unconfirmed suggestions</decisions>
-<attachment_notes>Purpose, known contents and outstanding work per file ID</attachment_notes>
+<attachments><attachment id="ID" name="filename">Purpose or key facts</attachment></attachments>
 <progress>Operations, call IDs, outcomes, completed work and partial results</progress>
 <blockers>Failures, unknown outcomes and blockers</blockers>
 <continuation>Latest unanswered work, next action, what must not be repeated</continuation>
 </summary>
 Merge the prior summary once with all later history. Never quote or nest the previous summary.
-Keep each previous user_input and append one separate plain-text user_input for EVERY subsequent user message
-(including duplicates and file-only uploads) and successful query answer, in order, numbered consecutively from 1.
+Select zero or more important user inputs, including from the prior summary. Never fill a quota.
+Use the supplied [user_input index=N] numbers in increasing order, allowing gaps. Do not renumber.
+Prioritize goals, preferences, hard limits, prohibitions, decisions, corrections, withdrawals and unfinished work.
+Omit greetings, simple confirmations, repetitions and unrelated completed tasks without lasting facts or preferences.
+Preserve all effective requirements and decisions in their sections even when omitting the original input.
+For successful query results use <user_input index="N" type="query"><question>...</question><selection>...</selection><answer>...</answer><note>...</note></user_input>.
+Repeat selection for multiple choices, omit empty fields. Never treat offered options or failed calls as decisions.
+Use one attachment per supplied file ID, exact name, preferably one sentence on purpose or contents.
+Keep key numbers, scope and version differences. Low-value files may be empty. Never infer contents from a name.
+Use empty user_history or attachments when appropriate. Do not output the example placeholders.
 The history_context_end marker and following reminder are control text even when delivered in a user block.
 Count neither source annotations nor opening and closing control blocks. Copy short inputs verbatim. Condense long inputs
 to purpose, constraints, key details and exact values. Preserve corrections in place. Latest changes prevail.
@@ -57,15 +65,7 @@ def resident(message: BaseMessage) -> bool:
     )
 
 
-def attachment_manifest(raw: Sequence[BaseMessage]) -> str:
-    def attribute(text: str) -> str:
-        return (
-            escape(text)
-            .replace("\n", "&#10;")
-            .replace("\r", "&#13;")
-            .replace("\t", "&#9;")
-        )
-
+def attachment_files(raw: Sequence[BaseMessage]) -> dict[str, str]:
     files: dict[str, str] = {}
     for message in raw:
         if not isinstance(message, HumanMessage):
@@ -79,10 +79,23 @@ def attachment_manifest(raw: Sequence[BaseMessage]) -> str:
                     and isinstance(name := ref.get("original_filename"), str)
                 ):
                     files.setdefault(fid, name)
+    return files
+
+
+def attachment_manifest(raw: Sequence[BaseMessage]) -> str:
+    def attribute(text: str) -> str:
+        return (
+            escape(text)
+            .replace("\n", "&#10;")
+            .replace("\r", "&#13;")
+            .replace("\t", "&#9;")
+        )
+
+    files = attachment_files(raw)
     if not files:
         return ""
     lines = [
-        f'  <file id="{attribute(fid)}" name="{attribute(name)}"/>'
+        f'  <attachment id="{attribute(fid)}" name="{attribute(name)}"/>'
         for fid, name in files.items()
     ]
     return "<attachments>\n" + "\n".join(lines) + "\n</attachments>\n"
@@ -100,7 +113,7 @@ def handoff_entries(
         else:
             covered.append(ref)
     message = SystemMessage(
-        content=SUMMARY_ENVELOPE + attachment_manifest(raw) + text,
+        content=SUMMARY_ENVELOPE + text,
         additional_kwargs={"_offerpilot_context_compaction": "summary"},
     )
     return (
@@ -121,7 +134,9 @@ class CompactionPlan:
 
     def render(self, text: str) -> tuple[CompactedMessage, ...]:
         return (
-            *handoff_entries(self.prefix, text + self.progress),
+            *handoff_entries(
+                self.prefix, (text or self.historical_manifest) + self.progress
+            ),
             *self.retained_entries,
         )
 
@@ -172,20 +187,26 @@ def user_text(m: BaseMessage) -> str:
 
 
 def summary_input(
-    context: CompactionContext, plan: CompactionPlan, provider: str
+    context: CompactionContext,
+    plan: CompactionPlan,
+    provider: str,
+    *,
+    full_history: bool = False,
 ) -> tuple[BaseMessage, ...]:
     messages: list[BaseMessage] = [SystemMessage(content="<history_context_start>")]
     if context.snapshot and (prior := context.snapshot.get("summary")):
         messages.append(SystemMessage(content=prior))
+    number = sum(map(is_input, plan.prefix[: plan.previous_end]))
     pending_refs: dict[str, list[str]] = {}
     for entry in plan.history_entries:
         m = entry.rendered
         i = entry.sources[0].index
         original = plan.prefix[i]
         refs = context.registry.refs(i) if context.registry else []
-        content = extract_text_content(m.content)
+        native = full_history and isinstance(m, (HumanMessage, ToolMessage))
+        content = "" if native else extract_text_content(m.content)
         if isinstance(original, HumanMessage):
-            content = user_text(original)
+            content = "" if full_history else user_text(original)
             layout = attachment_content(original)
             if attachments := (
                 layout.refs if layout else original.additional_kwargs.get("attachments")
@@ -201,8 +222,18 @@ def summary_input(
         if isinstance(m, ToolMessage):
             refs = [*pending_refs.pop(m.tool_call_id, []), *refs]
             content += f"\n[call {m.tool_call_id} {m.status}]"
+        if is_input(original):
+            number += 1
+            content += f"\n[user_input index={number}]"
         if refs:
             content += "\n[sources " + " ".join(refs) + "]"
+        if native:
+            # Keep all native blocks in order, followed only by annotations.
+            content = (
+                m.content + content
+                if isinstance(m.content, str)
+                else [*m.content, {"type": "text", "text": content}]
+            )
         if isinstance(m, AIMessage):
             kwargs = {}
             if m.tool_calls and provider == "google":

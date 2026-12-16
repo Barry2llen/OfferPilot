@@ -125,6 +125,8 @@ class PipelineCompactor(Compactor):
                         f"{layer.name}: no estimated token savings."
                     )
             except ContextCompactionError as error:
+                if request.trace is not None:
+                    request.trace["rejection"] = str(error)
                 partial = self._result(
                     context,
                     raw_messages,

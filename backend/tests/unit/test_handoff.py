@@ -135,14 +135,14 @@ async def test_fixed_cost_over_trigger_rejects_before_generation(monkeypatch):
         (0, 2000),
         (15999, 2000),
         (16000, 2000),
-        (24000, 3000),
-        (32000, 4000),
-        (64000, 6000),
-        (128000, 8000),
-        (256000, 12000),
-        (512000, 16000),
-        (1000000, 24000),
-        (2000000, 24000),
+        (24000, 5000),
+        (32000, 8000),
+        (64000, 16000),
+        (128000, 20000),
+        (256000, 24000),
+        (512000, 32000),
+        (1000000, 40000),
+        (2000000, 40000),
     ],
 )
 def test_interpolated_generation_limits(before, limit):
@@ -181,7 +181,7 @@ async def test_repair_and_prior_are_single_batch(monkeypatch, first):
     assert second.build_snapshot().get("revision") == 2
 
 
-@pytest.mark.parametrize("rev", [None, 2, 3])
+@pytest.mark.parametrize("rev", [None, 2, 3, 4])
 async def test_legacy_rebuild_includes_retained_holes_once(monkeypatch, rev):
 
     model, pipeline, req = handoff(monkeypatch, "new")
@@ -200,8 +200,8 @@ async def test_legacy_rebuild_includes_retained_holes_once(monkeypatch, rev):
     if rev:
         old["revision"] = rev
         old["retained_indexes"] = [1]
-        if rev == 3:
-            old["format_version"] = 3
+        if rev >= 3:
+            old["format_version"] = rev
             old["summary"] = "old summary"
     req.runtime.state["context_compaction"] = old
     result = await pipeline.acompact(req)
@@ -362,7 +362,7 @@ def test_manifest_is_escaped_and_deduplicated_by_id():
     )
     assert 'name="a&#10;b"' in attachment_manifest([newline])
     assert (
-        manifest.count("<file ") == 2
+        manifest.count("<attachment ") == 2
         and manifest.count("a&amp;&quot;&lt;&gt;.txt") == 2
     )
 

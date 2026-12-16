@@ -11,7 +11,7 @@ from .sources import SourceRegistry, encode, fingerprint
 from .summary_input import is_input
 from .summary_xml import parse_summary
 
-FORMAT_VERSION = 4
+FORMAT_VERSION = 5
 
 
 def normalized_revision(value: object) -> int:
@@ -95,7 +95,7 @@ def read_snapshot(
     thread: str = "",
 ) -> ContextCompactionSnapshot | None:
     snapshot = state.get("context_compaction")
-    # Rebuild v1/v2/v3, including all retained holes, from the authoritative history.
+    # Rebuild v1–v4, including all retained holes, from the authoritative history.
     # Never alternate between the old rendered tail and the new projection.
     if (
         not isinstance(snapshot, dict)
