@@ -250,8 +250,17 @@ async def main() -> None:
     replay.BASE.thinking = ThinkingSettings(type="effort", value="medium")
     if args.rebuild:
         await rebuild(ROOT, WINDOWS)
+    # These frozen complete turns were selected at 90%. Only pin the calibration
+    # recipe. Independent A/B replays use the current compaction policy.
+    with patch.object(
+        replay, "CFG", replay.CFG.model_copy(update={"trigger_input_ratio": 0.90})
+    ):
+        await export_and_calibrate(args.provider_count)
+
+
+async def export_and_calibrate(provider_count: bool) -> None:
     export(WINDOWS)
-    if not args.provider_count:
+    if not provider_count:
         await calibrate(None)
         return
     key = dotenv_values(".env.test", interpolate=False).get("OPENAI_API_KEY")

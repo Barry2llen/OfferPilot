@@ -47,11 +47,11 @@ class ContextCompactionConfig(BaseModel):
     reserved_output_tokens: int = Field(default=20_000, ge=0)
     safety_margin_tokens: int = Field(default=10_000, ge=0)
     trigger_input_ratio: float = Field(
-        default=0.90,
+        default=0.85,
         gt=0,
         lt=1,
         description="Fraction of the hard input budget that requires a handoff.",
-        examples=[0.90],
+        examples=[0.85],
     )
     summary_base_tokens: int = Field(
         default=2000,

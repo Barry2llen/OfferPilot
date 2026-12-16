@@ -503,7 +503,10 @@ class Trial:
             window = max(64000, 30000 + pre["tokens"])
             model = BASE.model_copy(update={"context_window_tokens_override": window})
             self.data["window"] = window
-            if pre["tokens"] < 30600:
+            if (
+                pre["tokens"]
+                < DefaultContextBudgetPolicy(CFG).resolve(model).trigger_input_tokens
+            ):
                 raise ValueError("Below minimum automatic threshold")
         if mode in ("manual", "B-manual"):
             task = self.raw.pop()

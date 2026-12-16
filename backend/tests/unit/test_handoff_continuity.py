@@ -192,7 +192,8 @@ async def test_non_recruiting_parallel_work_is_not_repeated(
     )
     monkeypatch.setattr("agent.graphs.model_call.load_chat_model", lambda _: Main())
     with TestClient(app) as client:
-        main, _ = _save_capacity_models(client, 4500, 50000)
+        # Keep the trigger at 3,150 so the reduced active turn fits below it.
+        main, _ = _save_capacity_models(client, 4706, 50000)
         model = _read_selected_model(app.state.database, main)
         from agent.compaction import DatabaseCompactionModelResolver
 

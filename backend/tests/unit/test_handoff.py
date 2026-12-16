@@ -24,13 +24,15 @@ from tests.unit.test_context_compaction_integration import (
 @pytest.mark.parametrize(
     "b,t,p,h,limit",
     [
-        (98000, 88199, 3000, 88200, 17639),
-        (98000, 88200, 3000, 88200, 17639),
-        (98000, 90000, 3000, 88200, 17999),
-        (98000, 90001, 3000, 88200, 18000),
-        (6500, 6000, 1000, 5850, 2999),
-        (6500, 6000, 4100, 5850, 5849),
-        (6500, 6000, 5900, 5850, 5849),
+        (970000, 824500, 3000, 824500, 164899),
+        (912000, 775200, 3000, 775200, 155039),
+        (98000, 83299, 3000, 83300, 16659),
+        (98000, 83300, 3000, 83300, 16659),
+        (98000, 90000, 3000, 83300, 17999),
+        (98000, 90001, 3000, 83300, 18000),
+        (6500, 6000, 1000, 5525, 2999),
+        (6500, 6000, 4100, 5525, 5524),
+        (6500, 6000, 5900, 5525, 5524),
     ],
 )
 def test_strict_budget(b, t, p, h, limit):
@@ -139,10 +141,11 @@ async def test_fixed_cost_over_trigger_rejects_before_generation(monkeypatch):
         (32000, 8000),
         (64000, 16000),
         (128000, 20000),
-        (256000, 24000),
-        (512000, 32000),
-        (1000000, 40000),
-        (2000000, 40000),
+        (256000, 30720),
+        (512000, 61440),
+        (800000, 96000),
+        (1000000, 120000),
+        (2000000, 120000),
     ],
 )
 def test_interpolated_generation_limits(before, limit):
@@ -474,3 +477,24 @@ async def test_manual_unsuccessful_saving_does_not_release_automatic_request(
     with pytest.raises(ContextCompactionError, match="two attempts"):
         await pipeline.acompact(req)
     assert len(model.inputs) == 3
+
+
+def test_visible_guidance_uses_actual_input_and_respects_tight_caps():
+    from agent.compaction.layers.auto import _length_guidance
+
+    guidance = _length_guidance(820000, 98400)
+    assert "32800–65600" in guidance and "49200" in guidance
+    assert "8000–16000" in _length_guidance(200000, 30000)
+    assert "8000–9000" in _length_guidance(200000, 9000)
+    assert "8000" not in _length_guidance(200000, 4000)
+
+
+@pytest.mark.parametrize("manual", [True, False])
+async def test_short_handoff_needs_no_length_repair(monkeypatch, manual):
+    model, pipeline, req = handoff(monkeypatch, AIMessage(content="Keep the order ID."))
+    result = await pipeline.acompact(replace(req, manual=manual))
+    assert result.target and result.auto_compacted_this_run
+    before = result.target.before
+    assert len(model.inputs) == 1
+    assert f"{before * 4 // 100}–{before * 8 // 100}" in model.inputs[0][0].content
+    assert "Keep the order ID." in result.build_snapshot().get("summary", "")

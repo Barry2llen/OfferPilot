@@ -50,7 +50,7 @@ class ContextBudget:
     max_context_tokens: int | None
     reserved_output_tokens: int
     safety_margin_tokens: int
-    trigger_input_ratio: float = 0.90
+    trigger_input_ratio: float = 0.85
     summary_base_tokens: int = 2000
     capacity: ResolvedModelCapacity | None = None
     request_output_limit: int | None = None

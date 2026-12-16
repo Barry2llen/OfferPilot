@@ -284,7 +284,7 @@ def test_context_compaction_config_no_longer_contains_reasoning_setting() -> Non
 
     assert not hasattr(settings, "keep_recent_reasoning_messages")
     assert not hasattr(settings, "keep_recent_turns")
-    assert settings.trigger_input_ratio == 0.90
+    assert settings.trigger_input_ratio == 0.85
     assert settings.summary_token_cap is None
     legacy = ContextCompactionConfig.model_validate(
         {

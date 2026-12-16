@@ -36,7 +36,7 @@ def test_compaction_budget_preserves_defaults_and_old_config() -> None:
     assert (
         budget.available_input_tokens,
         budget.trigger_input_tokens,
-    ) == (98_000, 88_200)
+    ) == (98_000, 83_300)
 
     policy = DefaultContextBudgetPolicy(
         ContextCompactionConfig(model_context_windows={"test": 40_000})
@@ -45,7 +45,7 @@ def test_compaction_budget_preserves_defaults_and_old_config() -> None:
     assert (
         budget.available_input_tokens,
         budget.trigger_input_tokens,
-    ) == (10_000, 9_000)
+    ) == (10_000, 8_500)
     explicit = model.model_copy(
         update={"extra_params": {"max_completion_tokens": 24_000}}
     )

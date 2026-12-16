@@ -42,9 +42,8 @@ _LIMITS = (
     (32000, 8000),
     (64000, 16000),
     (128000, 20000),
-    (256000, 24000),
-    (512000, 32000),
-    (1000000, 40000),
+    (256000, 30720),
+    (1000000, 120000),
 )
 
 
@@ -54,6 +53,23 @@ def generation_limit(before: int) -> int:
         if before <= right:
             return lo + max(0, before - left) * (hi - lo) // (right - left)
     return _LIMITS[-1][1]
+
+
+def _length_guidance(before: int, available: int) -> str:
+    """Give a soft visible target without imposing a minimum on the response."""
+    start, end = before * 4 // 100, before * 8 // 100
+    if start < 1 or available <= start:
+        return "Prioritize the most useful details within the available space."
+    center = before * 6 // 100
+    reference = (
+        f" A typical handoff might use {center} tokens." if center < available else ""
+    )
+    return (
+        f"Aim for roughly {start}–{min(end, available)} visible handoff tokens "
+        f"based on the {before} tokens before compaction.{reference} "
+        "This range is flexible. "
+        "Use less for sparse or repetitive history. Never pad the response."
+    )
 
 
 def _truncated(reply: AIMessage) -> bool:
@@ -215,6 +231,7 @@ class AutoCompactLayer:
                 minimum,
                 ceiling,
                 visible_room,
+                target.before,
             )
             google = model.provider.provider.lower() == "google"
             summarizer = load_chat_model(
@@ -230,7 +247,9 @@ class AutoCompactLayer:
             metric: dict = {
                 "estimated_input": estimate,
                 "limit": limit,
-                "visible_limit": min(limit, visible_room),
+                "visible_limit": min(
+                    limit - summary_thinking_reserve(model), visible_room
+                ),
                 "input_limit": input_limit(limit),
                 "repair": bool(attempt),
             }
@@ -321,6 +340,7 @@ class AutoCompactLayer:
         minimum: int,
         ceiling: int,
         visible_room: int,
+        before: int,
     ) -> tuple[list[BaseMessage], int, int]:
         # Try the ceiling first, then find the largest output that fits this exact prompt.
         margin = self.budget_policy.config.safety_margin_tokens
@@ -328,8 +348,15 @@ class AutoCompactLayer:
         low, high = minimum, ceiling
         while low <= high:
             limit = ceiling if high == ceiling else (low + high) // 2
+            visible = min(limit - summary_thinking_reserve(model), visible_room)
             prompt = SystemMessage(
-                content=f"{instructions}\nUse at most {limit} generation tokens including thinking. Fit the visible handoff within {min(limit, visible_room)} tokens. Select at most {input_limit(limit)} ordinary user_input indices. Query records are separate."
+                content=(
+                    f"{instructions}\nUse at most {limit} generation tokens including thinking. "
+                    f"Fit the visible handoff within {visible} tokens. "
+                    f"{_length_guidance(before, visible)} "
+                    f"Select at most {input_limit(limit)} ordinary user_input indices. "
+                    "Query records are separate."
+                )
             )
             messages = project_summary(model.provider.provider.lower(), prompt, history)
             estimate = await self.token_counter.acount(

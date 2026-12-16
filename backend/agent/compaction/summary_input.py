@@ -52,7 +52,9 @@ Count neither source annotations nor opening and closing control blocks. Summari
 to purpose, constraints, key details and exact values. Preserve corrections in place. Latest changes prevail.
 Distinguish user facts from assistant suggestions, external requirements and unverified claims.
 Do not copy file bodies, encoded media or OCR dumps. A page handle or filename does not establish contents.
-Preserve references needed for later reads. Be concise."""
+Preserve references needed for later reads. Use the available space for concrete evidence,
+attachment details, unresolved work and the evolution of decisions. Keep each decision tied
+to its own conditions and timeline. Distinguish plans from confirmed actions."""
 
 SUMMARY_ENVELOPE = (
     "[Historical context summary]\n"

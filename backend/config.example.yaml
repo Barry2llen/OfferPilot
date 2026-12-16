@@ -16,7 +16,7 @@ context_compaction:
   # Model Settings checks explicit output limits after resolving provider capacity.
   reserved_output_tokens: 20000
   safety_margin_tokens: 10000
-  trigger_input_ratio: 0.90
+  trigger_input_ratio: 0.85
   # Strict target is max(20% of the actual request, fixed overhead + this allowance).
   summary_base_tokens: 2000
   # Optional upper bound including thinking. null uses the adaptive limit.

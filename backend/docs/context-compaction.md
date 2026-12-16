@@ -63,7 +63,7 @@ framing and tool definitions. This gives T. The estimator uses roughly one token
 per three UTF-8 bytes of serialized text and 2,048 per image. Provider usage can
 differ. Usage counters and window size never substitute for T.
 
-* H defaults to floor(0.90 × B). Below H inference proceeds after validation.
+* H defaults to floor(0.85 × B). Below H inference proceeds after validation.
   At or above H the graph must compact successfully before inference.
   A pending failure always goes through the same fresh calculation.
 * P is the actual input with an empty handoff, including all permanent instructions,
@@ -74,6 +74,10 @@ differ. Usage counters and window size never substitute for T.
   `min(T - 1, H - 1, max((T - 1) // 5, P + S - 1))`. For T of 90,000 with P of
   3,000 and B of 98,000, 17,999 passes and 18,000 fails. At T of 90,001,
   18,000 passes. S never forces the model to fill the space.
+* For both automatic and manual handoffs the prompt suggests 4%–8% of T for visible
+  text, using the actual input after earlier reductions. At T = 800,000 that is
+  32,000–64,000 tokens. The range is clipped to available space or omitted if
+  infeasible. A short nonempty handoff never triggers a repair on length alone.
 * The output ceiling uses linear interpolation rounded down between the anchors
   below and stays constant beyond the endpoints. It is further capped by the
   optional configuration, provider capability, explicit selection limits and
@@ -84,9 +88,9 @@ differ. Usage counters and window size never substitute for T.
   also caps generation. The final recount enforces the same strict target in
   both cases. A numerical thinking budget must leave space for visible text.
 
-| T, thousands | 16 | 32 | 64 | 128 | 256 | 512 | 1,000 |
+| T, thousands | 16 | 32 | 64 | 128 | 256 | 800 | 1,000 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Generation ceiling, thousands | 2 | 8 | 16 | 20 | 24 | 32 | 40 |
+| Generation ceiling, thousands | 2 | 8 | 16 | 20 | 30.72 | 96 | 120 |
 
 Supervisor freezes the resolved connection, capacity and output settings during preparation. An explicit output limit is checked against the selected API and known model capability. Anthropic's adapter keeps its existing default limit within any known capability. Other adapters send a limit based on the configured reserve when the model's output limit is known. With unknown output capacity, main requests use the provider's default and estimate input using the configured reserve. The main reserve is the larger of that configured reserve and any known request output limit.
 
@@ -267,7 +271,7 @@ The backend does not modify a local YAML file. See [the example](../config.examp
 
 | Setting | Behavior |
 | --- | --- |
-| `trigger_input_ratio` | Defaults to 0.90. With old `keep_recent_turns` or `target_input_ratio` keys, 0.80 is treated as the old default. Other custom triggers remain. Remove old keys to explicitly retain 0.80. |
+| `trigger_input_ratio` | Defaults to 0.85. With old `keep_recent_turns` or `target_input_ratio` keys, 0.80 is treated as the old default. Other custom triggers remain. Remove old keys to explicitly retain 0.80. |
 | `target_input_ratio` | Ignored, including custom values. The former fraction of B has no direct equivalent. The new relative bound uses T. |
 | `keep_recent_turns` | Ignored. Automatic compaction protects the active user turn. |
 | `summary_base_tokens` | Positive integer S. Defaults to 2,000. |
