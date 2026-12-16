@@ -15,7 +15,13 @@ from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
 
 from agent.base import BaseAgentState
-from agent.compaction.durable import normalized_revision, valid_empty_memory
+from agent.compaction.durable import (
+    FORMAT_VERSION,
+    normalized_revision,
+    read_snapshot,
+    valid_empty_memory,
+)
+from agent.compaction.sources import SourceRegistry
 from agent.graphs.model_call import ModelCallGraph
 from agent.interactions import (
     InteractionBroker,
@@ -625,6 +631,17 @@ class ChatRunManager:
                 and count <= min(len(origin), len(collected))
                 and origin[:count] == collected[:count]
             ):
+                # Legacy sidecars remain opaque until a successful raw-history migration.
+                if count and candidate.get("format_version") == FORMAT_VERSION:
+                    registry = await asyncio.to_thread(
+                        SourceRegistry, self.database, tid, collected
+                    )
+                    if registry.missing_file_grant:
+                        continue
+                    if registry.resources:
+                        registry = await asyncio.to_thread(registry.for_request)
+                    if read_snapshot(state, collected, registry, tid) is None:
+                        continue
                 sidecar = candidate
                 break
         values = {

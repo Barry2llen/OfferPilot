@@ -56,6 +56,7 @@ class ToolResultCompactor:
             message = entry.rendered
             if (
                 not isinstance(message, ToolMessage)
+                or message.name == "query"
                 or message.name in RETRIEVAL_NAMES
                 or not isinstance(message.content, str)
                 or is_truncated_tool_result(message)

@@ -3,10 +3,19 @@
 import asyncio
 from dataclasses import replace
 from time import perf_counter
+from typing import cast
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
+from langgraph.checkpoint.base import Checkpoint
 
 from agent.agents.supervisor.agent import SupervisorAgent
 from agent.checkpointers import DatabaseCheckpointer
@@ -20,6 +29,7 @@ from agent.compaction.retrieval import context_tools
 from agent.compaction.sources import SourceRegistry
 from agent.compaction.views import read_snapshot
 from schemas.config import Config, ContextCompactionConfig
+from tests.handoff_fixture import xml_reply
 from tests.unit.test_context_compaction_integration import (
     SummaryResolver,
     request,
@@ -94,7 +104,7 @@ def test_append_and_mutation(temporary_database_manager):
 
 
 def test_index_measurement(temporary_database_manager):
-    raw = [HumanMessage(content="start")]
+    raw: list[BaseMessage] = [HumanMessage(content="start")]
     for i in range(16):
         raw.extend(
             [
@@ -148,7 +158,7 @@ class Summary:
             raise asyncio.CancelledError()
         if self.fail:
             raise RuntimeError("unavailable")
-        return AIMessage(content="original")
+        return AIMessage(content=xml_reply(messages, "original"))
 
 
 async def test_idless_coverage_pending_and_fork(
@@ -180,14 +190,15 @@ async def test_idless_coverage_pending_and_fork(
     assert pipeline is not None
     result = await pipeline.acompact(prepare(raw))
     saved = result.build_snapshot()
-    assert saved["source_message_count"] == 4 and "retained_indexes" not in saved
-    assert saved.get("revision") == 1 and saved.get("summary", "") == "original"
+    assert saved["source_message_count"] == 3 and "retained_indexes" not in saved
+    assert saved.get("revision") == 1 and "original" in saved.get("summary", "")
     assert "messages" not in saved
     restored = await pipeline.acompact(prepare(raw, saved, model="large"))
     assert restored.build_snapshot() == saved
     assert [[r.index for r in e.sources] for e in restored.entries] == [
         [1],
-        [0, 2, 3],
+        [0, 2],
+        [3],
     ]
     for messages, thread in [
         (raw, "b"),
@@ -208,7 +219,7 @@ async def test_idless_coverage_pending_and_fork(
     summary.fail = False
     resumed = await pipeline.acompact(prepare(longer, pending))
     assert resumed.build_snapshot().get("revision") == 2
-    assert resumed.build_snapshot()["source_message_count"] == 6
+    assert resumed.build_snapshot()["source_message_count"] == 5
     print(
         "MEMORY_METRICS",
         saved.get("revision"),
@@ -256,7 +267,7 @@ async def test_supervisor_restart_and_cancel(
             compaction_model_resolver=SummaryResolver(selection("summary")),
         ).get_agent()
 
-    config = make_config("restart")
+    config = cast(RunnableConfig, make_config("restart"))
     first = await restart([]).ainvoke(
         {
             "model": selection("small"),
@@ -321,10 +332,10 @@ async def test_late_checkpoint_rejected(
         cp = make_checkpoint(key, message=key, version=key)
         cp["channel_values"]["context_compaction"] = {"revision": revision}
         cp["channel_versions"]["context_compaction"] = key
-        return cp
+        return cast(Checkpoint, cp)
 
     initial = checkpoint("01", 1)
-    config = make_config("race")
+    config = cast(RunnableConfig, make_config("race"))
     base = saver.put(
         config, initial, {"source": "input", "step": -1}, initial["channel_versions"]
     )
@@ -340,7 +351,8 @@ async def test_late_checkpoint_rejected(
         )
     with pytest.raises(RuntimeError, match="Stale"):
         saver.put(base, stale, {"source": "loop", "step": 0}, stale["channel_versions"])
-    assert saver.get_tuple(config).checkpoint == winner
+    saved = saver.get_tuple(config)
+    assert saved and saved.checkpoint == winner
     assert [item.checkpoint["id"] async for item in saver.alist(config)] == ["02", "01"]
 
 
@@ -361,7 +373,7 @@ async def test_late_generation_never_reports_success(
             if first:
                 started.set()
                 await release.wait()
-            return AIMessage(content="old" if first else "new")
+            return AIMessage(content=xml_reply(messages, "old" if first else "new"))
 
     class Model:
         def bind_tools(self, tools):
@@ -390,7 +402,7 @@ async def test_late_generation_never_reports_success(
         context_database=db,
         compaction_model_resolver=SummaryResolver(selection("summary")),
     ).get_agent()
-    config = make_config("slow")
+    config = cast(RunnableConfig, make_config("slow"))
     old = asyncio.create_task(
         graph.ainvoke(
             {
@@ -417,7 +429,7 @@ async def test_late_generation_never_reports_success(
     assert events == ["completed", "failed"] and len(calls) == 1
     restored = (await graph.aget_state(config)).values
     assert restored["context_compaction"] == winner["context_compaction"]
-    assert restored["context_compaction"]["summary"] == "new"
+    assert "new" in restored["context_compaction"]["summary"]
 
 
 def test_capacity_error_recommends_larger_summary_model():
@@ -453,7 +465,7 @@ async def test_corrupt_revision_can_recompact_immediately(
         context_database=db,
         compaction_model_resolver=SummaryResolver(selection("summary")),
     ).get_agent()
-    config = make_config("corrupt")
+    config = cast(RunnableConfig, make_config("corrupt"))
     initial = await graph.ainvoke(
         {
             "model": selection("small"),

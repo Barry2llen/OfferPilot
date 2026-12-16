@@ -105,7 +105,6 @@ class PipelineCompactor(Compactor):
                     layer.name == AutoCompactLayer.name
                     and not request.manual
                     and context.current_tokens >= request.budget.trigger_input_tokens
-                    and snapshot
                 ):
                     check_progress(raw_messages, refill=True)
                 candidate = await layer.apply(context)

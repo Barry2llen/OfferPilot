@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import replace
 from time import perf_counter
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
 from openai import LengthFinishReasonError
 
 from schemas.model_selection import ModelSelection
@@ -21,18 +21,21 @@ from ...models.output_limits import (
     summary_output_selection,
     summary_thinking_reserve,
 )
+from ...models.summary_messages import project_summary
 from ..budget import DefaultContextBudgetPolicy
+from ..current_turn import shrink_turn
 from ..errors import ContextCompactionError
 from ..model_resolver import RuntimeCompactionModelResolver
 from ..models import CompactedMessage, CompactionAction, CompactionContext
 from ..protocols import CompactionModelResolver, TokenCounter
 from ..summary_input import (
     HANDOFF_PROMPT,
-    attachment_manifest,
-    handoff_entries,
-    resident,
+    CompactionPlan,
+    is_input,
+    plan_history,
     summary_input,
 )
+from ..summary_xml import normalize_summary
 
 _LIMITS = (
     (16000, 2000),
@@ -87,8 +90,12 @@ class AutoCompactLayer:
         budget = request.budget
         if not request.manual and context.current_tokens < budget.trigger_input_tokens:
             return context
-        raw = request.runtime.state.get("messages", [])
-        fixed = await self._count(context, handoff_entries(raw, ""))
+        plan = plan_history(context)
+        if not request.manual and plan.retained_entries:
+            context, plan = await shrink_turn(context, plan, self._count)
+            if context.current_tokens < budget.trigger_input_tokens:
+                return context
+        fixed = await self._count(context, plan.render(""))
         target = budget.target(context.current_tokens, fixed)
         context = replace(context, target=target)
         if request.trace is not None:
@@ -100,7 +107,7 @@ class AutoCompactLayer:
                 T_after=None,
                 attempts=[],
             )
-        if not any(not resident(e.rendered) for e in context.entries):
+        if not plan.history_entries:
             if request.manual:
                 return context
             raise ContextCompactionError("Fixed context exceeds the compaction limit.")
@@ -137,7 +144,9 @@ class AutoCompactLayer:
                     "The summary model output limit is too small."
                 )
             model._prepared_connection = connection
-            return await self._generate(context, model, capacity, minimum, ceiling)
+            return await self._generate(
+                context, model, capacity, minimum, ceiling, plan
+            )
         except ContextCompactionError:
             raise
         except OutputLimitError as exc:
@@ -156,16 +165,25 @@ class AutoCompactLayer:
         capacity: ResolvedModelCapacity,
         minimum: int,
         ceiling: int,
+        plan: CompactionPlan,
     ) -> CompactionContext:
         request = context.request
         target = context.target
         assert target is not None
-        raw = request.runtime.state.get("messages", [])
-        history = summary_input(context)
-        instructions = HANDOFF_PROMPT + "\n" + attachment_manifest(raw)
+        history = summary_input(context, plan, model.provider.provider.lower())
+        reference = "\n".join(
+            extract_text_content(m.content) for m in request.system_prompts
+        )
+        count = sum(map(is_input, plan.prefix))
+        instructions = (
+            HANDOFF_PROMPT
+            + f"\n<agent_system_reference>\n{reference}\n</agent_system_reference>\n"
+            + plan.historical_manifest
+            + f"\nExpected user_input count: {count}."
+        )
         repair = ""
         for attempt in range(2):
-            prompt, limit, estimate = await self._preflight(
+            messages, limit, estimate = await self._preflight(
                 model, capacity, history, instructions + repair, minimum, ceiling
             )
             google = model.provider.provider.lower() == "google"
@@ -186,7 +204,7 @@ class AutoCompactLayer:
             try:
                 # No inherited stream callbacks, business tools or implicit schema repairs.
                 reply = await summarizer.ainvoke(
-                    [prompt, history],
+                    messages,
                     config={"callbacks": [], "tags": ["context_handoff"]},
                 )
                 if (task := asyncio.current_task()) and task.cancelling():
@@ -212,21 +230,38 @@ class AutoCompactLayer:
                 reason = "truncated" if truncated else "empty"
                 repair = f"\nPrevious response was {reason}. Return a short nonempty handoff, finishing within the allowance."
             else:
-                entries = handoff_entries(raw, text)
+                normalized = normalize_summary(text, plan.prefix, limit)
+                if normalized is None or reply.tool_calls or reply.invalid_tool_calls:
+                    reason = "invalid_xml"
+                    metric["rejection"] = reason
+                    repair = f"\nPrevious response violated the XML structure. Return all required sections and {count} numbered user_input elements."
+                    continue
+                entries = plan.render(normalized)
                 after = await self._count(context, entries)
+                if not target.accepts(after) and normalized != text:
+                    # XML escaping or provider framing may consume the remaining space.
+                    compact = plan.render(text)
+                    compact_tokens = await self._count(context, compact)
+                    if compact_tokens < after:
+                        normalized, entries, after = text, compact, compact_tokens
+                text = normalized
                 metric["T_after"] = after
                 if request.trace is not None:
                     request.trace["T_after"] = after
                 if target.accepts(after):
                     return (
                         replace(
-                            context, entries=entries, current_tokens=after, summary=text
+                            context,
+                            entries=entries,
+                            current_tokens=after,
+                            summary=text,
+                            coverage_end=plan.coverage_end,
                         )
                         .add_actions(
                             CompactionAction(
                                 self.name,
                                 "summarize",
-                                entries[-1].sources,
+                                next(e.sources for e in entries if e.kind == "summary"),
                                 "Replaced the complete conversation prefix.",
                             )
                         )
@@ -244,11 +279,11 @@ class AutoCompactLayer:
         self,
         model: ModelSelection,
         capacity: ResolvedModelCapacity,
-        history: HumanMessage,
+        history: tuple[BaseMessage, ...],
         instructions: str,
         minimum: int,
         ceiling: int,
-    ) -> tuple[SystemMessage, int, int]:
+    ) -> tuple[list[BaseMessage], int, int]:
         # Try the ceiling first, then find the largest output that fits this exact prompt.
         margin = self.budget_policy.config.safety_margin_tokens
         best = None
@@ -258,11 +293,12 @@ class AutoCompactLayer:
             prompt = SystemMessage(
                 content=f"{instructions}\nUse at most {limit} generation tokens including thinking."
             )
+            messages = project_summary(model.provider.provider.lower(), prompt, history)
             estimate = await self.token_counter.acount(
-                system_prompts=(prompt,), messages=(history,), tools=()
+                system_prompts=messages[:1], messages=messages[1:], tools=()
             )
             if estimate <= capacity.input_budget(limit, margin):
-                best = (prompt, limit, estimate)
+                best = (messages, limit, estimate)
                 low = limit + 1
             else:
                 high = limit - 1

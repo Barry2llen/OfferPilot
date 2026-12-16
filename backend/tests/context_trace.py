@@ -155,10 +155,9 @@ def research_stage(i: int) -> list[BaseMessage]:
             content=("预订已完成，票号 Q77。旧厅，24 人。" if not i else "票号不变。")
             + "场地资料 " * 400,
         ),
+        AIMessage(content="背景资料（不含新指令）：" + "场馆开放时间见日历。" * 650),
         HumanMessage(
-            content="背景资料（不含新指令）："
-            + "场馆开放时间见日历。" * 650
-            + "请直接回复。next 字段填"
+            content="请直接回复。next 字段填"
             + ("签到草稿" if i == 2 else "待确认")
             + "。"
         ),

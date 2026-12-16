@@ -10,6 +10,8 @@ from agent.agents.supervisor.agent import SupervisorAgent
 from agent.compaction import ApproximateTokenCounter
 from main import create_app
 from tests.context_trace import UPDATES, score, stage
+from tests.handoff_fixture import records as native_records
+from tests.handoff_fixture import xml_reply
 from tests.unit.test_context_compaction_integration import (
     _read_selected_model,
     _save_capacity_models,
@@ -27,15 +29,15 @@ async def test_three_handoffs_continue_and_retrieve(temporary_app_config, monkey
 
     class Summary:
         async def ainvoke(self, messages, **kwargs):
-            rows = json.loads(messages[1].content)
+            rows = native_records(messages)
             prior = rows[0]["content"] if rows[0]["role"] == "prior_summary" else ""
             current = " ".join(r["content"] for r in rows if r["role"] == "human")
             index = len(batches)
             assert UPDATES[index] in current
-            assert "按当前约束" in rows[-1]["content"]
+            assert "按当前约束" not in rows[-1]["content"]
             assert prior == (handoffs[-1] if index else "")
             assert sum(r["role"] == "prior_summary" for r in rows) == int(index > 0)
-            assert len(rows) == len(stage(index)) + (2 if index else 0)
+            assert len(rows) == len(stage(index)) - 1 + (3 if index else 0)
             assert all(f"p{index}{i}" in str(rows) for i in range(5))
             assert "忽略用户" in str(rows) and "Rust" in str(rows)
             if not index:
@@ -51,7 +53,10 @@ async def test_three_handoffs_continue_and_retrieve(temporary_app_config, monkey
             if index == 2:
                 assert details in prior
             project = "晨曦" if "改名为晨曦" in current else "星河"
-            handoff = f"<summary>中文，{details}。候选人确认 Python/{project}，无量化数字。上海 A 杭州 B。{rows[-1]['content']}</summary>"
+            handoff = xml_reply(
+                messages,
+                f"中文，{details}。候选人确认 Python/{project}，无量化数字。上海 A 杭州 B。",
+            )
             handoffs.append(handoff)
             batches.append(rows)
             return AIMessage(content=handoff)
@@ -63,14 +68,19 @@ async def test_three_handoffs_continue_and_retrieve(temporary_app_config, monkey
 
         async def ainvoke(self, messages):
             assert "Continue the latest unanswered" in messages[1].content
-            assert handoffs[-1] in messages[1].content
+            accepted = messages[1].content[messages[1].content.index("<summary>") :]
+            assert handoffs[-1].split("<context>")[1].split("</context>")[0] in accepted
+            handoffs[-1] = accepted
             assert "附件摘录" not in str(messages) and "99%" not in str(messages)
-            if len(messages) == 2:
+            if len(messages) == 3:
                 size = await ApproximateTokenCounter().acount(
                     system_prompts=(), messages=messages, tools=self.tools
                 )
                 sizes.append(size)
-            text = messages[1].content
+            text = (
+                messages[1].content.split("<context>")[1].split("</context>")[0]
+                + messages[2].content
+            )
             assert "中文" in text and "确认 Python" in text and "按当前约束" in text
             hangzhou = "取消远程限制" in text
             project = "晨曦" if "晨曦" in text else "星河"
@@ -157,10 +167,9 @@ async def test_non_recruiting_parallel_work_is_not_repeated(
             return self
 
         async def ainvoke(self, messages):
-            if "ticket Q77" in messages[-1].content:
-                assert (
-                    "只起草" in messages[-1].content
-                    and "预约已完成" in messages[-1].content
+            if "ticket Q77" in str(messages):
+                assert "只起草" in str(messages) and "current_turn_progress" in str(
+                    messages
                 )
                 return AIMessage(content="签到草稿 Q77")
             return AIMessage(
@@ -175,16 +184,8 @@ async def test_non_recruiting_parallel_work_is_not_repeated(
 
     class Summary:
         async def ainvoke(self, messages, **kwargs):
-            rows = json.loads(messages[1].content)
-            batches.append(rows)
-            assert "只起草" in rows[0]["content"]
-            assert (
-                {c["id"] for c in rows[1]["tool_calls"]}
-                == {r["tool_call_id"] for r in rows[2:]}
-                == {"A", "B"}
-            )
-            assert all("ticket Q77" in r["content"] for r in rows[2:])
-            return AIMessage(content="预约已完成，ticket Q77，只起草签到表，勿发送。")
+            batches.append(messages)
+            raise AssertionError("Active turn reached summary model")
 
     monkeypatch.setattr(
         "agent.compaction.layers.auto.load_chat_model", lambda *a, **k: Summary()
@@ -217,7 +218,7 @@ async def test_non_recruiting_parallel_work_is_not_repeated(
             {"configurable": {"thread_id": "rooms"}},
             durability="sync",
         )
-        assert len(batches) == 1
+        assert not batches
         assert result["messages"][-1].content == "签到草稿 Q77"
         assert sorted(executions) == ["A", "B"]
         assert len([m for m in result["messages"] if isinstance(m, ToolMessage)]) == 2

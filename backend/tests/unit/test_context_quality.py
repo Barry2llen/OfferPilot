@@ -13,6 +13,7 @@ from agent.compaction.retrieval import context_tools
 from schemas.config import Config, ContextCompactionConfig
 from tests.context_trace import EXPECTED, SYSTEM, score, stage
 from tests.flash_eval import FLASH, LUNA, Meter
+from tests.handoff_fixture import xml_reply
 from tests.unit.test_context_compaction_integration import (
     SummaryResolver,
     request,
@@ -62,7 +63,7 @@ async def test_repeat_preparation(temporary_database_manager, monkeypatch):
 
     class Stub:
         async def ainvoke(self, messages, **kwargs):
-            return AIMessage(content="Continue")
+            return AIMessage(content=xml_reply(messages, "Continue"))
 
     monkeypatch.setattr(
         "agent.compaction.layers.auto.load_chat_model", lambda *a, **kw: Stub()
@@ -149,7 +150,7 @@ async def test_paid_harness_uses_only_synthetic_stub_offline(
         if kind == "summary":
             assert not tools and "<summary>" in messages[0].content
             self.calls.append({"finish_reason": "stop", "input": 1000, "output": 50})
-            return SimpleNamespace(content="交接")
+            return AIMessage(content=xml_reply(messages, "交接"))
         assert tools and "交接" in str(messages)
         self.calls.append({"kind": kind})
         return SimpleNamespace(content="{}", tool_calls=[])

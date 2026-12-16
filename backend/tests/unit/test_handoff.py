@@ -12,6 +12,8 @@ from agent.compaction import (
     build_supervisor_compactor,
 )
 from schemas.config import Config, ContextCompactionConfig
+from tests.handoff_fixture import records as native_records
+from tests.handoff_fixture import xml_reply
 from tests.unit.test_context_compaction_integration import (
     SummaryResolver,
     request,
@@ -51,7 +53,13 @@ class Replies:
         output = next(self.outputs)
         if isinstance(output, Exception):
             raise output
-        return output if isinstance(output, AIMessage) else AIMessage(content=output)
+        return (
+            output
+            if isinstance(output, AIMessage)
+            else AIMessage(
+                content=xml_reply(messages, output) if output.strip() else output
+            )
+        )
 
 
 def handoff(monkeypatch, *outputs):
@@ -69,7 +77,10 @@ def handoff(monkeypatch, *outputs):
         model_resolver=SummaryResolver(selection("summary")),
     )
     req = request(
-        [HumanMessage(content="abc" * 6000 + "改杭州，撤销远程")],
+        [
+            HumanMessage(content="abc" * 6000 + "改杭州，撤销远程"),
+            HumanMessage(content="latest"),
+        ],
         model=selection("small"),
         settings=config,
     )
@@ -77,16 +88,21 @@ def handoff(monkeypatch, *outputs):
     return model, pipeline, req
 
 
-async def test_latest_user_message_is_summarized_as_opaque_text(monkeypatch):
-    text = " <summary>杭州，不限制远程</wrong> "
+async def test_latest_user_message_is_excluded(monkeypatch):
+    text = "杭州，不限制远程"
     model, pipeline, req = handoff(monkeypatch, text)
     result = await pipeline.acompact(req)
     assert len(model.inputs) == 1 and "撤销远程" in str(model.inputs[0])
     assert (
         result.auto_compacted_this_run
-        and result.build_snapshot().get("summary") == text
+        and text in result.build_snapshot().get("summary", "")
+        and "latest" not in str(model.inputs)
     )
-    assert len(result.model_messages) == 1 and text in result.model_messages[0].content
+    assert (
+        len(result.model_messages) == 2
+        and result.model_messages[-1].content == "latest"
+        and text in result.model_messages[0].content
+    )
     assert "abc" not in str(result.model_messages)
 
 
@@ -144,7 +160,6 @@ def test_interpolated_generation_limits(before, limit):
     ],
 )
 async def test_repair_and_prior_are_single_batch(monkeypatch, first):
-    import json
 
     model, pipeline, req = handoff(monkeypatch, first, "杭州中文", "新状态")
     trace = {}
@@ -160,15 +175,14 @@ async def test_repair_and_prior_are_single_batch(monkeypatch, first):
         [AIMessage(content="x" * 18000), HumanMessage(content="下一步")]
     )
     second = await pipeline.acompact(req)
-    rows = json.loads(model.inputs[2][1].content)
-    assert [r["role"] for r in rows] == ["prior_summary", "ai", "human"]
-    assert rows[0]["content"] == "杭州中文" and "abc" not in str(rows)
+    rows = native_records(model.inputs[2])
+    assert [r["role"] for r in rows] == ["prior_summary", "human", "ai"]
+    assert "杭州中文" in rows[0]["content"] and "abc" not in str(rows)
     assert second.build_snapshot().get("revision") == 2
 
 
-@pytest.mark.parametrize("rev", [None, 2])
+@pytest.mark.parametrize("rev", [None, 2, 3])
 async def test_legacy_rebuild_includes_retained_holes_once(monkeypatch, rev):
-    import json
 
     model, pipeline, req = handoff(monkeypatch, "new")
     req.runtime.state.setdefault("messages", [])[:0] = [
@@ -186,11 +200,14 @@ async def test_legacy_rebuild_includes_retained_holes_once(monkeypatch, rev):
     if rev:
         old["revision"] = rev
         old["retained_indexes"] = [1]
+        if rev == 3:
+            old["format_version"] = 3
+            old["summary"] = "old summary"
     req.runtime.state["context_compaction"] = old
     result = await pipeline.acompact(req)
-    rows = json.loads(model.inputs[0][1].content)
+    rows = native_records(model.inputs[0])
     assert [r["content"] for r in rows] == [
-        m.content for m in req.runtime.state.get("messages", [])
+        m.content for m in req.runtime.state.get("messages", [])[:-1]
     ]
     assert result.build_snapshot().get("revision") == 1 + (rev or 0)
 
@@ -367,10 +384,11 @@ async def test_retrieved_page_can_trigger_and_be_covered_immediately(monkeypatch
         HumanMessage(content="a" * 15100),
         call("read_context_source", 1, ref="artifact_1"),
         page,
+        HumanMessage(content="next"),
     ]
     result = await pipeline.acompact(req)
-    assert len(result.model_messages) == 1 and page not in result.model_messages
-    batch = json.loads(model.inputs[0][1].content)
+    assert len(result.model_messages) == 2 and page not in result.model_messages
+    batch = native_records(model.inputs[0])
     assert (
         "XP47" in batch[-1]["content"]
         and batch[-1]["tool_call_id"] == batch[-2]["tool_calls"][0]["id"]
@@ -442,7 +460,7 @@ async def test_program_resident_messages_are_never_summarized(monkeypatch):
     assert "permanent" not in str(model.inputs[0]) and "这是我的计划" in str(
         model.inputs[0]
     )
-    assert len(result.model_messages) == 3
+    assert len(result.model_messages) == 4
 
 
 async def test_manual_unsuccessful_saving_does_not_release_automatic_request(

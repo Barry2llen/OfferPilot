@@ -67,7 +67,8 @@ differ. Usage counters and window size never substitute for T.
   At or above H the graph must compact successfully before inference.
   A pending failure always goes through the same fresh calculation.
 * P is the actual input with an empty handoff, including all permanent instructions,
-  tool schemas, the file manifest and the exact wrapper once. S defaults to 2,000.
+  tool schemas, the historical file manifest, the exact wrapper once, the protected
+  request with media, current-turn progress and remaining exchanges. S defaults to 2,000.
 * L = max(T / 5, P + S). Freeze T, H, P and L for both attempts. Accept only
   `T_after < min(T, L, H)` and `T_after <= B`. The largest integer allowed is
   `min(T - 1, H - 1, max((T - 1) // 5, P + S - 1))`. For T of 90,000 with P of
@@ -88,33 +89,83 @@ Supervisor freezes the resolved connection, capacity and output settings during 
 The summary model follows the current model unless a saved independent selection
 is available. The summary request uses plain text with no business tools, schema,
 JSON mode, inherited streaming callbacks or SDK retries. Each attempt preflights
-the actual instructions, manifest, serialized batch, repair hint, output allowance
+the actual instructions, resolved agent reference, historical manifest, native messages, history markers,
+closing reminder, repair hint, output allowance
 and safety margin against the summary model. The planner can shrink the allowance
 to fit a shared window. Insufficient fixed room or insufficient capacity for the
 single batch blocks generation before the provider call.
 
 The native wire fields are `max_completion_tokens` for OpenAI Chat Completions, `max_output_tokens` for Responses, `max_tokens` for DeepSeek and Anthropic, and `generationConfig.maxOutputTokens` for Gemini. Anthropic manual thinking also needs room for the configured thinking budget. OpenAI Compatible connections use `max_tokens` on the default local Ollama port 11434 and `max_completion_tokens` on other Chat Completions endpoints. Set `chat_completions_output_limit_field` in Advanced Request Settings to select either field for a custom endpoint. Responses continues to use `max_output_tokens`. [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/completions/methods/create) · [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) · [Ollama compatibility](https://docs.ollama.com/api/openai-compatibility) · [DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/) · [Anthropic thinking](https://platform.claude.com/docs/en/build-with-claude/extended-thinking)
 
-## Handoff and recovery
+## Native handoff and recovery
 
-[The prompt](../agent/compaction/summary_input.py) asks for a self-contained handoff
-in the conversation language. XML headings are suggestions. The runtime stores
-visible output verbatim and never parses its tags. It asks for current requirements,
-withdrawals, facts and uncertainties, decisions, attachment notes, completed work,
-failures and the latest unanswered request. The model receives the last handoff
-once, followed by every uncovered record in order with call IDs, results and
-retrieval handles. The first batch covers all ordinary messages. A tool page or
-the newest user request can be covered immediately. No recent-turn protection,
-priority scores, incremental patches, background jobs or multiple batches are used.
+Automatic compaction protects the latest uncovered raw HumanMessage and everything
+derived from that turn. The summarizer receives only the earlier prefix. Even the
+file manifest and per-message retrieval handles come from that prefix. A file
+already present in earlier history remains eligible. The current request stays
+verbatim in the main model view, including supported image blocks. Manual
+compaction covers all committed messages, including the final user input.
 
-Raw system and developer messages, configured instructions and tools remain
-available. A single untrusted data block carries the program-built manifest and
-the handoff, followed by uncovered messages. The wrapper directs the main model to
-continue unanswered work and respect later requests. Control flow stays in the
-graph. No continuation turn is written. Only application-managed state could be
-added to the permanent part. Ordinary mentions of plans have no special meaning.
+Example with one completed tool exchange and a new request containing file F2:
 
-Blank text, explicit truncation or an over-target result can receive one targeted
+```text
+Raw       H(analyze F1) A(call c1) T(c1, parsed F1) H(compare F2)
+Summary   S(instructions, resolved agent reference, F1 manifest, budget)
+          S(<history_context_start>) [S(previous XML)]
+          H(analyze F1) A(call c1) T(c1, parsed F1)
+          S(<history_context_end>) S(summarize now)
+Main      S(agent) S(continuation, F1 manifest, XML) H(compare F2)
+Manual    S(agent) S(continuation, F1 and F2 manifest, XML)
+```
+
+The example has an exclusive automatic boundary of 3 and manual boundary of 4.
+A previous XML summary appears once and replaces its covered records in the
+summary request. The continuation wrapper is a system message. It establishes
+the authoritative history and task state, including unanswered work. External
+file contents and retrieved fragments remain external evidence. Resident system
+and developer instructions stay available. No continuation is appended to chat.
+
+[The prompt](../agent/compaction/summary_input.py) requests the conversation
+language and a single summary root with goal, user_history, requirements,
+context, decisions, attachment_notes, progress, blockers and continuation.
+Every user input, including each successful query answer, gets its own position:
+
+```xml
+<user_history>
+  <user_input index="1">Shanghai or Hangzhou, 20k minimum.</user_input>
+  <user_input index="2">Only Shanghai. Change the minimum to 25k.</user_input>
+</user_history>
+```
+
+Keep changes and withdrawals in chronological order while applying only current
+constraints. Long inputs retain intent, constraints and precise evidence. The
+validator checks section structure, input count and consecutive indices, rejects
+nested summaries and entity declarations, and restores original wording from
+raw messages where the budget permits. Structural checks cannot prove semantic
+accuracy. If the required history cannot fit, generation fails within the normal
+attempt limit. No input is silently omitted to meet the target.
+
+OpenAI Chat and Responses keep the closing controls in the input sequence.
+Compatible gateways, Anthropic, Google and DeepSeek use one leading system
+instruction and a final user-side control block after the history. This projection
+is local to summary inference. It keeps the reminder at the end even for SDKs
+that hoist system messages. The SDK maps typed calls and matching results to its
+native fields. Preflight counts the projected messages submitted to the client.
+Estimates include framing but are approximate, not provider billing counts.
+
+### Active tool exchanges
+
+After ordinary attachment and result reductions, the pipeline may fold older
+complete exchanges in the active turn into a runtime progress block. It keeps
+call IDs, status, argument and result previews, resource identifiers and available
+lookup handles. Contiguous successful pages can share a range. Query exchanges
+remain intact. The most recent exchange is preferred and pending image reads
+retain their tool context. Raw messages remain the source for each rebuild.
+Local reduction alone creates no summary event or revision. Once another user
+turn arrives, the preceding turn can enter the next XML summary. An oversized
+protected request or irreducible fixed cost blocks inference before generation.
+
+Blank text, invalid XML, explicit truncation or an over-target result can receive one targeted
 repair using the same history. A provider exception stops immediately. The graph
 recounts the final view with live tools. Failure blocks the main call, preserving
 the previous accepted coverage and revision. Interactive callers can retry or
@@ -122,7 +173,7 @@ terminate. SSE `context_compaction` uses `started`, `completed` and `failed`.
 The scheduler uses synchronous checkpoint durability and publishes completion
 after the child commit. Summary text and reasoning do not enter chat events.
 
-[Version 3](../agent/compaction/durable.py) records the string, exclusive raw
+[Version 4](../agent/compaction/durable.py) records the XML, user input count, exclusive raw
 prefix boundary, IDs, revision, status, history digest, deletion set and handoff
 digest in the existing checkpoint channel. One accepted replacement advances
 revision once. Branches, changed content or resource bindings invalidate coverage.
@@ -132,7 +183,7 @@ against the parent thread. On cancellation, recovery can adopt a committed child
 whose prefix matches the collected raw history, including an explicit empty marker.
 Prepared requests, indexes and model clients are runtime-only. There is no new table.
 
-Older nine-field and TaskMemory v2 snapshots, including retained exceptions and
+Older nine-field, TaskMemory v2 and plain-text v3 snapshots, including retained exceptions and
 pending markers, rebuild from all raw messages. No model-generated migration
 records are needed. This can require a larger summary model for a long first
 migration. A failed migration leaves the old snapshot in place. Empty and pending
@@ -146,7 +197,7 @@ The backend does not modify a local YAML file. See [the example](../config.examp
 | --- | --- |
 | `trigger_input_ratio` | Defaults to 0.90. With old `keep_recent_turns` or `target_input_ratio` keys, 0.80 is treated as the old default. Other custom triggers remain. Remove old keys to explicitly retain 0.80. |
 | `target_input_ratio` | Ignored, including custom values. The former fraction of B has no direct equivalent. The new relative bound uses T. |
-| `keep_recent_turns` | Ignored. All ordinary messages can be summarized. |
+| `keep_recent_turns` | Ignored. Automatic compaction protects the active user turn. |
 | `summary_base_tokens` | Positive integer S. Defaults to 2,000. |
 | `summary_token_cap` | Optional positive integer. Default null uses the adaptive ceiling. |
 | `summary_max_tokens` | Old 4,000 default is retired. Other explicit values migrate to the cap unless the new key is set. To keep 4,000 explicitly, set `summary_token_cap: 4000`. |
@@ -174,7 +225,7 @@ that history. Revoking a required grant or changing its mode invalidates the vie
 For an image, use `list_context_sources(kind="file")` followed by
 `read_context_source(ref=..., offset=0)`. Offset selects a single zero-based
 page. A vision model gets the actual authorized image block on its next inference.
-The temporary page counts toward T and is eligible for immediate compaction.
+The temporary page counts toward T and stays with the active read until delivered.
 Tool history contains a handle, never a copy of the pixels. A text-only selection
 gets `vision_model_required` for an image read. Earlier recognized pictures can be
 represented by handles when switching models. Initial uploads still use the chat
@@ -190,6 +241,6 @@ generated call IDs and argument key order. For the two retrieval tools, omitted
 arguments compare equal to their declared defaults. Different keywords, source
 references, filters or page ranges remain distinct even on identical empty results.
 This comparison leaves the recorded tool calls and business arguments unchanged.
-The same check includes business calls when an accepted handoff
-immediately fills again. New pages, changed work and new user turns permit progress.
+The same check includes business calls when the prepared view reaches the
+automatic threshold, including a first long turn without a previous handoff. New pages, changed work and new user turns permit progress.
 The safeguard imposes no lifetime limit on successful handoffs.

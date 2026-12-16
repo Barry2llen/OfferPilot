@@ -39,6 +39,7 @@ class ContextCompactionSnapshot(TypedDict):
     messages: NotRequired[list[BaseMessage]]
     format_version: NotRequired[int]
     summary: NotRequired[str]
+    user_input_count: NotRequired[int]
     deleted_indexes: NotRequired[list[int]]
     source_message_count: int
     source_message_ids: list[str | None]

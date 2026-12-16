@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage
 
 from main import create_app
+from tests.handoff_fixture import xml_reply
 from tests.unit.test_context_compaction_integration import _save_capacity_models
 from tests.unit.test_handoff import Replies
 
@@ -14,7 +15,7 @@ from tests.unit.test_handoff import Replies
 def test_manual_routes_are_isolated_and_retryable(temporary_app_config, monkeypatch):
     app = create_app(temporary_app_config)
     text = "请整理未完成的工作。" * 300
-    model = Replies("", " ", "<summary>交接信息</broken>", "<summary>交接信息</broken>")
+    model = Replies("", " ", "交接信息")
     monkeypatch.setattr(
         "agent.compaction.layers.auto.load_chat_model", lambda *a, **k: model
     )
@@ -57,10 +58,7 @@ def test_manual_routes_are_isolated_and_retryable(temporary_app_config, monkeypa
         )
         after = graph.get_state(config)
         assert after.values["messages"] == before.values["messages"]
-        assert (
-            after.values["context_compaction"]["summary"]
-            == "<summary>交接信息</broken>"
-        )
+        assert "交接信息" in after.values["context_compaction"]["summary"]
         unchanged = client.post(url + "/compact", json=body).json()
         assert not unchanged["changed"] and unchanged["revision"] == 1
         assert graph.get_state(config).config == after.config
@@ -82,7 +80,7 @@ def test_manual_lock_rejects_delete_submit_and_concurrent_request(
         async def ainvoke(self, *a, **k):
             started.set()
             await asyncio.to_thread(release.wait, 8)
-            return AIMessage(content="compressed")
+            return AIMessage(content=xml_reply(a[0], "compressed"))
 
     monkeypatch.setattr(
         "agent.compaction.layers.auto.load_chat_model", lambda *a, **k: Delayed()
@@ -135,7 +133,8 @@ def test_sse_never_publishes_summary_and_manual_recovers_failed_run(
         RuntimeError("down"),
         "private handoff",
         AIMessage(
-            content="private next", additional_kwargs={"reasoning_content": "hidden"}
+            content=xml_reply([], "private next", count=2),
+            additional_kwargs={"reasoning_content": "hidden"},
         ),
     )
     monkeypatch.setattr(
@@ -155,11 +154,29 @@ def test_sse_never_publishes_summary_and_manual_recovers_failed_run(
     with TestClient(app) as client:
         main, _ = _save_capacity_models(client, 36500, 80000)
         body = {"selection_id": main, "thread_id": "failed", "prompt": "继续" * 4000}
+        graph = app.state.supervisor_agent
+        config = {"configurable": {"thread_id": "failed"}}
+        graph.update_state(
+            config,
+            {"messages": [AIMessage(content="old" * 7000)]},
+            as_node="model_call",
+        )
+        body["prompt"] = "继续"
         failure = client.post("/ai/chat", json=body)
         assert failure.status_code >= 400 and not calls
         response = client.post("/ai/chats/failed/compact", json={"selection_id": main})
         assert response.json()["changed"] and not calls
         assert len(client.get("/ai/chat/runs?thread_id=failed").json()) == 1
+        graph.update_state(
+            config,
+            {
+                "messages": [
+                    HumanMessage(content="again"),
+                    AIMessage(content="old" * 7000),
+                ]
+            },
+            as_node="model_call",
+        )
         result = client.post("/ai/chat/stream", json=body)
         assert "context_compaction" in result.text and "completed" in result.text
         assert "public answer" in result.text and len(calls) == 1

@@ -54,6 +54,7 @@ class ApproximateTokenCounter(TokenCounter):
                 wire["tool_calls"] = message.tool_calls
             for key in (
                 "reasoning_content",
+                "__gemini_function_call_thought_signatures__",
                 "function_call",
                 "reasoning",
                 "tool_outputs",

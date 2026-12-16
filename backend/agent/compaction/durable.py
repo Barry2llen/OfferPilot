@@ -8,8 +8,10 @@ from langchain_core.messages import BaseMessage
 from ..base import ContextCompactionSnapshot, ContextCompactionStatus
 from .models import CompactionContext
 from .sources import SourceRegistry, encode, fingerprint
+from .summary_input import is_input
+from .summary_xml import parse_summary
 
-FORMAT_VERSION = 3
+FORMAT_VERSION = 4
 
 
 def normalized_revision(value: object) -> int:
@@ -50,6 +52,7 @@ def _memory_digest(snapshot: Mapping[str, Any]) -> str:
                 snapshot.get("source_message_count"),
                 snapshot.get("deleted_indexes"),
                 snapshot.get("summary"),
+                snapshot.get("user_input_count"),
             ]
         )
     )
@@ -70,6 +73,7 @@ def valid_empty_memory(snapshot: Mapping[str, Any], thread: str) -> bool:
             (
                 snapshot.get("format_version") == FORMAT_VERSION
                 and snapshot.get("summary") == ""
+                and snapshot.get("user_input_count") == 0
                 and snapshot.get("deleted_indexes") == []
             )
             or (
@@ -91,7 +95,7 @@ def read_snapshot(
     thread: str = "",
 ) -> ContextCompactionSnapshot | None:
     snapshot = state.get("context_compaction")
-    # Rebuild v1/v2, including all retained holes, from the authoritative history.
+    # Rebuild v1/v2/v3, including all retained holes, from the authoritative history.
     # Never alternate between the old rendered tail and the new projection.
     if (
         not isinstance(snapshot, dict)
@@ -108,6 +112,9 @@ def read_snapshot(
         or revision < 0
         or not isinstance(text, str)
         or bool(text.strip()) != bool(count)
+        or type(snapshot.get("user_input_count")) is not int
+        or snapshot.get("user_input_count") != sum(map(is_input, messages[:count]))
+        or (count and parse_summary(text, snapshot["user_input_count"]) is None)
         or (count and not revision)
         or snapshot.get("auto_compacted") is not bool(count)
         or snapshot.get("status") not in ("complete", "pending_auto_compact")
@@ -132,9 +139,10 @@ def durable_snapshot(
     accepted = context.summary is not None
     if not accepted and context.snapshot is not None:
         return {**context.snapshot, "status": status}
-    count = len(raw) if accepted else 0
+    count = context.coverage_end if accepted else 0
     snapshot: ContextCompactionSnapshot = {
         "format_version": FORMAT_VERSION,
+        "user_input_count": sum(map(is_input, raw[:count])),
         "summary": context.summary or "",
         "source_message_count": count,
         "source_message_ids": [m.id for m in raw[:count]],

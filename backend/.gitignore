@@ -36,3 +36,5 @@ tasks
 
 # test file
 local_tests/
+
+.env.test

@@ -19,8 +19,8 @@ from ..base import (
 )
 from .sources import SourceRegistry
 
-CompactionEntryKind = Literal["identity", "rewrite", "summary"]
-CompactionActionKind = Literal["keep", "rewrite", "drop", "summarize"]
+type CompactionEntryKind = Literal["identity", "rewrite", "summary"]
+type CompactionActionKind = Literal["keep", "rewrite", "drop", "summarize"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +159,7 @@ class CompactionContext[State: StateLike = BaseAgentState]:
     base_revision: int = 0
     target: CompactionTarget | None = None
     summary: str | None = None
+    coverage_end: int = 0
     # Request-local only. The graph independently recounts the live tools before use.
     tool_schemas: tuple[dict[str, Any], ...] = ()
 

@@ -23,7 +23,7 @@
 在 backend 下运行离线用例。默认不访问模型，临时 PostgreSQL 检查沿用文末环境变量。
 
 ```powershell
-uv run --frozen pytest -qs tests/unit/test_handoff_continuity.py tests/unit/test_handoff.py tests/unit/test_handoff_manual.py
+uv run --frozen pytest -qs tests/unit/test_handoff_continuity.py tests/unit/test_handoff.py tests/unit/test_handoff_manual.py tests/unit/test_handoff_wire.py
 uv run --frozen pytest -qs tests/unit/test_context_lifecycle.py tests/unit/test_context_retrieval.py tests/unit/test_context_quality.py
 ```
 
@@ -173,3 +173,15 @@ Remove-Item Env:OFFER_EVAL
 | frontend | `pnpm run test`、`pnpm run lint`、`pnpm run typecheck`、`pnpm run build` | Node 22.20.0、pnpm 12.15.0，28 个文件 187 项测试通过，其余全部通过 |
 
 PostgreSQL 通过 TEST_POSTGRES_HOST、TEST_POSTGRES_PORT、TEST_POSTGRES_USER、TEST_POSTGRES_DATABASE、TEST_POSTGRES_PASSWORD 指向独立测试服务。测试动态创建并清理独立 schema。没有运行 Electron 打包、真实生产数据库迁移或用户数据评测。
+
+## v4 上下文回归
+
+自动压缩按最新用户请求之前的历史计算覆盖范围。单轮工具执行通过本地进度记录缩减时，摘要调用次数可以为零。评测需同时核对实际发送的请求、原始消息数量、操作执行次数和预算。场地评测将长背景放在已完成历史中，最新用户输入独立保留。
+
+`test_handoff_wire.py` 在 SDK 传输边界截获离线请求，检查历史顺序、并行工具配对和末尾提醒。三次连续摘要测试核对六条输入的原文及顺序。离线桩无法评估真实模型长期概括的语义准确度，也无法确认第三方网关是否接受请求。上方历史数据仅代表相应版本。
+
+### 2026-12-16 单次真实模型冒烟
+
+使用原有 Meter 和 Luna 账本进行一次合成对话测试。输入含两条历史用户消息、一次 lookup 调用及其结果、长背景和一条独立保留的新请求。gpt-6-luna 首次返回的 XML 通过结构验收，保留了两条用户原文、撤销杭州、最低薪资从 20k 提至 25k、禁止投递及已完成的查询。主模型视图保留最新原始请求。
+
+主模型视图估算从 4,595 降至 539 tokens，H 为 3,600，P 为 154。压缩请求估算为 5,385 tokens，服务端报告输入 2,355、输出 307，生成用时约 4.38 秒。长重复背景会放大字节估算与实际计费的差异。该样本只调用一次摘要模型，没有调用真实主模型或验证其他供应商的线上接收情况。测试后 Flash 和 Luna 账本分别为 60/60 和 30/30。

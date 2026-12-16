@@ -22,6 +22,7 @@ from db.repositories import ChatFileRepository, ChatThreadFileRepository
 from main import create_app
 from schemas.config import Config
 from services.chat_file_service import ChatFileService, UploadedChatFile
+from tests.handoff_fixture import xml_reply
 from tests.unit.test_context_compaction_integration import (
     _read_selected_model,
     _save_capacity_models,
@@ -56,7 +57,7 @@ def _seed_thread(app: FastAPI, config: Config, model_id: int, thread_id: str) ->
         assert ChatFileRepository(session).get_by_id(file_id) is not None
     app.state.supervisor_agent.update_state(
         {"configurable": {"thread_id": thread_id}},
-        {"messages": [human, AIMessage(content="已收到")]},
+        {"messages": [human, AIMessage(content="已收到" * 2100)]},
         as_node="model_call",
     )
     return file_id
@@ -82,7 +83,7 @@ class _Model:
             assert await asyncio.to_thread(release.wait, 20), "等待并发操作超时"
         if step < len(self.kinds):
             return call("list_context_sources", step, kind=self.kinds[step])
-        return AIMessage(content="已完成。")
+        return AIMessage(content=xml_reply(messages) if kwargs else "已完成。")
 
 
 def _install_models(
@@ -143,7 +144,7 @@ def test_file_grants_during_auto_compaction(
         file_id = _seed_thread(app, temporary_app_config, model_id, thread_id)
         body = {"selection_id": model_id, "thread_id": thread_id}
         pending = pool.submit(
-            client.post, "/ai/chat", json={**body, "prompt": "请继续处理。" * 1300}
+            client.post, "/ai/chat", json={**body, "prompt": "请继续处理。" * 10}
         )
         try:
             assert started.wait(12), "第一轮没有进入自动压缩"

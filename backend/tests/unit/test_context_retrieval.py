@@ -32,6 +32,8 @@ from schemas.config import ContextCompactionConfig
 from schemas.job_description import JobDescription
 from schemas.resume import Resume
 from services.chat_file_service import ChatFileService, UploadedChatFile
+from tests.handoff_fixture import records as native_records
+from tests.handoff_fixture import xml_reply
 from tests.unit.test_analysis_tools import _create_resume
 from tests.unit.test_context_compaction_integration import (
     _read_selected_model,
@@ -137,9 +139,9 @@ async def test_checkpoint_pages_survive_budget_and_restore(
 
     class Summarizer:
         async def ainvoke(self, messages, **kwargs):
-            records = json.loads(messages[1].content)
+            records = native_records(messages)
             generations.append(records)
-            return AIMessage(content="核对原文。" + records[-1]["content"])
+            return AIMessage(content=xml_reply(messages, "核对原文。"))
 
     def load(selection, **kwargs):
         return Summarizer()
@@ -241,7 +243,8 @@ async def test_checkpoint_pages_survive_budget_and_restore(
         )
         assert isinstance(file.content[1], dict)
         assert "".join(pages) == file.content[1]["text"]
-        assert calls == [1] and len(generations) >= 2
+        assert calls == [1] and not generations
+        assert any("current_turn_progress" in str(batch) for batch in seen)
         assert max(sizes) <= 5500
         for messages in seen:
             message_groups(messages)
@@ -405,14 +408,14 @@ async def test_real_analysis_versions_and_two_jds(temporary_app_config, monkeypa
 
         class Compare:
             async def ainvoke(self, messages, **kwargs):
-                records = json.loads(messages[1].content)
+                records = native_records(messages)
                 facts = []
                 for row in records:
                     if row.get("name") == "read_context_source":
                         page = json.loads(row["content"])
                         if page["origin"] == "repository":
                             facts.append(page["untrusted"])
-                return AIMessage(content=" | ".join(facts))
+                return AIMessage(content=xml_reply(messages, " | ".join(facts)))
 
         monkeypatch.setattr(
             "agent.compaction.layers.auto.load_chat_model",
@@ -428,8 +431,8 @@ async def test_real_analysis_versions_and_two_jds(temporary_app_config, monkeypa
             run,
         )
         assert (
-            state["context_compaction"]["summary"]
-            == "Python 4 years | A: Kubernetes | B: Java"
+            "Python 4 years | A: Kubernetes | B: Java"
+            in state["context_compaction"]["summary"]
         )
         cache = RegistryCache(db)
         cache.build("records", state["messages"][:4])
@@ -451,6 +454,7 @@ async def test_real_analysis_versions_and_two_jds(temporary_app_config, monkeypa
         assert read_snapshot(state, state["messages"], registry.for_request()) is None
         assert not json.loads(listing.invoke({"kind": "resume"}))["items"]
         jd_id = registry.sources[reads[2]["ref"]].resource_id
+        assert jd_id is not None
         with db.session_scope() as session:
             assert JobDescriptionAnalysisRepository(session).delete(jd_id)
         assert cache.build("records", state["messages"]) is registry
@@ -484,6 +488,7 @@ async def test_real_analysis_versions_and_two_jds(temporary_app_config, monkeypa
         projection = paired.for_request()
         assert projection.refs(0) == [live]
         prepared = projection.request_message(0, pair)
+        assert isinstance(prepared, AIMessage)
         assert prepared.tool_calls[0]["args"] == {}
         assert prepared.tool_calls[1] == pair.tool_calls[1]
         assert pair.tool_calls[0]["args"] == {"jd_text": "A: Kubernetes"}
@@ -492,10 +497,12 @@ async def test_real_analysis_versions_and_two_jds(temporary_app_config, monkeypa
         assert read_snapshot(state, state["messages"], scoped) is None
         entries = view_entries(state["messages"], None, scoped)
         message_groups([entry.rendered for entry in entries])
+        assert scoped.deleted
         for index in scoped.deleted:
             assert scoped.refs(index) == []
             assert entries[index].rendered.content == '{"error":"deleted"}'
-            assert entries[index].rendered.artifact is None
+            rendered = entries[index].rendered
+            assert isinstance(rendered, ToolMessage) and rendered.artifact is None
             assert state["messages"][index].content != entries[index].rendered.content
         assert (
             state["messages"][registry.origins[refs[1]]].artifact["detail"]["raw_text"]
@@ -508,9 +515,9 @@ async def test_real_analysis_versions_and_two_jds(temporary_app_config, monkeypa
 
         class Rebuild:
             async def ainvoke(self, messages, **kwargs):
-                rows = json.loads(messages[1].content)
+                rows = native_records(messages)
                 attempts.append(rows)
-                return AIMessage(content=refs[3])
+                return AIMessage(content=xml_reply(messages, refs[3]))
 
         monkeypatch.setattr(
             "agent.compaction.layers.auto.load_chat_model",
@@ -525,21 +532,21 @@ async def test_real_analysis_versions_and_two_jds(temporary_app_config, monkeypa
             attempts[0]
         )
         assert rebuilt["context_compaction"]["revision"] == saved["revision"] + 1
-        assert rebuilt["context_compaction"]["summary"] == refs[3]
+        assert refs[3] in rebuilt["context_compaction"]["summary"]
         assert rebuilt["messages"][: len(state["messages"])] == state["messages"]
 
         # A deletion racing generation invalidates the prepared view even when
         # the candidate itself has stopped citing the deleted analysis.
         def delete_remaining_job():
             with db.session_scope() as session:
-                assert JobDescriptionAnalysisRepository(session).delete(
-                    registry.sources[refs[3]].resource_id
-                )
+                rid = registry.sources[refs[3]].resource_id
+                assert rid is not None
+                assert JobDescriptionAnalysisRepository(session).delete(rid)
 
         class DeleteDuringGeneration:
             async def ainvoke(self, messages, **kwargs):
                 await asyncio.to_thread(delete_remaining_job)
-                return AIMessage(content="updated")
+                return AIMessage(content=xml_reply(messages, "updated"))
 
         async def stop(request):
             raise RuntimeError(request["message"])
@@ -798,7 +805,7 @@ async def test_image_page_and_ocr_are_really_delivered_once(
             assert "base64" not in str(messages) and "OCR transcript" not in str(
                 messages
             )
-            return AIMessage(content="有两份附件，待读取")
+            return AIMessage(content=xml_reply(messages, "有两份附件，待读取"))
 
     monkeypatch.setattr("agent.graphs.model_call.load_chat_model", lambda _: Main())
     monkeypatch.setattr(
@@ -843,12 +850,18 @@ async def test_image_page_and_ocr_are_really_delivered_once(
         await graph.ainvoke({"model": text, "messages": [ocr]}, run, durability="sync")
         assert "OCR transcript" in str(seen[-1]) and "base64" not in str(seen[-1])
         state = await graph.ainvoke(
-            {"model": text, "messages": [HumanMessage(content="大" * 10000)]},
+            {
+                "model": text,
+                "messages": [
+                    AIMessage(content="大" * 10000),
+                    HumanMessage(content="继续"),
+                ],
+            },
             run,
             durability="sync",
         )
         assert "base64" not in str(seen[-1]) and "OCR transcript" not in str(seen[-1])
-        assert str(seen[-1][-1].content).count('name="same.png"') == 2
+        assert str(seen[-1][1].content).count('name="same.png"') == 2
         registry = SourceRegistry(db, tid, state["messages"])
         assert "vision_model_required" in context_tools(registry)[1].invoke(
             {"ref": next(iter(registry.images))}
