@@ -48,3 +48,13 @@ uv run --frozen python -m tests.history_b.window_audit
 ~~~
 
 如果仅有原方案 B 的 timeline.json 与 oracle.json，可在 windows 目录尚不存在时改用 tests.history_b.windows --rebuild 重新选取轮次并生成数据，再执行 window_audit。历史结果保留在原评测目录，新窗口回放写入 windows 下的独立目录。
+
+## 后续回放的步数统计
+
+独立问答默认最多 100 步，使用 --steps 调整。主模型每次返回计一步，包含最终答复。同一步内多个工具调用分别计入 tool_calls。摘要生成和网络重试单列，未获得响应的请求不计作答步数。续跑的 steps_used 包含重放的前缀。每份记录保存 step_limit、steps_used、answer_step、tool_calls、summary_calls 和 retries。未作答时 answer_step 为空。
+
+新 A/B 问答按步数上限分目录，避免跳过或覆盖旧版结果。真实回放后在 backend 运行以下命令，按窗口、模式和思考强度汇总。mean_steps、median_steps、max_steps 包含失败样本，median_answer_step 只统计作答样本。answered_by_12 用于对照旧回合限制，作答不代表语义正确。
+
+~~~powershell
+uv run --frozen python -m tests.history_b.results --steps-dir dev/history-b/windows/evaluation-v5/medium/steps-100
+~~~

@@ -48,6 +48,7 @@ from tests.unit.test_context_compaction_integration import (
 )
 
 OUT = ROOT / "evaluation"
+DEFAULT_STEPS = 100
 AB_MODES = ("A", "B", "B-auto", "B-manual", "B-chain")
 # Conservative bound observed during round four, independent of the shared window.
 REPLAY_INPUT_LIMIT = 922_000
@@ -147,6 +148,20 @@ def ab_pipeline(mode: str, model=BASE) -> PipelineCompactor:
     return PipelineCompactor(token_counter=counter, layers=layers)
 
 
+def step_metrics(data: dict[str, Any], limit: int) -> dict[str, Any]:
+    """Count completed model turns, including a final answer and any replayed prefix."""
+    calls = [c for c in data["calls"] if "usage" in c]
+    used = sum(c["kind"] in ("main", "followup") for c in calls)
+    return dict(
+        step_limit=limit,
+        steps_used=used,
+        answer_step=used if data["complete"] else None,
+        tool_calls=len(data["reads"]),
+        summary_calls=sum(c["kind"] == "summary" for c in calls),
+        retries=sum(c.get("retries", 0) for c in data["calls"]),
+    )
+
+
 class Trial:
     def __init__(
         self,
@@ -158,6 +173,7 @@ class Trial:
         *,
         offline=False,
         window_folder: str | None = None,
+        steps: int = DEFAULT_STEPS,
     ):
         self.api = None if offline else api
         root = ROOT / "windows" if window_folder else ROOT
@@ -168,6 +184,8 @@ class Trial:
         )
         if BASE.thinking and BASE.thinking.value in ("medium", "xhigh"):
             folder_out = folder_out / str(BASE.thinking.value)
+        if mode in AB_MODES and mode != "B-chain":
+            folder_out /= f"steps-{steps}"
         folder_out.mkdir(parents=True, exist_ok=True)
         self.path = folder_out / f"{window_folder or size}-{mode}-{rep}.json"
         self.data: dict[str, Any] = dict(
@@ -216,7 +234,7 @@ class Trial:
         assert self.pipeline
         self.snapshot = None
         self.cached = []
-        self.steps = 12
+        self.steps = steps
         self.locators = False
         self.prefetch = False
         self.cap_probe = False
@@ -224,6 +242,8 @@ class Trial:
         self.start = time.monotonic()
 
     def record(self) -> None:
+        if self.data.get("mode") not in ("chain", "B-chain", "dry"):
+            self.data.update(step_metrics(self.data, self.steps))
         self.data["seconds"] = time.monotonic() - self.start
         tmp = self.path.with_suffix(".tmp")
         save(tmp, self.data)
@@ -647,6 +667,8 @@ def _limit(before: int) -> int:
 
 
 async def main(args):
+    if args.steps < 1:
+        raise ValueError("--steps must be positive")
     BASE.thinking = ThinkingSettings(type="effort", value=args.effort)
     OUT.mkdir(exist_ok=True)
     key = (
@@ -709,8 +731,8 @@ async def main(args):
                     rep,
                     offline=not args.live,
                     window_folder=window_folder,
+                    steps=args.steps,
                 )
-                item.steps = args.steps
                 if args.cap_probe or args.floor_probe:
                     assert mode == "chain"
                     old = _read(
@@ -806,7 +828,9 @@ async def main(args):
                     item.record()
                     print(
                         item.path.name,
-                        len(item.data["calls"]),
+                        f"steps={item.data['steps_used']}/{item.steps}"
+                        if "steps_used" in item.data
+                        else f"calls={len(item.data['calls'])}",
                         item.data.get("preflight_passed", item.data["complete"]),
                         flush=True,
                     )
@@ -855,5 +879,10 @@ if __name__ == "__main__":
     p.add_argument("--long", action="store_true")
     p.add_argument("--interrupted", action="store_true")
     p.add_argument("--retry-file", choices=[".long.json", ".extended.json"])
-    p.add_argument("--steps", type=int, default=12)
+    p.add_argument(
+        "--steps",
+        type=int,
+        default=DEFAULT_STEPS,
+        help="Main-model turn limit including the final answer (default: %(default)s)",
+    )
     asyncio.run(main(p.parse_args()))

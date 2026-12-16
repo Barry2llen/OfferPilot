@@ -496,5 +496,9 @@ async def test_short_handoff_needs_no_length_repair(monkeypatch, manual):
     assert result.target and result.auto_compacted_this_run
     before = result.target.before
     assert len(model.inputs) == 1
+    assert (
+        "preserve as much information as possible across all topics"
+        in model.inputs[0][0].content
+    )
     assert f"{before * 4 // 100}–{before * 8 // 100}" in model.inputs[0][0].content
     assert "Keep the order ID." in result.build_snapshot().get("summary", "")

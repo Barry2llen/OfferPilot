@@ -1,5 +1,6 @@
 """Offline aggregation of the six long-history task replays."""
 
+import argparse
 import hashlib
 import json
 from collections import Counter
@@ -174,6 +175,53 @@ def main(root: Path) -> None:
             )
 
 
+def step_report(folder: Path) -> list[dict]:
+    """Group completed and failed live trials without mixing different step limits."""
+    groups: dict[tuple, list[dict]] = {}
+    for path in sorted(folder.glob("*.json")):
+        row = load(path)
+        if row.get("offline") or "steps_used" not in row:
+            continue
+        if not row["complete"] and not row.get("error"):
+            raise ValueError(f"Unfinished trial: {path.name}")
+        window = row.get("window_folder") or f"{row['size']}k"
+        key = (row["mode"], row["effort"], row["step_limit"])
+        for label in (window, "all"):
+            groups.setdefault((*key, label), []).append(row)
+    if not groups:
+        raise ValueError(f"No live step metrics in {folder}")
+    result = []
+    for (mode, effort, limit, window), trials in sorted(groups.items()):
+        answers = [r["answer_step"] for r in trials if r["complete"]]
+        used = [r["steps_used"] for r in trials]
+        result.append(
+            dict(
+                mode=mode,
+                effort=effort,
+                window=window,
+                step_limit=limit,
+                trials=len(trials),
+                answers=len(answers),
+                answered_by_12=sum(n <= 12 for n in answers),
+                step_exhaustions=sum(r.get("error") == "hop_limit" for r in trials),
+                mean_steps=mean(used),
+                median_steps=median(used),
+                max_steps=max(used),
+                median_answer_step=median(answers) if answers else None,
+                tool_calls=sum(r["tool_calls"] for r in trials),
+                summary_calls=sum(r["summary_calls"] for r in trials),
+                retries=sum(r["retries"] for r in trials),
+            )
+        )
+    return result
+
+
 if __name__ == "__main__":
-    main(ROOT)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--steps-dir", type=Path)
+    args = parser.parse_args()
+    if args.steps_dir:
+        print(json.dumps(step_report(args.steps_dir), indent=2))
+    else:
+        main(ROOT)
 __all__ = ["inspect_result", "outcomes"]

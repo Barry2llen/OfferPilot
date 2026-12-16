@@ -19,7 +19,14 @@ from tests.history_b.results import inspect_result
 
 def _trial(tmp_path):
     t = object.__new__(evaluate.Trial)
-    t.data = {"hops": [{}], "calls": [], "sha256": "frozen"}
+    t.data = {
+        "hops": [{}],
+        "calls": [],
+        "sha256": "frozen",
+        "complete": False,
+        "reads": [],
+    }
+    t.steps = evaluate.DEFAULT_STEPS
     t.path = tmp_path / "trial.json"
     t.start = 0
     t.task = "核对原始岗位。"
@@ -168,3 +175,47 @@ async def test_provider_count_blocks_before_generation(tmp_path, monkeypatch, ef
     assert t.data["calls"][0]["provider_count"] == 923152
     assert count.call_args.kwargs["reasoning"] == {"effort": effort}
     create.assert_not_awaited()
+
+
+def test_step_metrics_count_main_turns_and_report_late_answers(tmp_path):
+    from tests.history_b.results import step_report
+
+    assert evaluate.DEFAULT_STEPS == 100
+    t = _trial(tmp_path)
+    t.data.update(
+        mode="B-manual",
+        effort="medium",
+        window_folder="1000k-luna",
+        offline=False,
+        complete=True,
+        calls=[dict(kind="summary", usage={}, retries=2), dict(kind="main", usage={})]
+        + [dict(kind="followup", usage={}) for _ in range(12)],
+        reads=[dict(hop=0), dict(hop=0)],
+    )
+    t.record()
+    saved = json.loads(t.path.read_text("utf8"))
+    assert saved["steps_used"] == saved["answer_step"] == 13
+    assert saved["tool_calls"] == saved["retries"] == 2
+    assert saved["summary_calls"] == 1 and saved["step_limit"] == 100
+    t.path = tmp_path / "timeout.json"
+    t.data.update(complete=False, error="hop_limit")
+    t.data["calls"].extend(dict(kind="followup", usage={}) for _ in range(87))
+    t.record()
+    assert t.data["answer_step"] is None and t.data["steps_used"] == 100
+    row = next(r for r in step_report(tmp_path) if r["window"] == "1000k-luna")
+    assert row["step_exhaustions"] == 1 and row["answered_by_12"] == 0
+    assert row["median_answer_step"] == 13 and row["mean_steps"] == 56.5
+
+
+def test_step_metrics_exclude_failed_requests():
+    data = dict(
+        complete=False,
+        reads=[],
+        calls=[
+            dict(kind="main", usage={}),
+            dict(kind="followup", retries=3, error="RateLimitError"),
+        ],
+    )
+    metrics = evaluate.step_metrics(data, 20)
+    assert metrics["steps_used"] == 1 and metrics["step_limit"] == 20
+    assert metrics["answer_step"] is None and metrics["retries"] == 3
