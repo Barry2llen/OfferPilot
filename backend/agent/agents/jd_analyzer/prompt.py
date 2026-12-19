@@ -17,7 +17,7 @@ jd_web_search_system_prompt = (
     "Your task is to obtain the COMPLETE original job description text from the provided sources.\n"
     "The input may contain one or more of the following at the same time:\n"
     "1. Existing JD text or user messages that already contain JD content.\n"
-    "2. A source URL to a job posting page — use the provided web fetch tool to retrieve "
+    "2. A source URL to a job posting page — call web_fetch with urls=[source_url] to retrieve "
     "the page content, then extract the JD text from the fetched result.\n"
     "3. Image content blocks or OCR text from images of a JD.\n\n"
     "IMPORTANT constraints:\n"

@@ -148,7 +148,9 @@ Linux 正式产物在 Ubuntu 22.04 构建，并在 Ubuntu 22.04、24.04 验证�
 - `resume_upload_dir`：默认 `./data/resumes`。
 - `chat_file_upload_dir`：默认 `./data/chat_files`，用于 AI 对话附件和文件库。
 - `cors`：本地开发默认允许跨域。
-- `exa_api_key`：存在时启用 Exa Web Search 工具；缺失时禁用相关工具。
+- 省略 `exa_api_key` 或设为 `null` 时，应用会在首次搜索或读取网页时连接 Exa MCP。启动和普通聊天不依赖 Exa，连接失败后下次调用会重试，无需重启。
+- 配置 `exa_api_key` 后，应用通过 Exa SDK 搜索、读取网页和查找相似网页。SDK 读取未缓存的网址时会尝试抓取，指定 `livecrawl=true` 可请求刷新。
+- 两种模式都向模型提供 `web_search` 和 `web_fetch`。批量读取会保留成功来源并逐条报告失败，全部失败时工具显示错误。网页读取失败后，已发现的 MCP 工具仍可继续使用。
 - `web_search`、`model_call_retry_attempts`、`graph_recursion_limit`、`context_compaction` 和 `debug` 用于配置 Agent 工具、重试、LangGraph 递归上限、上下文压缩和调试。模型设置按连接和模型显示生效容量及来源，可手动覆盖或刷新。Supervisor 可跟随当前模型或使用单独的摘要模型。默认在可用输入预算的 85% 暂停推理，生成一份完整交接摘要。压缩后必须低于压缩前实际请求的 20% 和固定开销加 2,000 Token 两者中的较大值，同时低于原请求和触发线。将鼠标悬停在思考强度旁的圆环上，或用 Tab 聚焦、在触屏上点按，可查看预计占用并选择“立即压缩”。也可单独发送 `/compact`，原始历史和待发送附件会保留。已有 SQLite 和 PostgreSQL 数据库在启动时自动添加可空字段。 [Supervisor 上下文压缩说明](backend/docs/context-compaction.md)
 
 前端和静态托管运行时配置：

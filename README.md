@@ -237,8 +237,15 @@ Backend configuration is documented in `backend/config.example.yaml`:
 - `chat_file_upload_dir`: defaults to `./data/chat_files` for AI
   attachments and the file library.
 - `cors`: cross-origin requests are allowed by default for local development.
-- `exa_api_key`: enables the Exa Web Search tool when present; related tools
-  are disabled when it is absent.
+- `exa_api_key`: omit it or set it to `null` to use Exa MCP. Startup and
+  ordinary chat do not contact Exa. The first web search or URL read discovers
+  the remote tools. If a request fails, the next call can reconnect without
+  restarting OfferPilot. With a key, the Exa SDK also supports similar-page
+  search. Both modes expose `web_search` and `web_fetch` to the model.
+  SDK reads try a live crawl on cache misses. Set `livecrawl` to true to
+  request fresh content. Both modes report failed URLs alongside successful
+  sources. If every URL fails, the tool reports an error. A page failure
+  keeps the discovered MCP tools available for the next request.
 - `web_search`, `model_call_retry_attempts`,
   `graph_recursion_limit`, `context_compaction`, and `debug`: configure Agent
   tools, retries, LangGraph recursion limits, context compaction and debugging.

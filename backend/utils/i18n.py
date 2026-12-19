@@ -14,6 +14,14 @@ SUPPORTED_LOCALES: tuple[Locale, Locale] = ("zh-CN", "en-US")
 
 
 MESSAGES: dict[str, dict[Locale, str]] = {
+    "searchEmpty": {
+        "zh-CN": "未提取到可展示的搜索链接",
+        "en-US": "No displayable search links were found",
+    },
+    "webToolFailed": {
+        "zh-CN": "网页工具调用失败，请稍后重试。",
+        "en-US": "The web tool failed. Please try again later.",
+    },
     "notFound": {
         "zh-CN": "未找到请求的资源。",
         "en-US": "The requested resource was not found.",

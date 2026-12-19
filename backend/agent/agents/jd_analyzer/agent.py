@@ -581,7 +581,7 @@ class JdAnalyzerAgent(BaseAgent[State]):
         config: Config | None = None,
     ) -> tuple[BaseTool, ...]:
         return (
-            *await get_tools("web_fetch", "get_content", config=config),
+            *await get_tools("web_fetch", config=config),
             mark_jd_extraction_success,
             mark_jd_extraction_failure,
         )

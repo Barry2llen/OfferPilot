@@ -14,6 +14,7 @@ from schemas.ai import (
     AIChatHistorySummary,
 )
 from schemas.chat_file import ChatAttachmentRef
+from utils.i18n import DEFAULT_LOCALE, Locale
 from utils.message_content import extract_message_reasoning, extract_text_content
 from utils.tool_outputs import (
     ANALYSIS_TOOL_NAMES,
@@ -57,14 +58,18 @@ class ChatHistoryService:
             offset=offset,
         )
 
-    def get_history(self, thread_id: str) -> AIChatHistoryDetailResponse | None:
+    def get_history(
+        self, thread_id: str, *, locale: Locale = DEFAULT_LOCALE
+    ) -> AIChatHistoryDetailResponse | None:
         row = self._repository.get_checkpoint(thread_id, "")
         if row is None:
             return None
 
         checkpoint_state = self._get_checkpoint_state(row.thread_id)
         messages = self._messages_from_state(checkpoint_state)
-        normalized_messages = self._to_history_messages(messages)
+        normalized_messages = [
+            self._to_history_message(message, locale=locale) for message in messages
+        ]
         summary = self._build_summary(
             row,
             messages,
@@ -159,14 +164,9 @@ class ChatHistoryService:
         return thread_id
 
     @staticmethod
-    def _to_history_messages(messages: list[Any]) -> list[AIChatHistoryMessage]:
-        normalized: list[AIChatHistoryMessage] = []
-        for message in messages:
-            normalized.append(ChatHistoryService._to_history_message(message))
-        return normalized
-
-    @staticmethod
-    def _to_history_message(message: Any) -> AIChatHistoryMessage:
+    def _to_history_message(
+        message: Any, *, locale: Locale = DEFAULT_LOCALE
+    ) -> AIChatHistoryMessage:
         message_type = ChatHistoryService._message_type(message)
         message_name = ChatHistoryService._message_attr(message, "name")
         content = ChatHistoryService._message_content(message)
@@ -188,7 +188,9 @@ class ChatHistoryService:
                 if str(message_name) in {QUERY_TOOL_NAME, *ANALYSIS_TOOL_NAMES}
                 else content
             )
-            content = summarize_tool_output(str(message_name), tool_output)
+            content = summarize_tool_output(
+                str(message_name), tool_output, locale=locale
+            )
 
         payload: dict[str, Any] = {
             "role": ChatHistoryService._ROLE_BY_MESSAGE_TYPE.get(

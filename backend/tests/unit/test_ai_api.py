@@ -2479,7 +2479,7 @@ def test_ai_chat_stream_endpoint_returns_tool_error_event(
 
     assert response.status_code == 200
     assert (
-        'event: tool_error\ndata: {"thread_id": "thread-tool-error", "tool_name": "web_search_exa", "detail": "聊天执行失败，请查看服务端日志。"}'
+        'event: tool_error\ndata: {"thread_id": "thread-tool-error", "tool_name": "web_search_exa", "detail": "网页工具调用失败，请稍后重试。"}'
         in _payload_text(response)
     )
     assert (

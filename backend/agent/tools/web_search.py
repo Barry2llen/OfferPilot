@@ -1,21 +1,23 @@
 import asyncio
-from typing import cast
+import json
+import re
+from collections.abc import Callable
+from contextvars import Context
+from typing import Any, cast
 
-from langchain_core.tools import BaseTool, tool
+import httpx
+from langchain_core.tools import BaseTool, ToolException, tool
 from pydantic import Field
 
 from schemas.config import Config, load_config
 from utils.logger import logger
-
-"""
-If config.exa_api_key is not set, we fall back to loading MCP-based web search tools, which are less powerful but require no setup.
-NOTICE: MCP-based 'web_fetch' tool's name is 'get_content'.
-"""
+from utils.message_content import extract_text_content
 
 type _WebSearchToolsCacheKey = tuple[str | None, str, int, str | None]
 
 _web_search_tools_cache: dict[_WebSearchToolsCacheKey, tuple[BaseTool, ...]] = {}
 _web_search_tools_locks: dict[_WebSearchToolsCacheKey, asyncio.Lock] = {}
+_MCP_FETCH_ERROR = "Error fetching URL(s): "
 
 
 def _web_search_tools_cache_key(config: Config) -> _WebSearchToolsCacheKey:
@@ -50,20 +52,216 @@ async def get_web_search_tools(config: Config | None = None) -> list[BaseTool]:
         return list(tools)
 
 
+def _url_matcher(urls: list[str]) -> Callable[[str], str | None]:
+    """Find the original request URL without guessing between ambiguous aliases."""
+
+    def without_scheme(url: str) -> str:
+        return url.removeprefix("https://").removeprefix("http://")
+
+    requested = set(urls)
+    aliases: dict[str, str | None] = {}
+    relaxed: dict[str, str | None] = {}
+    for url in requested:
+        path = without_scheme(url)
+        for mapping, alias in ((aliases, path), (relaxed, path.rstrip("/"))):
+            if mapping.setdefault(alias, url) != url:
+                mapping[alias] = None
+
+    def match(value: str) -> str | None:
+        if value in requested:
+            return value
+        # Exa IDs can omit the scheme while still distinguishing /job and /job/.
+        path = without_scheme(value)
+        return aliases.get(path) or relaxed.get(path.rstrip("/"))
+
+    return match
+
+
+def _mcp_failure_statuses(details: list[str]) -> list[dict[str, Any]]:
+    """Keep Exa's per-page tags, never arbitrary server diagnostics."""
+    statuses = []
+    for detail in details:
+        url, separator, tag = detail.rpartition(": ")
+        if url and separator and re.fullmatch(r"[A-Z][A-Z0-9_]*", tag):
+            statuses.append({"id": url, "status": "error", "error": {"tag": tag}})
+    return statuses
+
+
+def _mcp_fetch_output(urls: list[str], output: Any) -> Any:
+    """Exa appends a final error paragraph to the successful Markdown pages."""
+    blocks = output if isinstance(output, list) else [output]
+    text = "\n\n".join(extract_text_content([block]) for block in blocks)
+    if "Error fetching " not in text:
+        return output
+
+    lines = text.rstrip().splitlines()
+    details = []
+    while lines and lines[-1].startswith("Error fetching "):
+        details.append(lines.pop().removeprefix("Error fetching "))
+        while lines and not lines[-1].strip():
+            lines.pop()
+    statuses = _mcp_failure_statuses(details)
+    match_url = _url_matcher(urls)
+    if not any(match_url(status["id"]) for status in statuses):
+        return output
+
+    # Page text can itself contain URLs. Split only on requested page headers.
+    body = "\n".join(lines)
+    headers = [
+        match
+        for match in re.finditer(
+            r"(?:^|\n\n)(?:# ([^\n]*)\n)?URL: ([^\n]+)(?:\n|$)", body
+        )
+        if match_url(match[2])
+    ]
+    results = []
+    for i, header in enumerate(headers):
+        end = headers[i + 1].start() if i + 1 < len(headers) else len(body)
+        results.append(
+            {
+                "url": match_url(header[2]),
+                "title": header[1],
+                "text": body[header.end() : end].strip(),
+            }
+        )
+    return _fetch_output(urls, results, statuses, None)
+
+
+def _mcp_tools() -> list[BaseTool]:
+    """Bind stable local schemas without contacting Exa during app startup."""
+    discovery: asyncio.Task[dict[str, BaseTool]] | None = None
+
+    async def discover() -> dict[str, BaseTool]:
+        from ..mcps.web_search import get_web_search_mcp_tools
+
+        async with asyncio.timeout(10):
+            return {t.name: t for t in await get_web_search_mcp_tools()}
+
+    async def invoke(name: str, args: dict[str, Any]) -> Any:
+        nonlocal discovery
+        if (
+            discovery is None
+            or discovery.cancelled()
+            or (discovery.done() and discovery.exception() is not None)
+        ):
+            # The shared discovery task must not retain the first chat's runtime.
+            discovery = asyncio.create_task(discover(), context=Context())
+        current = discovery
+        try:
+            tools = await asyncio.shield(current)
+            async with asyncio.timeout(45):
+                return await tools[name].ainvoke(args)
+        except Exception as error:
+            if (
+                name == "web_fetch_exa"
+                and isinstance(error, ToolException)
+                and str(error).startswith(_MCP_FETCH_ERROR)
+            ):
+                # A completed crawl with no successful pages is a tool error,
+                # but the server and its discovered tools are still available.
+                details = str(error).removeprefix(_MCP_FETCH_ERROR).split("; ")
+                return _fetch_output(
+                    args["urls"], [], _mcp_failure_statuses(details), None
+                )
+            if discovery is current:
+                discovery = None
+            logger.warning("Exa MCP {} failed: {}", name, type(error).__name__)
+            raise ToolException(
+                "Exa MCP is unavailable. Report the failure and retry on the next request."
+            ) from error
+
+    @tool
+    async def web_search(
+        query: str, num_results: int = 10, objective: str | None = None
+    ) -> Any:
+        """Search the web for sources. Use web_fetch to read known URLs."""
+        args: dict[str, Any] = {"query": query, "numResults": num_results}
+        if objective:
+            args["objective"] = objective
+        return await invoke("web_search_exa", args)
+
+    @tool
+    async def web_fetch(
+        urls: list[str], offset: int = 0, max_characters: int | None = None
+    ) -> Any:
+        """Read known URLs. Use offset to continue a partially returned page."""
+        args: dict[str, Any] = {"urls": urls, "offset": offset}
+        if max_characters is not None:
+            args["maxCharacters"] = max_characters
+        return _mcp_fetch_output(urls, await invoke("web_fetch_exa", args))
+
+    web_search.handle_tool_error = web_fetch.handle_tool_error = True
+    return [web_search, web_fetch]
+
+
+def _fetch_output(
+    urls: list[str],
+    results: list[dict[str, Any]],
+    statuses: list[dict[str, Any]],
+    pattern: re.Pattern[str] | None,
+) -> str:
+    """Match by request ID or URL, never by position in a sparse success list."""
+
+    key = _url_matcher(urls)
+    by_url = {
+        key(value): item
+        for item in results
+        for value in (item.get("url"), item.get("id"))
+        if isinstance(value, str)
+    }
+    by_id = {key(s["id"]): s for s in statuses if isinstance(s.get("id"), str)}
+    pages = []
+    failures = []
+    for index, url in enumerate(urls):
+        status = by_id.get(url, {})
+        item = by_url.get(url)
+        if status.get("status") not in (None, "success") or status.get("error"):
+            failure: dict[str, Any] = {"url": url, "error": "fetch_failed"}
+            detail = status.get("error")
+            if isinstance(detail, dict):
+                code = detail.get("httpStatusCode")
+                if isinstance(code, int) and 100 <= code <= 599:
+                    failure["http_status"] = code
+                if isinstance(tag := detail.get("tag"), str):
+                    failure["tag"] = tag
+            failures.append(failure)
+        elif not item or not (item.get("text") or "").strip():
+            failures.append({"url": url, "error": "no_content"})
+        else:
+            page = {
+                k: v
+                for k, v in item.items()
+                if v is not None and k not in ("id", "image")
+            }
+            page["index"] = index
+            page["url"] = item.get("url") or url
+            if pattern and (extras := page.get("extras")):
+                links = [
+                    link for link in extras.get("links", []) if pattern.search(link)
+                ]
+                page["extras"] = {**extras, "links": links}
+            pages.append(page)
+
+    payload = json.dumps(
+        {
+            "fetch": urls,
+            "results": pages,
+            "failures": failures,
+            "status": "failed" if not pages else "partial" if failures else "success",
+        },
+        ensure_ascii=False,
+    )
+    if not pages:
+        raise ToolException(payload)
+    return payload
+
+
 async def _load_web_search_tools(target_config: Config) -> list[BaseTool]:
     if not target_config.exa_api_key:
-        try:
-            from ..mcps.web_search import get_web_search_mcp_tools
-        except Exception as error:
-            logger.warning(f"Failed to load MCP web search tools: {error}")
-            return []
-        return list(await get_web_search_mcp_tools())
-
-    import json
-    import re
+        return _mcp_tools()
 
     from exa_py import AsyncExa
-    from exa_py.api import ContentsOptions, Result, SearchResponse
+    from exa_py.api import ContentsOptions, Result, SearchResponse, to_snake_case
 
     exa = AsyncExa(target_config.exa_api_key)
 
@@ -83,26 +281,19 @@ async def _load_web_search_tools(target_config: Config) -> list[BaseTool]:
         }
 
     def _optimize_search_response(
-        target: str | list[str],
+        target: str,
         resp: SearchResponse[Result],
         *,
         target_name: str = "query",
-        index_name: str | None = None,
     ) -> str:
         """
         Convert the search response into a LLM-optimized json format.
         """
 
         results = [
-            _convert_search_result(resp.results[i]) for i in range(len(resp.results))
+            {"rank": rank, **_convert_search_result(item)}
+            for rank, item in enumerate(resp.results, start=1)
         ]
-
-        if index_name:
-            results = [
-                {index_name: i + 1 if index_name == "rank" else i, **result}
-                for i, result in enumerate(results)
-            ]
-
         res = {
             target_name: target,
             "results": results,
@@ -110,8 +301,6 @@ async def _load_web_search_tools(target_config: Config) -> list[BaseTool]:
 
         return json.dumps(res, indent=2, ensure_ascii=False)
 
-    # TODO: Cut down web_search tool response tokens by limiting characters per result.
-    # Refer to Exa's highlights option for guidance
     @tool
     async def web_search(
         query: str = Field(
@@ -150,7 +339,7 @@ async def _load_web_search_tools(target_config: Config) -> list[BaseTool]:
         """
         Search the live web with Exa for current or source-verifiable
         information. Use for discovery when the exact URL is unknown; use
-        web_fetch_exa when you already have URLs to read.
+        web_fetch when you already have URLs to read.
         """
 
         contents = cast(
@@ -175,17 +364,16 @@ async def _load_web_search_tools(target_config: Config) -> list[BaseTool]:
             exclude_domains=exclude_domains,
             contents=contents,
         )
-        return _optimize_search_response(
-            query, response, target_name="query", index_name="rank"
-        )
+        return _optimize_search_response(query, response)
 
     @tool
     async def web_fetch(
         urls: list[str] = Field(
+            min_length=1,
             description=(
                 "Exact URLs to read, including webpages or PDF URLs from search "
                 "results or user input."
-            )
+            ),
         ),
         livecrawl: bool = Field(
             default=False,
@@ -215,27 +403,26 @@ async def _load_web_search_tools(target_config: Config) -> list[BaseTool]:
         or to inspect PDF URLs.
         """
 
-        kwagrs = {
-            "max_age_hours": 0 if livecrawl else -1,
+        options: dict[str, Any] = {
+            "urls": urls,
             "text": {"verbosity": "compact"},
             "extras": {"links": links if links >= 0 else 1000},
         }
+        if livecrawl:
+            options["maxAgeHours"] = 0
+        pattern = re.compile(link_regex) if link_regex else None
+        # exa-py 2.12 get_contents discards statuses[].error (tag and HTTP code).
+        try:
+            response = await exa.async_request("/contents", options)
+        except (httpx.HTTPError, ValueError) as error:
+            logger.warning("Exa contents request failed: {}", type(error).__name__)
+            response = {"statuses": [{"id": url, "status": "error"} for url in urls]}
+        if not isinstance(response, dict):
+            raise ToolException("Unexpected Exa contents response.")
+        results = [to_snake_case(item) for item in response.get("results") or []]
+        return _fetch_output(urls, results, response.get("statuses") or [], pattern)
 
-        response = await exa.get_contents(urls, **kwagrs)
-
-        if link_regex:
-            pattern = re.compile(link_regex)
-            for result in response.results:
-                if result.extras:
-                    searched_links: list[str] = result.extras.get("links", [])
-                    filtered_links = [
-                        link for link in searched_links if pattern.search(link)
-                    ]
-                    result.extras = {**result.extras, "links": filtered_links}
-
-        return _optimize_search_response(
-            urls, response, target_name="fetch", index_name="index"
-        )
+    web_fetch.handle_tool_error = True
 
     @tool
     async def find_similar(
@@ -282,9 +469,7 @@ async def _load_web_search_tools(target_config: Config) -> list[BaseTool]:
             exclude_domains=exclude_domains,
             exclude_source_domain=exclude_source_domain,
         )
-        return _optimize_search_response(
-            url, response, target_name="url", index_name="rank"
-        )
+        return _optimize_search_response(url, response, target_name="url")
 
     return [web_search, web_fetch, find_similar]
 

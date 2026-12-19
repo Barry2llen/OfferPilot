@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "motion/react";
 import { Link } from "react-router";
+import type { WebSource as SearchResult } from "@/app/lib/api/types";
 import type { AnalysisToolProgress, ToolCallEntry } from "@/app/lib/chat/types";
 import { analysisDetailPath } from "@/app/lib/analysis-events/links";
 import i18n from "@/app/lib/i18n";
@@ -11,12 +12,6 @@ type ToolStatus = ToolCallEntry["status"];
 interface ToolCallCardProps {
   entry: ToolCallEntry;
   defaultExpanded?: boolean;
-}
-
-interface SearchResult {
-  url: string;
-  title?: string;
-  favicon?: string;
 }
 
 interface QueryToolOutput {
@@ -51,7 +46,8 @@ const dotClassNames: Record<ToolStatus, string> = {
   error: "bg-error-text",
 };
 
-const searchToolNames = new Set(["web_search", "web_search_exa", "find_similar_exa"]);
+const similarToolNames = new Set(["find_similar", "find_similar_exa"]);
+const searchToolNames = new Set(["web_search", "web_search_exa", ...similarToolNames]);
 const fetchToolNames = new Set(["web_fetch", "web_fetch_exa"]);
 const analysisToolNames = new Set(["analyze_resume", "analyze_job_description"]);
 
@@ -65,17 +61,19 @@ export default function ToolCallCard({
   const isQuery = isQueryTool(entry.name);
   const isAnalysis = isAnalysisTool(entry.name);
   const canExpand = hasToolDetails(entry);
-  const searchResults = useMemo(
-    () => getSearchResults(entry.name, entry.output),
-    [entry.name, entry.output]
-  );
+  const searchResults = useMemo(() => {
+    const results = getSearchResults(entry.name, entry.output);
+    // Fetch counts include every requested URL, even when it cannot be linked.
+    return isFetchTool(entry.name) ? results : results.filter((result) => safeWebUrl(result.url));
+  }, [entry.name, entry.output]);
   const showSearchEmpty =
     isWebTool &&
     entry.status === "success" &&
     entry.output !== undefined &&
     searchResults.length === 0;
   const summary = buildSummary(entry, searchResults, showSearchEmpty);
-  const statusLabel = getStatusLabel(entry);
+  const partial = entry.status === "success" && searchResults.some((result) => result.error);
+  const statusLabel = partial ? i18n.t("chat.webPartial") : getStatusLabel(entry);
   const toolDisplayName = getToolDisplayName(entry);
 
   return (
@@ -95,7 +93,7 @@ export default function ToolCallCard({
           aria-expanded={canExpand ? expanded : undefined}
         >
           <span
-            className={`h-2 w-2 shrink-0 rounded-full ${dotClassNames[entry.status]}`}
+            className={`h-2 w-2 shrink-0 rounded-full ${partial ? "bg-info-text" : dotClassNames[entry.status]}`}
           />
           <ToolIcon name={entry.name} className="w-4 h-4 text-text-secondary shrink-0" />
           <span className="min-w-0 flex-1">
@@ -106,7 +104,7 @@ export default function ToolCallCard({
               {statusLabel && (
                 <span
                   className={`shrink-0 text-xs font-medium ${
-                    statusClassNames[entry.status]
+                    partial ? "text-info-text" : statusClassNames[entry.status]
                   }`}
                 >
                   {statusLabel}
@@ -156,8 +154,10 @@ export default function ToolCallCard({
                 <QueryToolDetails entry={entry} />
               ) : isWebTool && searchResults.length > 0 ? (
                 <SearchResultList results={searchResults} />
+              ) : isWebTool && entry.status === "error" ? (
+                <div className="text-xs text-error-text">{summary}</div>
               ) : showSearchEmpty ? (
-                <SearchEmptyState output={entry.output} />
+                <SearchEmptyState />
               ) : (
                 <ToolRawDetails entry={entry} />
               )}
@@ -275,46 +275,71 @@ function SearchResultList({ results }: { results: SearchResult[] }) {
   return (
     <div className="space-y-1.5">
       {results.map((result, index) => (
-        <a
-          key={`${result.url}-${index}`}
-          href={result.url}
-          target="_blank"
-          rel="noreferrer"
-          className="flex items-center gap-2 rounded-lg border border-border-light bg-surface-primary px-2.5 py-2 text-xs transition-colors hover:border-primary-200 hover:bg-info-bg/35"
-        >
-          <Favicon src={result.favicon} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate font-medium text-text-primary">
-              {result.title || result.url}
-            </span>
-            <span className="block truncate text-xs text-text-muted">
-              {formatUrl(result.url)}
-            </span>
-          </span>
-          <svg
-            className="h-3.5 w-3.5 shrink-0 text-text-muted"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 17L17 7M8 7h9v9" />
-          </svg>
-        </a>
+        <SearchResultRow key={`${result.url}-${index}`} result={result} />
       ))}
     </div>
   );
 }
 
-function SearchEmptyState({ output }: { output: unknown }) {
+function SearchResultRow({ result }: { result: SearchResult }) {
+  const href = safeWebUrl(result.url);
+  const className = "flex items-center gap-2 rounded-lg border border-border-light bg-surface-primary px-2.5 py-2 text-xs";
+  const details = (
+    <>
+      {result.error ? (
+        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-error-text/10 font-semibold text-error-text" aria-hidden="true">!</span>
+      ) : (
+        <Favicon src={result.favicon} />
+      )}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-medium text-text-primary" title={result.url}>
+          {result.title || result.url}
+        </span>
+        {result.error ? (
+          <span className="block wrap-anywhere text-error-text">
+            {i18n.t(result.error === "no_content" ? "chat.webNoContent" : "chat.webReadError")}
+            {result.http_status && ` · HTTP ${result.http_status}`}
+            {result.tag && ` · ${result.tag}`}
+          </span>
+        ) : (
+          <span className="block truncate text-xs text-text-muted">{formatUrl(result.url)}</span>
+        )}
+      </span>
+    </>
+  );
+
+  if (!href) return <div className={className}>{details}</div>;
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className={`${className} transition-colors hover:border-primary-200 hover:bg-info-bg/35`}
+    >
+      {details}
+      <svg
+        className="h-3.5 w-3.5 shrink-0 text-text-muted"
+        fill="none"
+        stroke="currentColor"
+        viewBox="0 0 24 24"
+        aria-hidden="true"
+      >
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 17L17 7M8 7h9v9" />
+      </svg>
+    </a>
+  );
+}
+
+function SearchEmptyState() {
   return (
     <div className="rounded-lg border border-border-light bg-surface-secondary/50 px-3 py-2 text-xs text-text-muted">
-      {getSearchEmptyMessage(output)}
+      {i18n.t("chat.searchEmpty")}
     </div>
   );
 }
 
 function Favicon({ src }: { src?: string }) {
-  const safeSrc = getSafeImageUrl(src);
+  const safeSrc = safeWebUrl(src);
 
   if (!safeSrc) {
     return <DefaultSiteIcon />;
@@ -343,6 +368,9 @@ function DefaultSiteIcon() {
 function getToolDisplayName(entry: ToolCallEntry): string {
   if (isQueryTool(entry.name) && entry.status === "success") {
     return i18n.t("chat.askedQuestion");
+  }
+  if (similarToolNames.has(entry.name)) {
+    return i18n.t("chat.similarPages");
   }
   if (isSearchTool(entry.name)) {
     return i18n.t("chat.webSearch");
@@ -424,6 +452,13 @@ function buildSummary(
       ? i18n.t("chat.parameter", { value: query })
       : i18n.t("chat.toolWorking");
   }
+  const failed = searchResults.filter((result) => result.error).length;
+  if (failed) {
+    return i18n.t("chat.webReadCounts", { success: searchResults.length - failed, failed });
+  }
+  if (isWebResultTool(entry.name) && entry.status === "error") {
+    return entry.error || i18n.t("chat.webUnavailable");
+  }
   if (entry.error) {
     return entry.error;
   }
@@ -437,7 +472,7 @@ function buildSummary(
         });
   }
   if (showSearchEmpty) {
-    return getSearchEmptyMessage(entry.output);
+    return i18n.t("chat.searchEmpty");
   }
   if (entry.output !== undefined) {
     return truncate(formatUnknown(entry.output).replace(/\s+/g, " "), 80);
@@ -507,7 +542,7 @@ function searchResultsFromArray(items: unknown[]): SearchResult[] {
     return parseSearchResultText(extractTextBlocks(items));
   }
 
-  return items.flatMap((item) => {
+  return items.flatMap<SearchResult>((item) => {
     if (!item || typeof item !== "object" || !("url" in item)) {
       return [];
     }
@@ -515,8 +550,14 @@ function searchResultsFromArray(items: unknown[]): SearchResult[] {
     if (typeof url !== "string" || !url) {
       return [];
     }
-    const title = (item as Record<string, unknown>).title;
-    const favicon = (item as Record<string, unknown>).favicon;
+    const { title, favicon, error, http_status, tag } = item as Record<string, unknown>;
+    if (error === "fetch_failed" || error === "no_content") {
+      return [{
+        url, error,
+        http_status: typeof http_status === "number" ? http_status : undefined,
+        tag: typeof tag === "string" ? tag : undefined,
+      }];
+    }
     return [
       {
         url,
@@ -653,17 +694,6 @@ function parseQueryToolOutput(output: unknown): QueryToolOutput | null {
   };
 }
 
-function getSearchEmptyMessage(output: unknown): string {
-  const parsed = parseMaybeJson(output);
-  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-    const message = (parsed as Record<string, unknown>).message;
-    if (typeof message === "string" && message.trim()) {
-      return message;
-    }
-  }
-  return i18n.t("chat.searchEmpty");
-}
-
 function extractTextBlocks(value: unknown): string {
   if (typeof value === "string") {
     return value;
@@ -780,7 +810,7 @@ function formatUrl(value: string): string {
   }
 }
 
-function getSafeImageUrl(value?: string): string {
+function safeWebUrl(value?: string): string {
   if (!value) {
     return "";
   }

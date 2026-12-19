@@ -39,7 +39,9 @@ cors:
   allow_headers:
     - "*"
 
-exa_api_key: "your_exa_api_key_here"
+# Leave unset for on-demand Exa MCP search and URL reading.
+# Set a real Exa key locally to use the SDK, including similar-page search.
+exa_api_key: null
 
 # PostgreSQL example:
 # database:
