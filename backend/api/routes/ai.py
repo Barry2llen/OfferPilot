@@ -939,7 +939,9 @@ async def cancel_chat_run(request: Request, run_id: str) -> dict[str, Any]:
     response_description=(
         "SSE events include thread, token, reasoning, tool_start/progress/end/error, input_required/resolved, "
         "run_status, snapshot, final and error. The context_compaction event reports summary attempts, "
-        "accepted summaries and failures. Analysis progress identifies its record and tool_call_id."
+        "accepted summaries and failures. Analysis progress identifies its record and tool_call_id. "
+        "Web tool_end output lists sources. Failed reads include url, error (fetch_failed or "
+        "no_content), optional http_status and tag. All failed reads emit tool_error with that list."
     ),
     responses=_RUN_ERRORS,
 )

@@ -287,6 +287,16 @@ export interface AIChatHistoryListResponse {
   offset: number;
 }
 
+/** Web tool summaries shared by live events and chat history. */
+export interface WebSource {
+  url: string;
+  title?: string;
+  favicon?: string;
+  error?: "fetch_failed" | "no_content";
+  http_status?: number;
+  tag?: string;
+}
+
 export interface AIChatHistoryMessage {
   id?: string | null;
   role: string;

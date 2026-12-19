@@ -53,15 +53,9 @@ exa_connection: StreamableHttpConnection = {
 
 client = MultiServerMCPClient({"exa": exa_connection})
 
-web_search_mcp_tools: list[BaseTool] = []
-
 
 async def get_web_search_mcp_tools() -> list[BaseTool]:
-    if web_search_mcp_tools:
-        return web_search_mcp_tools
-    tools = await client.get_tools()
-    web_search_mcp_tools.extend(tools)
-    return web_search_mcp_tools
+    return await client.get_tools()
 
 
 __all__ = ["get_web_search_mcp_tools"]

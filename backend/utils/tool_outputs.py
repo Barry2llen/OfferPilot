@@ -7,6 +7,7 @@ from langchain_core.messages import BaseMessage
 SEARCH_RESULT_TOOL_NAMES = {
     "web_search",
     "web_search_exa",
+    "find_similar",
     "find_similar_exa",
     "web_fetch",
     "web_fetch_exa",
@@ -165,6 +166,14 @@ def summarize_search_tool_output(output: Any) -> list[dict[str, Any]]:
         clean_summary = {
             field: value for field, value in summary.items() if value is not None
         }
+        if isinstance(result, dict) and result.get("error") in (
+            "fetch_failed",
+            "no_content",
+        ):
+            clean_summary["error"] = result["error"]
+            for key in ("http_status", "tag"):
+                if key in result:
+                    clean_summary[key] = result[key]
         if "url" in clean_summary:
             summaries.append(clean_summary)
     return summaries
@@ -212,7 +221,7 @@ def _extract_search_results(output: Any) -> list[Any] | None:
     if isinstance(output, dict):
         results = _get_results_collection(output)
         if isinstance(results, list | tuple):
-            return list(results)
+            return [*results, *_fetch_failures(output)]
         if _has_url_field(output):
             return [output]
         parsed_results = _parse_search_result_text(_extract_text_blocks(output))
@@ -227,6 +236,18 @@ def _extract_search_results(output: Any) -> list[Any] | None:
         results = getattr(output, "results", None)
 
     return list(results) if isinstance(results, list | tuple) else None
+
+
+def _fetch_failures(output: dict[str, Any]) -> list[dict[str, Any]]:
+    failures = output.get("failures")
+    if not isinstance(failures, list):
+        return []
+    return [
+        item
+        for item in failures
+        if isinstance(item, dict)
+        and item.get("error") in ("fetch_failed", "no_content")
+    ]
 
 
 def _get_results_collection(output: dict[str, Any]) -> Any:

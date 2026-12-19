@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import ToolCallCard from "./tool-call-card";
 import ChatMessage from "./chat-message";
-import { createChatState, mapChatHistory } from "@/app/lib/chat/adapter";
+import { beginChat, createChatState, mapChatHistory, reduceChatEvent } from "@/app/lib/chat/adapter";
 import i18n from "@/app/lib/i18n";
 
 afterEach(cleanup);
@@ -75,5 +75,66 @@ describe("analysis tool card", () => {
     expect(screen.getByRole("link", { name: /Open analysis details/ }).getAttribute("href")).toBe("/job-descriptions/8");
     expect(screen.getByText("Analysis was cancelled.")).toBeTruthy();
     expect(document.body.textContent).not.toContain("resource_type");
+  });
+});
+
+describe("web sources", () => {
+  it.each(["find_similar", "find_similar_exa"])("shows clickable %s results in live chat and history", async (name) => {
+    await i18n.changeLanguage("en-US");
+    const url = "https://example.org/jobs/42";
+    const output = [{ url, title: "Backend Engineer" }, { url: "javascript:alert(1)" }];
+    const history = mapChatHistory([{
+      role: "tool", type: "tool", name, tool_call_id: "history", content: output,
+    }], createChatState());
+    render(<MemoryRouter>
+      <ToolCallCard defaultExpanded entry={{ name, toolCallId: "live", status: "success", output }} />
+      <ChatMessage message={history.state.messages[0]} />
+    </MemoryRouter>);
+    fireEvent.click(screen.getAllByRole("button", { name: /Similar pages/ })[1]);
+    expect(screen.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([url, url]);
+    expect(screen.getAllByText("Backend Engineer")).toHaveLength(2);
+  });
+
+  it("reports partial reads without counting failed URLs as successful", async () => {
+    await i18n.changeLanguage("zh-CN");
+    render(<ToolCallCard defaultExpanded entry={{
+      name: "web_fetch", status: "success", toolCallId: "batch", output: [
+        { url: "https://example.org/jobs/1", title: "工程师" },
+        { url: "https://example.org/jobs/2", error: "fetch_failed", http_status: 403 },
+        { url: "https://example.org/jobs/3", error: "no_content" },
+      ],
+    }} />);
+    expect(screen.getByText("部分成功")).toBeTruthy();
+    expect(screen.getByText("成功 1 个，失败 2 个")).toBeTruthy();
+    expect(screen.getByText(/HTTP 403/)).toBeTruthy();
+    expect(screen.getByText("未获取到网页正文")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /工程师/ })).toBeTruthy();
+  });
+
+  it.each(["live", "history"])("shows per-URL errors in %s when every read failed", async (mode) => {
+    await i18n.changeLanguage("en-US");
+    const output = [{ url: "https://example.org/job", error: "fetch_failed", tag: "TIMEOUT" }];
+    const labels = {
+      toolError: "Tool failed", streamError: "Stream failed",
+      incompleteStream: "Incomplete", agentInterrupted: "Interrupted",
+    };
+    const data = { tool_name: "web_fetch", tool_call_id: "read" };
+    const started = reduceChatEvent(beginChat(createChatState(), "Read", undefined), {
+      event: "tool_start", data,
+    }, labels);
+    const live = reduceChatEvent(started.state, {
+      event: "tool_error", data: { ...data, output, detail: "Tool failed" },
+    }, labels);
+    const history = mapChatHistory([{
+      role: "tool", type: "tool", name: "web_fetch", status: "error",
+      tool_call_id: "read", content: output,
+    }], createChatState());
+    const messages = mode === "live" ? live.state.liveMessages : history.state.messages;
+    const message = messages.find((item) => item.role === "tool");
+    expect(message?.toolStatus).toBe("error");
+    render(<MemoryRouter><ChatMessage message={message!} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole("button"));
+    expect(screen.getByText("0 succeeded, 1 failed")).toBeTruthy();
+    expect(screen.getByText(/Could not read this page · TIMEOUT/)).toBeTruthy();
   });
 });

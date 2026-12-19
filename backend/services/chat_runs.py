@@ -48,11 +48,12 @@ from services.chat_events import (
 from services.chat_file_service import ChatFileService
 from services.model_capacity_service import ModelCapacityService
 from services.model_selection_service import ModelSelectionService
-from utils.i18n import localize_error, public_run_error
+from utils.i18n import localize_error, public_run_error, translate
 from utils.logger import logger
 from utils.stream import render_sse_event, to_jsonable
 from utils.tool_outputs import (
     ANALYSIS_TOOL_NAMES,
+    SEARCH_RESULT_TOOL_NAMES,
     is_tool_output_error,
     summarize_tool_output,
 )
@@ -726,42 +727,41 @@ class ChatRunManager:
                         )
                     elif name == "on_app_tool_end":
                         output = data.get("output")
-                        summary = summarize_tool_output(data["tool_name"], output)
+                        tool_name = data["tool_name"]
+                        summary = summarize_tool_output(tool_name, output)
+                        analysis = tool_name in ANALYSIS_TOOL_NAMES
+                        web_tool = tool_name in SEARCH_RESULT_TOOL_NAMES
                         failed = getattr(output, "status", None) == "error" or (
-                            data["tool_name"] in ANALYSIS_TOOL_NAMES
-                            and is_tool_output_error(output)
+                            (analysis or web_tool) and is_tool_output_error(output)
                         )
+                        payload = {
+                            "tool_name": tool_name,
+                            "tool_call_id": data["tool_call_id"],
+                        }
+                        if (
+                            not failed
+                            or analysis
+                            or (web_tool and isinstance(summary, list))
+                        ):
+                            payload["output"] = summary
+                        if failed:
+                            if web_tool:
+                                payload["detail"] = translate(
+                                    "webToolFailed", sub["locale"]
+                                )
+                            elif (
+                                analysis
+                                and isinstance(summary, dict)
+                                and summary.get("error")
+                            ):
+                                payload["detail"] = summary["error"]
+                            else:
+                                payload["detail"] = public_run_error(
+                                    str(getattr(output, "content", output)),
+                                    sub["locale"],
+                                )
                         await self.publish(
-                            rid,
-                            "tool_error" if failed else "tool_end",
-                            {
-                                "tool_name": data["tool_name"],
-                                "tool_call_id": data["tool_call_id"],
-                                **(
-                                    {"output": summary}
-                                    if not failed
-                                    or data["tool_name"] in ANALYSIS_TOOL_NAMES
-                                    else {}
-                                ),
-                                **(
-                                    {
-                                        "detail": summary.get("error")
-                                        if data["tool_name"] in ANALYSIS_TOOL_NAMES
-                                        and isinstance(summary, dict)
-                                        and summary.get("error")
-                                        else public_run_error(
-                                            str(getattr(output, "content", output)),
-                                            sub["locale"],
-                                        )
-                                    }
-                                    if failed
-                                    else {
-                                        "output": summarize_tool_output(
-                                            data["tool_name"], output
-                                        )
-                                    }
-                                ),
-                            },
+                            rid, "tool_error" if failed else "tool_end", payload
                         )
                     elif name == "on_analysis_job_event":
                         await self.publish(rid, "tool_progress", data)
@@ -846,7 +846,14 @@ class ChatRunManager:
                         **(
                             {"output": result}
                             if result is not None
-                            and (succeeded or tool_name in ANALYSIS_TOOL_NAMES)
+                            and (
+                                succeeded
+                                or tool_name in ANALYSIS_TOOL_NAMES
+                                or (
+                                    tool_name in SEARCH_RESULT_TOOL_NAMES
+                                    and isinstance(result, list)
+                                )
+                            )
                             else {}
                         ),
                         **(

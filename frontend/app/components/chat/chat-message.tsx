@@ -29,20 +29,18 @@ export default function ChatMessage({ message, streaming = false }: Props) {
   }
 
   if (isTool) {
+    const failed = message.toolStatus === "error";
+    const structuredFailure = failed && message.toolOutput != null && typeof message.toolOutput === "object";
     return (
       <ToolCallCard
         entry={{
           name: message.toolName || "unknown_tool",
           toolCallId: message.toolCallId,
           input: message.toolInput,
-          output:
-            message.toolStatus === "error"
-              ? undefined
-              : message.toolOutput ?? message.content,
-          error:
-            message.toolStatus === "error"
-              ? message.toolError ?? message.toolAnalysis?.error ?? message.content
-              : undefined,
+          output: failed && !structuredFailure ? undefined : message.toolOutput ?? message.content,
+          error: failed
+            ? message.toolError ?? message.toolAnalysis?.error ?? (structuredFailure ? undefined : message.content)
+            : undefined,
           analysis: message.toolAnalysis,
           status: normalizeToolStatus(message.toolStatus),
         }}
