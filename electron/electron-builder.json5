@@ -17,6 +17,7 @@
       "to": "frontend"
     },
     {
+      // Includes _internal/model_catalog (offline snapshot and upstream license).
       "from": "resources/backend/offer-pilot-api",
       "to": "backend/offer-pilot-api"
     }

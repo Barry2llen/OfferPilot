@@ -74,6 +74,7 @@ class ModelSelectionRepository:
 
         orm_selection.provider_name = selection.provider_name
         orm_selection.model_name = selection.model_name
+        orm_selection.display_name = selection.display_name
         orm_selection.supports_image_input = selection.supports_image_input
         orm_selection.api_mode = selection.api_mode
         orm_selection.thinking = selection.thinking

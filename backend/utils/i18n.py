@@ -14,6 +14,10 @@ SUPPORTED_LOCALES: tuple[Locale, Locale] = ("zh-CN", "en-US")
 
 
 MESSAGES: dict[str, dict[Locale, str]] = {
+    "catalogRefreshFailed": {
+        "zh-CN": "模型目录更新失败，现有配置未受影响。请稍后重试。",
+        "en-US": "Model catalog update failed. Your settings are unchanged. Please try again later.",
+    },
     "searchEmpty": {
         "zh-CN": "未提取到可展示的搜索链接",
         "en-US": "No displayable search links were found",

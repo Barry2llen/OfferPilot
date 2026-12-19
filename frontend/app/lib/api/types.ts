@@ -128,6 +128,8 @@ export interface JobDescriptionFact {
 
 // ─── Model Providers ───
 export interface ModelProviderResponse {
+  builtin_provider_id?: string | null;
+  catalog_provider_id?: string | null;
   provider: Provider | string;
   name: string;
   base_url: string | null;
@@ -135,6 +137,7 @@ export interface ModelProviderResponse {
 }
 
 export interface ModelProviderCreate {
+  catalog_provider_id?: string | null;
   provider: Provider;
   name: string;
   base_url?: string | null;
@@ -142,9 +145,43 @@ export interface ModelProviderCreate {
 }
 
 export interface ModelProviderUpdate {
+  catalog_provider_id?: string | null;
   provider?: Provider | null;
   base_url?: string | null;
   api_key?: string | null;
+}
+
+export interface CatalogModel {
+  id: string;
+  name: string;
+  release_date?: string | null;
+  status: string | null;
+  input_modalities: string[] | null;
+  output_modalities: string[] | null;
+  context: number | null;
+  input_limit: number | null;
+  output_limit: number | null;
+  tool_call: boolean | null;
+  reasoning: boolean | null;
+  cost: { input: number | null; output: number | null; [key: string]: unknown } | null;
+}
+
+export interface CatalogProvider {
+  id: string;
+  provider: Provider;
+  base_url: string;
+  models: CatalogModel[];
+}
+
+export interface ModelCatalog {
+  source: string;
+  price_unit: "USD/1M tokens";
+  version: string | null;
+  fetched_at: string | null;
+  checked_at: string | null;
+  origin: "bundled" | "cache" | "previous" | "unavailable";
+  auto_update: boolean;
+  providers: CatalogProvider[];
 }
 
 // ─── Model Selections ───
@@ -184,6 +221,7 @@ export interface ModelSelectionResponse extends ModelCapacityOverrides {
   id: number;
   provider: ModelProviderResponse;
   model_name: string;
+  display_name?: string | null;
   supports_image_input: boolean;
   context_window_tokens: number;
   capacity?: ModelCapacity;
@@ -195,6 +233,7 @@ export interface ModelSelectionResponse extends ModelCapacityOverrides {
 export interface ModelSelectionCreate extends ModelCapacityOverrides {
   provider_name: string;
   model_name: string;
+  display_name?: string | null;
   supports_image_input?: boolean;
   api_mode?: ApiMode;
   thinking?: ThinkingSettings | null;
@@ -204,6 +243,7 @@ export interface ModelSelectionCreate extends ModelCapacityOverrides {
 export interface ModelSelectionUpdate extends ModelCapacityOverrides {
   provider_name?: string | null;
   model_name?: string | null;
+  display_name?: string | null;
   supports_image_input?: boolean | null;
   api_mode?: ApiMode;
   thinking?: ThinkingSettings | null;

@@ -24,12 +24,15 @@ export default function SelectionCard({
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-1.5">
             <h3 className="font-display text-base font-semibold text-text-primary">
-              {selection.model_name}
+              {selection.display_name || selection.model_name}
             </h3>
             <Badge variant="info" size="sm">
               ID: {selection.id}
             </Badge>
           </div>
+          {selection.display_name && selection.display_name !== selection.model_name && (
+            <p className="wrap-anywhere text-xs text-text-muted">{selection.model_name}</p>
+          )}
           <p className="text-sm text-text-secondary">
             {t("settings.provider")}: {selection.provider.name} ({selection.provider.provider})
           </p>

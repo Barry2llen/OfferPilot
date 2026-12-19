@@ -62,6 +62,7 @@ class ModelProviderService:
             provider=provider_to_database_value(provider.provider),
             base_url=provider.base_url,
             api_key=provider.api_key,
+            catalog_provider_id=provider.catalog_provider_id,
         )
 
 

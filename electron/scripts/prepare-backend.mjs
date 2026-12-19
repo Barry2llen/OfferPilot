@@ -20,6 +20,11 @@ if (!existsSync(path.join(distDir, executableName))) {
   throw new Error(`PyInstaller backend output not found: ${distDir}`)
 }
 
+// Verify the read-only catalog before replacing the staged runtime.
+for (const file of ['models.dev.json', 'LICENSE']) {
+  await access(path.join(distDir, '_internal', 'model_catalog', file))
+}
+
 if (process.platform === 'linux') {
   assertLinuxX64(await readFile(path.join(distDir, executableName)), executableName)
 }

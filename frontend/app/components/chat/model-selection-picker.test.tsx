@@ -26,6 +26,22 @@ afterAll(() => {
 describe.each(["en-US", "zh-CN"])("model picker Escape in %s", (locale) => {
   beforeEach(async () => { await i18n.changeLanguage(locale); });
 
+  it("shows the display name and finds a selection by its label or original ID", () => {
+    const onChange = vi.fn();
+    const named = { ...model, display_name: "My writer", model_name: "Team/GPT:Free" };
+    render(<ModelSelectionPicker compact models={[named]} loading={false} value={model.id} onChange={onChange} />);
+    const trigger = screen.getByRole("button", { name: i18n.t("chat.chooseModel") });
+    expect(trigger.textContent).toBe("My writer");
+    fireEvent.click(trigger);
+    const input = screen.getByRole("textbox", { name: i18n.t("chat.searchModels") });
+    for (const value of ["WRITER", "team/gpt"]) {
+      fireEvent.change(input, { target: { value } });
+      expect(screen.getByRole("button", { name: /My writer.*Team\/GPT:Free/ })).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole("button", { name: /My writer.*Team\/GPT:Free/ }));
+    expect(onChange).toHaveBeenCalledWith(model.id);
+  });
+
   it("closes the inline menu without dismissing its containing drawer", () => {
     const onClose = vi.fn();
     render(

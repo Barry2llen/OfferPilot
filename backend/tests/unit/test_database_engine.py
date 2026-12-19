@@ -175,7 +175,13 @@ def test_initialize_tables_creates_expected_model_selection_constraints(
             for row in session.execute(text(f"PRAGMA index_info('{index_name}')"))
         }
 
-    assert {"id", "provider_name", "model_name", "supports_image_input"} <= columns
+    assert {
+        "id",
+        "provider_name",
+        "model_name",
+        "display_name",
+        "supports_image_input",
+    } <= columns
     assert any(
         row[2] == "tb_model_provider" and row[3] == "provider_name" and row[4] == "name"
         for row in foreign_keys
@@ -384,6 +390,44 @@ def _isolated_postgres():
         manager.dispose()
 
 
+def test_legacy_sqlite_model_configuration_upgrade(
+    temporary_database_manager: DatabaseManager,
+) -> None:
+    manager = temporary_database_manager
+    with manager.get_engine().begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TABLE tb_model_provider (name VARCHAR(255) PRIMARY KEY, provider VARCHAR(32) NOT NULL, base_url VARCHAR(255), api_key VARCHAR(255))"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO tb_model_provider (name, provider) VALUES ('legacy', 'anthropic')"
+            )
+        )
+        connection.execute(
+            text(
+                "CREATE TABLE tb_model_selection (id INTEGER PRIMARY KEY, "
+                "provider_name VARCHAR(255) NOT NULL REFERENCES tb_model_provider(name), "
+                "model_name VARCHAR(255) NOT NULL, supports_image_input BOOLEAN NOT NULL DEFAULT FALSE)"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO tb_model_selection (id, provider_name, model_name) VALUES (1, 'legacy', 'model')"
+            )
+        )
+    manager.initialize_tables()
+    manager.initialize_tables()
+    with manager.get_engine().connect() as connection:
+        assert connection.execute(
+            text("SELECT name, catalog_provider_id FROM tb_model_provider")
+        ).one() == ("legacy", None)
+        assert connection.execute(
+            text("SELECT model_name, display_name FROM tb_model_selection")
+        ).one() == ("model", None)
+
+
 def test_postgresql_upgrades_populated_model_selections_and_refreshes_cache() -> None:
     with _isolated_postgres() as manager:
         engine = manager.get_engine()
@@ -414,11 +458,18 @@ def test_postgresql_upgrades_populated_model_selections_and_refreshes_cache() ->
             service = ModelSelectionService(ModelSelectionRepository(session))
             saved = service.get_by_id(1)
             assert saved is not None and saved.model_name == "model"
+            assert saved.display_name is None
+            assert saved.provider.catalog_provider_id is None
             assert saved.context_window_tokens_override is None
             assert saved.max_input_tokens_override is None
             assert saved.capacity_discovery is None
             service.update(
-                saved.model_copy(update={"context_window_tokens_override": 144_000})
+                saved.model_copy(
+                    update={
+                        "context_window_tokens_override": 144_000,
+                        "display_name": "Writer",
+                    }
+                )
             )
         now = datetime.now(UTC)
         for i in range(2):
@@ -440,6 +491,7 @@ def test_postgresql_upgrades_populated_model_selections_and_refreshes_cache() ->
                 ModelSelectionRepository(session)
             ).get_by_id(1)
             assert updated and updated.context_window_tokens_override == 144_000
+            assert updated.display_name == "Writer"
             assert updated.max_input_tokens_override is None
             assert updated.capacity_discovery
             assert updated.capacity_discovery.limits.context_window_tokens == 180_001

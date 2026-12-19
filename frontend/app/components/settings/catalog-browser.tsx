@@ -1,0 +1,139 @@
+import { Maximize2, Search, SearchX, X } from "lucide-react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import Modal from "@/app/components/ui/modal";
+
+interface CatalogBrowserProps<T> {
+  kind: "models" | "providers";
+  disabled: boolean;
+  search: (query: string) => readonly T[];
+  onSelect: (item: T) => void;
+  summary?: (count: number) => ReactNode;
+  children: (results: readonly T[], optionProps: (index: number) => {
+    id: string;
+    role: "option";
+    "data-active": boolean;
+    onClick: () => void;
+  }) => ReactNode;
+}
+
+export default function CatalogBrowser<T>({
+  kind, disabled, search, onSelect, summary, children,
+}: CatalogBrowserProps<T>) {
+  const { t } = useTranslation();
+  const models = kind === "models";
+  const expand = t(models ? "catalog.expandModels" : "catalog.expand");
+  const title = t(models ? "catalog.modelsTitle" : "catalog.pickerTitle");
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(-1);
+  const input = useRef<HTMLInputElement>(null);
+  const listId = useId();
+  const results = open ? search(query) : [];
+
+  useEffect(() => {
+    if (open) input.current?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const target = active < 0 ? listId : `${listId}-${active}`;
+    document.getElementById(target)?.scrollIntoView?.({ block: active < 0 ? "start" : "nearest" });
+  }, [active, listId, open, query]);
+
+  function setSearch(text: string) {
+    setQuery(text);
+    setActive(-1);
+  }
+
+  function choose(option: T) {
+    if (disabled) return;
+    onSelect(option);
+    setOpen(false);
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      const match = results[active] ?? results[0];
+      if (match) choose(match);
+    } else if (results.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      const last = results.length - 1;
+      if (event.key === "ArrowDown") setActive(active < last ? active + 1 : 0);
+      else setActive(active > 0 ? active - 1 : last);
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        title={expand}
+        aria-label={expand}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl border border-border-default text-text-secondary transition-colors hover:bg-surface-secondary hover:text-text-primary disabled:opacity-50"
+        disabled={disabled}
+        onClick={() => { setSearch(""); setOpen(true); }}
+      >
+        <Maximize2 size={17} aria-hidden />
+      </button>
+      <Modal
+        open={open}
+        title={title}
+        onClose={() => setOpen(false)}
+        wide={models}
+        contentClassName={models ? "h-[34rem] !py-2" : "h-[32rem]"}
+        toolbar={
+          <>
+            <div className="relative flex items-center">
+              <Search size={17} aria-hidden className="pointer-events-none absolute left-3 text-text-muted" />
+              <input
+                ref={input}
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={open}
+                aria-label={t(models ? "catalog.searchModels" : "catalog.searchProviders")}
+                aria-controls={open ? listId : undefined}
+                aria-activedescendant={results[active] ? `${listId}-${active}` : undefined}
+                value={query}
+                onChange={(event) => setSearch(event.target.value)}
+                onKeyDown={onKeyDown}
+                placeholder={t(models ? "catalog.modelSearchHint" : "catalog.searchHint")}
+                autoComplete="off"
+                spellCheck={false}
+                className="h-10 w-full rounded-xl border border-border-default bg-surface-secondary pl-10 pr-9 text-base sm:text-sm"
+              />
+              {query && (
+                <button type="button" aria-label={t("catalog.clearSearch")}
+                  className="absolute right-1 flex size-8 items-center justify-center rounded-lg text-text-muted hover:text-text-primary"
+                  onClick={() => { setSearch(""); input.current?.focus(); }}>
+                  <X size={16} aria-hidden />
+                </button>
+              )}
+            </div>
+            {summary?.(results.length)}
+          </>
+        }
+      >
+        <div role="listbox" id={listId} aria-label={title} className={models ? "-mx-2 scroll-mt-2" : "scroll-mt-4"}>
+          {children(results, (index) => ({
+            role: "option",
+            id: `${listId}-${index}`,
+            "data-active": index === active,
+            onClick: () => choose(results[index]),
+          }))}
+        </div>
+        {!results.length && (
+          <div role="status" className="flex flex-col items-center gap-2 py-12 text-center">
+            <SearchX size={26} aria-hidden className="mb-1 text-text-muted" />
+            <p className="text-sm font-semibold">{t(models ? "catalog.noModelsFound" : "catalog.noProvidersFound")}</p>
+            <p className="text-xs text-text-muted">{t(models ? "catalog.tryModel" : "catalog.tryAnother")}</p>
+          </div>
+        )}
+      </Modal>
+    </>
+  );
+}

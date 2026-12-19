@@ -98,6 +98,29 @@ def test_load_config_reports_invalid_compaction_config(workspace_tmp_dir: Path) 
         load_config(str(config_path))
 
 
+def test_config_fallback_preserves_offline_catalog(workspace_tmp_dir: Path) -> None:
+    path = workspace_tmp_dir / "offline.yaml"
+    path.write_text(
+        "graph_recursion_limit: 0\n"
+        "model_catalog:\n  auto_update: false\n  cache_dir: custom-catalog\n",
+        encoding="utf-8",
+    )
+    settings = load_config(str(path))
+    assert settings.graph_recursion_limit == Config().graph_recursion_limit
+    assert not settings.model_catalog.auto_update
+    assert settings.model_catalog.cache_dir == Path("custom-catalog")
+
+
+def test_invalid_catalog_is_not_silently_enabled(workspace_tmp_dir: Path) -> None:
+    path = workspace_tmp_dir / "invalid-catalog.yaml"
+    path.write_text(
+        "graph_recursion_limit: 0\nmodel_catalog:\n  auto_update: invalid\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValidationError, match="auto_update"):
+        load_config(str(path))
+
+
 def test_config_validation_rejects_mixed_database_fields() -> None:
     wrong_config = {
         "database": {

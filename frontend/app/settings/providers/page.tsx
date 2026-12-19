@@ -2,10 +2,13 @@ import { FileText, Image } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { modelProvidersApi } from "@/app/lib/api/model-providers";
+import { modelCatalogApi } from "@/app/lib/api/model-catalog";
 import { modelSelectionsApi } from "@/app/lib/api/model-selections";
 import { useAsyncData } from "@/app/hooks/use-async-data";
 import { useToast } from "@/app/components/ui/toast";
 import ProviderForm from "@/app/components/settings/provider-form";
+import ProviderIcon from "@/app/components/settings/provider-icon";
+import { providerIconId } from "@/app/lib/provider-preset";
 import SelectionForm from "@/app/components/settings/selection-form";
 import FormDrawer from "@/app/components/ui/form-drawer";
 import ConfirmDialog from "@/app/components/ui/confirm-dialog";
@@ -42,6 +45,7 @@ export default function ProvidersPage() {
     },
   );
   const { addToast } = useToast();
+  const { data: catalog } = useAsyncData(modelCatalogApi.read);
   const providers = data?.providers ?? EMPTY_PROVIDERS;
   const selections = data?.selections ?? EMPTY_SELECTIONS;
 
@@ -167,6 +171,7 @@ export default function ProvidersPage() {
           await modelSelectionsApi.create(formData as ModelSelectionCreate);
           addToast(t("settings.selectionCreated"), "success");
         }
+        if (formData.provider_name) setSelectedProviderName(formData.provider_name);
         setSelectionDrawerOpen(false);
         refetch();
       } catch (err: unknown) {
@@ -283,6 +288,7 @@ export default function ProvidersPage() {
                 <ProviderListItem
                   key={provider.name}
                   provider={provider}
+                  iconId={providerIconId(provider, catalog)}
                   modelCount={
                     selectionsByProvider.get(provider.name)?.length ?? 0
                   }
@@ -297,6 +303,7 @@ export default function ProvidersPage() {
           {selectedProvider ? (
             <ProviderModelsPanel
               provider={selectedProvider}
+              iconId={providerIconId(selectedProvider, catalog)}
               selections={selectedProviderSelections}
               deletingSelection={deletingSelection}
               onAddModel={() => handleSelectionCreate(selectedProvider.name)}
@@ -320,6 +327,7 @@ export default function ProvidersPage() {
         onClose={() => setProviderDrawerOpen(false)}
       >
         <ProviderForm
+          catalog={catalog}
           initial={editingProvider ?? undefined}
           onSubmit={handleProviderSubmit}
           onCancel={() => setProviderDrawerOpen(false)}
@@ -355,6 +363,7 @@ export default function ProvidersPage() {
         }
       >
         <SelectionForm
+          catalog={catalog}
           id={selectionFormId}
           initial={editingSelection ?? undefined}
           providers={providers}
@@ -387,7 +396,7 @@ export default function ProvidersPage() {
         open={!!confirmSelectionDelete}
         title={t("settings.deleteSelectionTitle")}
         message={t("settings.deleteSelectionMessage", {
-          name: `${confirmSelectionDelete?.provider.name} / ${confirmSelectionDelete?.model_name}`,
+          name: confirmSelectionDelete && selectionDescription(confirmSelectionDelete),
         })}
         confirmLabel={t("settings.delete")}
         variant="danger"
@@ -399,8 +408,14 @@ export default function ProvidersPage() {
   );
 }
 
-function ProviderListItem({ provider, modelCount, selected, highlight, onSelect }: {
+function selectionDescription({ provider, model_name, display_name }: ModelSelectionResponse) {
+  const label = display_name && display_name !== model_name ? `${display_name} · ${model_name}` : model_name;
+  return `${provider.name} / ${label}`;
+}
+
+function ProviderListItem({ provider, iconId, modelCount, selected, highlight, onSelect }: {
   provider: ModelProviderResponse;
+  iconId: string;
   modelCount: number;
   selected: boolean;
   highlight: boolean;
@@ -409,8 +424,13 @@ function ProviderListItem({ provider, modelCount, selected, highlight, onSelect 
   const { t } = useTranslation();
   return <button type="button" onClick={onSelect} aria-pressed={selected}
     className={`provider-list-row ${selected ? "is-selected" : ""} ${highlight ? "ring-2 ring-primary-500" : ""}`}>
-    <span className="block truncate text-sm font-semibold">{provider.name}</span>
-    <span className="mt-1 block text-sm text-text-secondary">{provider.provider}</span>
+    <span className="flex items-center gap-3">
+      <ProviderIcon id={iconId} size={22} />
+      <span className="min-w-0">
+        <span className="block truncate text-sm font-semibold">{provider.name}</span>
+        <span className="mt-1 block text-xs text-text-secondary">{provider.provider}</span>
+      </span>
+    </span>
     <span className="mt-3 flex flex-wrap items-center gap-2 text-xs text-text-muted">
       <span className={`h-1.5 w-1.5 rounded-full ${provider.has_api_key ? "bg-success-text" : "bg-warning-text"}`} />
       {t(provider.has_api_key ? "settings.configuredKey" : "settings.unconfiguredKey")}
@@ -419,8 +439,9 @@ function ProviderListItem({ provider, modelCount, selected, highlight, onSelect 
   </button>;
 }
 
-function ProviderModelsPanel({ provider, selections, deletingSelection, onAddModel, onEditProvider, onDeleteProvider, onEditSelection, onDeleteSelection }: {
+function ProviderModelsPanel({ provider, iconId, selections, deletingSelection, onAddModel, onEditProvider, onDeleteProvider, onEditSelection, onDeleteSelection }: {
   provider: ModelProviderResponse;
+  iconId: string;
   selections: ModelSelectionResponse[];
   deletingSelection: number | null;
   onAddModel: () => void;
@@ -431,10 +452,13 @@ function ProviderModelsPanel({ provider, selections, deletingSelection, onAddMod
 }) {
   const { t } = useTranslation();
   return <section className="provider-model-panel">
-    <header className="flex flex-wrap items-start justify-between gap-4">
-      <div className="min-w-0 flex-1">
-        <h2 className="truncate text-xl font-semibold">{provider.name}</h2>
-        <p className="mt-1 text-sm text-text-secondary">{provider.provider}</p>
+    <header className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex min-w-0 grow basis-44 items-center gap-3">
+        <ProviderIcon id={iconId} size={28} />
+        <div className="min-w-0">
+          <h2 className="wrap-anywhere text-xl font-semibold">{provider.name}</h2>
+          <p className="mt-1 text-sm text-text-secondary">{provider.provider}</p>
+        </div>
       </div>
       <div className="flex flex-wrap gap-1">
         <Button variant="secondary" size="sm" onClick={() => onEditProvider(provider)}>{t("settings.editProvider")}</Button>
@@ -446,12 +470,20 @@ function ProviderModelsPanel({ provider, selections, deletingSelection, onAddMod
     <div className="mt-6">
       <h3 className="mb-4 text-sm font-semibold">{t("settings.modelSelections")} <span className="ml-2 font-normal text-text-muted">{t("settings.modelCount", { count: selections.length })}</span></h3>
       {selections.length === 0 ? <div className="border-y border-border-default py-8 text-center text-sm text-text-muted">{t("settings.noProviderModels")}</div> : <div className="model-table">
-        <div className="model-table-head" aria-hidden="true"><span>{t("settings.modelName")}</span><span>{t("settings.imageInput")}</span><span>{t("settings.thinking")}</span><span /></div>
+        <div className="model-table-head" aria-hidden="true"><span>{t("catalog.modelId")}</span><span>{t("settings.imageInput")}</span><span>{t("settings.thinking")}</span><span /></div>
         {selections.map((selection) => {
           const thinking = selection.thinking?.value;
           const thinkingLabel = thinking === null || thinking === undefined ? t("settings.providerDefault") : typeof thinking === "number" ? formatLocaleNumber(thinking) : t(`settings.thinkingValue_${thinking}`);
           return <div key={selection.id} className="model-table-row">
-            <h4 className="model-name min-w-0 break-words text-sm font-medium">{selection.model_name}{!selection.provider.has_api_key && <Badge className="ml-2" variant="warning" size="sm">{t("settings.missingKey")}</Badge>}</h4>
+            <div className="model-name min-w-0 wrap-anywhere">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <h4 className="min-w-0 text-sm font-medium">{selection.model_name}</h4>
+                {!selection.provider.has_api_key && <Badge variant="warning" size="sm">{t("settings.missingKey")}</Badge>}
+              </div>
+              {selection.display_name && selection.display_name !== selection.model_name && (
+                <p className="mt-1 text-xs text-text-secondary">{selection.display_name}</p>
+              )}
+            </div>
             <div className="model-capability flex items-center gap-2 text-xs text-text-secondary"><ModelCapabilityIcon supportsImage={selection.supports_image_input} /><span>{t(selection.supports_image_input ? "settings.imageSupported" : "settings.textOnly")}</span></div>
             <p className="model-thinking text-xs text-text-secondary">{thinkingLabel}</p>
             <div className="model-actions flex items-center gap-1"><Button variant="ghost" size="sm" onClick={() => onEditSelection(selection)}>{t("common.edit")}</Button><Button variant="ghost" size="sm" disabled={deletingSelection === selection.id} onClick={() => onDeleteSelection(selection)} className="text-error-text">{t(deletingSelection === selection.id ? "settings.deleting" : "common.delete")}</Button></div>

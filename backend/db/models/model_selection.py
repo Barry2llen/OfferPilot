@@ -42,6 +42,7 @@ class ModelSelectionORM(Base):
         nullable=False,
     )
     model_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    display_name: Mapped[str | None] = mapped_column(String(255))
     supports_image_input: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

@@ -91,10 +91,33 @@ in `LD_LIBRARY_PATH`; Electron and system libraries retain their environment.
 Updating compatibility libraries requires updating the pinned version/hash and
 running both Ubuntu verification jobs.
 
-The frozen backend supports `--self-check`: PDF rendering, a DOCX round trip to
-PNG and initialization of the bundled OCR models. It does not start HTTP, read
+The frozen backend supports `--self-check` for PDF rendering, a DOCX round trip to
+PNG, initialization of the bundled OCR models and validation of the bundled
+Models.dev snapshot and license. It does not start HTTP, read
 model credentials or make external model calls. Exit 0 means all checks pass;
 nonzero means a dependency or render failed. JSON results are printed to stdout.
+
+The backend ships `_internal/model_catalog/models.dev.json` and its MIT
+`LICENSE` in the PyInstaller directory. Staging checks for both files.
+The writable catalog cache defaults to `~/.offerpilot/data/model-catalog`
+or `data/model-catalog` under `OFFER_PILOT_RUNTIME_DIR`. Set
+`model_catalog.auto_update: false` in the runtime YAML (nested under
+`model_catalog`) to disable daily network checks. **Settings → Advanced → Update catalog** still
+works on demand. The backend saves each connection's preferred catalog in
+the nullable `catalog_provider_id` column and preserves custom addresses and IDs.
+Built-in endpoints use their own catalog for the **Model ID** dropdown
+and searchable comparison dialog. Both show newer releases first. For older
+caches the backend looks up release dates in the bundled snapshot until the
+next full catalog refresh. Custom gateways can switch catalogs.
+The backend resolves `builtin_provider_id` using the same endpoint rules
+as generation, including environment overrides. Changing the address or
+protocol in the editor requires replacing or clearing a saved key. Changing
+only the search catalog preserves the key. Proxy initialization failures
+leave the local catalog available and background updates retry in one hour.
+Startup adds the nullable `tb_model_selection.display_name` column to existing
+databases. Model pickers fall back to the saved ID for blank labels.
+Provider requests and capacity lookup always use the original ID.
+See the [catalog guide](../backend/docs/model-catalog.md) for offline recovery.
 
 Model API protocol, thinking defaults, and advanced request parameters are saved
 in the backend's model configuration database. Existing desktop databases are

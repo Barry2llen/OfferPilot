@@ -1,5 +1,6 @@
 import { Check, ChevronDown } from "lucide-react";
 import {
+  Fragment,
   useEffect,
   useId,
   useRef,
@@ -14,6 +15,8 @@ export interface SelectOption<T extends string = string> {
   value: T;
   label: string;
   description?: string;
+  icon?: ReactNode;
+  group?: string;
 }
 
 export interface SelectProps<T extends string = string> {
@@ -72,6 +75,7 @@ export default function Select<T extends string = string>({
 
   const selectedIndex = options.findIndex((option) => option.value === value);
   const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined;
+  const leadingIcon = icon ?? selected?.icon;
   const optionId = (index: number) => `${baseId}-option-${index}`;
 
   const close = (restoreFocus = false) => {
@@ -171,7 +175,7 @@ export default function Select<T extends string = string>({
         }}
         className={`${selectTriggerClassName(size, variant)} w-full ${triggerClassName}`}
       >
-        {icon && <span className="flex shrink-0 items-center text-text-muted">{icon}</span>}
+        {leadingIcon && <span className="flex shrink-0 items-center text-text-muted">{leadingIcon}</span>}
         <span className="min-w-0 flex-1 truncate">
           {renderValue ? renderValue(selected) : selected?.label ?? placeholder ?? ""}
         </span>
@@ -196,31 +200,38 @@ export default function Select<T extends string = string>({
           {options.map((option, index) => {
             const isSelected = index === selectedIndex;
             return (
-              <li
-                key={option.value}
-                id={optionId(index)}
-                role="option"
-                aria-selected={isSelected}
-                onPointerMove={() => setActive(index)}
-                onClick={() => commit(index)}
-                className={`flex cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2 text-sm transition-colors ${
-                  index === active ? "bg-surface-secondary" : ""
-                } ${isSelected ? "font-medium text-text-primary" : "text-text-secondary"}`}
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{option.label}</span>
-                  {option.description && (
-                    <span className="block truncate text-xs font-normal text-text-muted">
-                      {option.description}
-                    </span>
-                  )}
-                </span>
-                <Check
-                  aria-hidden="true"
-                  size={15}
-                  className={`shrink-0 ${isSelected ? "opacity-100" : "opacity-0"}`}
-                />
-              </li>
+              <Fragment key={option.value}>
+                {option.group && option.group !== options[index - 1]?.group && (
+                  <li role="presentation" className="px-2.5 py-2 text-xs font-medium text-text-muted not-first:mt-1 not-first:border-t not-first:border-border-light">
+                    {option.group}
+                  </li>
+                )}
+                <li
+                  id={optionId(index)}
+                  role="option"
+                  aria-selected={isSelected}
+                  onPointerMove={() => setActive(index)}
+                  onClick={() => commit(index)}
+                  className={`flex cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2 text-sm transition-colors ${
+                    index === active ? "bg-surface-secondary" : ""
+                  } ${isSelected ? "font-medium text-text-primary" : "text-text-secondary"}`}
+                >
+                  {option.icon}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{option.label}</span>
+                    {option.description && (
+                      <span className="block truncate text-xs font-normal text-text-muted">
+                        {option.description}
+                      </span>
+                    )}
+                  </span>
+                  <Check
+                    aria-hidden="true"
+                    size={15}
+                    className={`shrink-0 ${isSelected ? "opacity-100" : "opacity-0"}`}
+                  />
+                </li>
+              </Fragment>
             );
           })}
         </ul>
