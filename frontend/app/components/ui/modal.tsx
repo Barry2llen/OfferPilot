@@ -34,14 +34,17 @@ export interface ModalProps {
   onAfterClose?: () => void;
   children: ReactNode;
   drawer?: boolean;
+  wide?: boolean;
   busy?: boolean;
   /** Fixed area under the heading, e.g. a search field that should not scroll away. */
   toolbar?: ReactNode;
+  /** Optional sizing for scrollable content, e.g. a filtered picker. */
+  contentClassName?: string;
   /** Fixed action bar pinned to the bottom of the surface. */
   footer?: ReactNode;
 }
 
-export default function Modal({ open, title, onClose, onAfterClose, children, drawer = false, busy = false, toolbar, footer }: ModalProps) {
+export default function Modal({ open, title, onClose, onAfterClose, children, drawer = false, wide = false, busy = false, toolbar, contentClassName, footer }: ModalProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const { t } = useTranslation();
@@ -58,7 +61,7 @@ export default function Modal({ open, title, onClose, onAfterClose, children, dr
     }
   }, [open]);
   return createPortal(
-    <dialog ref={ref} tabIndex={-1} onKeyDown={trapFocus} aria-labelledby={titleId} className={`op-modal ${drawer ? "op-drawer" : ""}`}
+    <dialog ref={ref} tabIndex={-1} onKeyDown={trapFocus} aria-labelledby={titleId} className={`op-modal ${drawer ? "op-drawer" : wide ? "op-modal-wide" : ""}`}
       onClose={(event) => { if (event.target === event.currentTarget) onAfterClose?.(); }}
       onCancel={(e) => { e.preventDefault(); e.stopPropagation(); if (!busy) onClose(); }}
       onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
@@ -67,7 +70,7 @@ export default function Modal({ open, title, onClose, onAfterClose, children, dr
           <button type="button" className="icon-button" disabled={busy} aria-label={t("common.close")} onClick={onClose}><X size={20} /></button>
         </header>
         {toolbar && <div className="modal-toolbar">{toolbar}</div>}
-        <div className="modal-content"><AnimatePresence initial={false}>{open && <motion.div key="content" exit={{ opacity: 0 }} transition={{ duration: 0.22 }}>{children}</motion.div>}</AnimatePresence></div>
+        <div className={`modal-content ${contentClassName ?? ""}`}><AnimatePresence initial={false}>{open && <motion.div key="content" exit={{ opacity: 0 }} transition={{ duration: 0.22 }}>{children}</motion.div>}</AnimatePresence></div>
         {footer && <footer className="modal-footer">{footer}</footer>}
       </div>
       {/* The modal sits in the top layer, so the window buttons are repeated here to stay reachable. */}

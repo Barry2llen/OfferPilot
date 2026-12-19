@@ -4,10 +4,15 @@ import { useTranslation } from "react-i18next";
 import Select from "@/app/components/ui/select";
 import ThinkingControl from "@/app/components/settings/thinking-control";
 import ModelCapacityFields from "./model-capacity-fields";
+import ModelIdField, { ModelReference } from "./model-id-field";
+import { CatalogSelect } from "./model-catalog";
+import ProviderIcon from "./provider-icon";
+import { findBuiltInProvider, findProviderPreset } from "@/app/lib/provider-preset";
 import { defaultThinkingType } from "@/app/lib/thinking";
 import { modelProvidersApi } from "@/app/lib/api/model-providers";
 import { capacityOverrideKeys, maxCapacityOverride } from "@/app/lib/api/model-selections";
 import type {
+  ModelCatalog,
   ModelSelectionCreate,
   ModelSelectionResponse,
   ModelProviderResponse,
@@ -19,6 +24,7 @@ import type {
 } from "@/app/lib/api/types";
 
 interface SelectionFormProps {
+  catalog?: ModelCatalog | null;
   id: string;
   initial?: ModelSelectionResponse;
   providers?: ModelProviderResponse[];
@@ -30,6 +36,7 @@ interface SelectionFormProps {
 }
 
 export default function SelectionForm({
+  catalog,
   id,
   initial,
   providers: providedProviders,
@@ -43,7 +50,10 @@ export default function SelectionForm({
   const [providerName, setProviderName] = useState(
     initial?.provider.name || defaultProviderName || ""
   );
-  const [modelName, setModelName] = useState(initial?.model_name || "");
+  const [model, setModel] = useState({ id: initial?.model_name ?? "", fromCatalog: false });
+  const modelName = model.id;
+  const [displayName, setDisplayName] = useState(initial?.display_name ?? "");
+  const [browseId, setBrowseId] = useState<string>();
   const [supportsImage, setSupportsImage] = useState(
     initial?.supports_image_input || false
   );
@@ -62,7 +72,13 @@ export default function SelectionForm({
   >([]);
 
   const providers = providedProviders ?? fetchedProviders;
-  const selectedProvider = providers.find((provider) => provider.name === providerName)?.provider ?? initial?.provider.provider ?? "";
+  const connection = providers.find((provider) => provider.name === providerName) ?? initial?.provider;
+  const selectedProvider = connection?.provider ?? "";
+  const builtIn = connection && findBuiltInProvider(connection, catalog);
+  const catalogId = builtIn?.id ?? browseId ?? connection?.catalog_provider_id ?? "";
+  const directory = catalog?.providers.find((item) => item.id === catalogId);
+  const allowCatalogSelection = catalog?.version && connection && !builtIn;
+  const selectedModel = directory?.models.find((model) => model.id === modelName);
   const thinkingValue = thinking ?? { type: defaultThinkingType(selectedProvider), value: null };
   const matchesModel = (item: ModelSelectionResponse) => (
     item.provider.name === providerName && item.model_name === modelName
@@ -144,6 +160,7 @@ export default function SelectionForm({
     await onSubmit({
       provider_name: providerName,
       model_name: modelName,
+      display_name: displayName.trim() || null,
       supports_image_input: supportsImage,
       api_mode: apiMode,
       thinking: thinking === null || thinking.value === null ? null : thinking,
@@ -155,14 +172,20 @@ export default function SelectionForm({
   return (
     <form id={id} onSubmit={handleSubmit} className="@container space-y-4">
       <div className="grid gap-3 @min-[26rem]:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <div>
+        <div className={allowCatalogSelection ? "min-w-0" : "col-span-full min-w-0"}>
           <label htmlFor={providerId} className="mb-1.5 block text-sm font-medium">{t("settings.modelProvider")}</label>
           <Select
             id={providerId}
             disabled={submitting}
             value={providerName}
             onChange={(value) => {
+              const next = providers.find((item) => item.name === value);
+              const target = next && findBuiltInProvider(next, catalog);
+              if (model.fromCatalog && target && !target.models.some((item) => item.id === model.id)) {
+                setModel({ id: "", fromCatalog: false });
+              }
               setProviderName(value);
+              setBrowseId(undefined);
               setProviderRequired(false);
               setThinking(null);
               setApiMode("auto");
@@ -174,6 +197,7 @@ export default function SelectionForm({
             options={providers.map((provider) => ({
               value: provider.name,
               label: provider.name,
+              icon: <ProviderIcon id={findProviderPreset(provider, catalog)?.id ?? provider.provider} size={16} />,
               description: `${provider.provider} · ${provider.has_api_key ? t("settings.providerConfigured") : t("settings.providerNotConfigured")}`,
             }))}
           />
@@ -183,24 +207,45 @@ export default function SelectionForm({
             <p role="alert" className="mt-1 text-xs text-error-text">{t("settings.chooseProvider")}</p>
           )}
         </div>
-        <div>
-          <label htmlFor={modelId} className="mb-1.5 block text-sm font-medium">{t("settings.modelName")}</label>
-          <input
+        {allowCatalogSelection && (
+          <div className="min-w-0">
+            <div className="mb-1.5 text-sm font-medium">{t("catalog.browse")}</div>
+            <CatalogSelect catalog={catalog} value={catalogId} onChange={setBrowseId}
+              disabled={submitting} mode="browse" />
+          </div>
+        )}
+        <div className="col-span-full min-w-0">
+          <ModelIdField
+            key={`${providerName}:${catalogId}`}
+            directory={directory}
             id={modelId}
-            type="text"
-            disabled={submitting}
-            spellCheck={false}
             value={modelName}
-            onChange={(event) => {
-              setModelName(event.target.value);
-              clearCapacityDraft();
+            disabled={submitting}
+            onChange={(value, source) => {
+              setModel({ id: value, fromCatalog: source === "catalog" });
+              if (value !== modelName) clearCapacityDraft();
             }}
-            placeholder={t("settings.modelNamePlaceholder")}
-            required
-            className="h-10 w-full rounded-lg border border-border-default bg-surface-primary px-3 text-sm"
+          />
+        </div>
+        <div className="col-span-full min-w-0">
+          <div className="mb-1.5 flex items-baseline gap-1.5 text-sm">
+            <label htmlFor={`${id}-display-name`} className="font-medium">{t("settings.displayName")}</label>
+            <span className="text-xs text-text-muted">{t("common.optional")}</span>
+          </div>
+          <input
+            id={`${id}-display-name`}
+            type="text"
+            autoComplete="off"
+            maxLength={255}
+            value={displayName}
+            disabled={submitting}
+            onChange={(event) => setDisplayName(event.target.value)}
+            placeholder={t("settings.displayNamePlaceholder")}
+            className="h-10 w-full rounded-lg border border-border-default bg-surface-primary px-3 text-sm disabled:opacity-50"
           />
         </div>
       </div>
+      {selectedModel && <ModelReference model={selectedModel} />}
 
       <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-border-default px-3.5 py-2.5 has-disabled:cursor-default has-disabled:opacity-60">
         <Image aria-hidden="true" size={17} className="shrink-0 text-text-muted" />

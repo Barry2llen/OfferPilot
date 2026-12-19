@@ -66,6 +66,69 @@ def test_model_provider_api_crud_and_api_key_masking(
     assert missing.status_code == 404
 
 
+def test_catalog_preferences_leave_connection_and_models_intact(
+    temporary_app_config: Config,
+) -> None:
+    from db.repositories import ModelSelectionRepository
+    from services.model_selection_service import ModelSelectionService
+    from utils.model_connection import resolve_model_connection
+
+    app = create_app(temporary_app_config)
+    path = "/model-providers/gateway"
+    url = "https://gateway.example/v1"
+    with TestClient(app) as client:
+        result = client.post(
+            "/model-providers",
+            json={
+                "name": "gateway",
+                "provider": "OpenAI Compatible",
+                "api_key": "dummy-token",
+                "catalog_provider_id": "alibaba-cn",
+            },
+        )
+        assert result.json()["catalog_provider_id"] == "alibaba-cn"
+        assert (
+            client.put(path, json={"base_url": url}).json()["catalog_provider_id"]
+            == "alibaba-cn"
+        )
+        saved = client.post(
+            "/model-selections",
+            json={"provider_name": "gateway", "model_name": "Team/Chat:test"},
+        )
+        assert saved.json()["provider"]["catalog_provider_id"] == "alibaba-cn"
+        assert (
+            client.put(path, json={"catalog_provider_id": "bad-id"}).status_code == 422
+        )
+        assert (
+            client.put(path, json={"catalog_provider_id": "openrouter"}).status_code
+            == 200
+        )
+        item = client.get("/model-selections").json()[0]
+        assert item["provider"]["catalog_provider_id"] == "openrouter"
+        assert "dummy-token" not in json.dumps(item)
+        assert item["model_name"] == "Team/Chat:test"
+    with TestClient(create_app(temporary_app_config)) as client:
+        assert client.get(path).json()["catalog_provider_id"] == "openrouter"
+        result = client.put(path, json={"catalog_provider_id": None})
+        assert result.json() == {
+            "provider": "OpenAI Compatible",
+            "name": "gateway",
+            "has_api_key": True,
+            "base_url": url,
+        }
+        assert (
+            "catalog_provider_id"
+            not in client.get("/model-selections").json()[0]["provider"]
+        )
+        with client.app.state.database.session_scope() as session:
+            selection = ModelSelectionService(
+                ModelSelectionRepository(session)
+            ).get_by_id(item["id"])
+            assert selection and selection.model_name == "Team/Chat:test"
+            connection = resolve_model_connection(selection)
+            assert (connection.base_url, connection.api_key) == (url, "dummy-token")
+
+
 def test_model_selection_api_crud_and_provider_reference_conflict(
     temporary_app_config: Config,
 ) -> None:
@@ -129,6 +192,37 @@ def test_model_selection_api_crud_and_provider_reference_conflict(
     assert deleted.status_code == 204
     assert provider_deleted.status_code == 204
     assert missing_provider.status_code == 404
+
+
+def test_model_display_name_is_independent_of_the_provider_model_id(
+    temporary_app_config: Config,
+) -> None:
+    identity = {"provider_name": "default", "model_name": "Team/GPT:Free"}
+    with TestClient(create_app(temporary_app_config)) as client:
+        client.post("/model-providers", json={"provider": "OpenAI", "name": "default"})
+        created = client.post(
+            "/model-selections", json={**identity, "display_name": "  写作助手  "}
+        ).json()
+        assert created["display_name"] == "写作助手"
+        path = f"/model-selections/{created['id']}"
+        duplicate = client.post(
+            "/model-selections", json={**identity, "display_name": "Another label"}
+        )
+        assert duplicate.status_code == 409
+
+    with TestClient(create_app(temporary_app_config)) as client:
+        assert client.get("/model-selections").json()[0]["display_name"] == "写作助手"
+        assert client.put(path, json=identity).json()["display_name"] == "写作助手"
+        for clear in (None, "   "):
+            renamed = client.put(path, json={"display_name": "Editor"}).json()
+            assert renamed["model_name"] == "Team/GPT:Free"
+            assert client.get(path).json()["display_name"] == "Editor"
+            assert (
+                client.put(path, json={"display_name": clear}).json()["display_name"]
+                is None
+            )
+        assert client.put(path, json={"display_name": "a" * 256}).status_code == 422
+        assert client.get(path).json()["model_name"] == "Team/GPT:Free"
 
 
 def test_model_selection_api_returns_resolved_context_window(
@@ -279,6 +373,8 @@ def test_model_config_openapi_metadata(temporary_app_config: Config) -> None:
         "properties"
     ]
     assert selection_properties["context_window_tokens"]["deprecated"] is True
+    assert "model ID" in selection_properties["model_name"]["description"]
+    assert "UI label" in selection_properties["display_name"]["description"]
     assert selection_properties["capacity"]["$ref"].endswith("/ModelCapacityResponse")
     assert "/model-selections/{selection_id}/capacity/refresh" in payload["paths"]
     assert "ModelProviderResponse" in payload["components"]["schemas"]
@@ -297,6 +393,8 @@ def test_model_config_openapi_metadata(temporary_app_config: Config) -> None:
         assert "null" in operation["description"]
     for name in ("ModelSelectionCreate", "ModelSelectionUpdate"):
         properties = payload["components"]["schemas"][name]["properties"]
+        assert "model ID" in properties["model_name"]["description"]
+        assert "omit" in properties["display_name"]["description"]
         assert "camelCase" in properties["extra_params"]["description"]
         assert (
             "chat_completions_output_limit_field"

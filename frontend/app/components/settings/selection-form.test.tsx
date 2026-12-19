@@ -30,7 +30,7 @@ function renderForm(provider: string, initial?: ModelSelectionResponse, options?
     </>,
   );
   if (!initial) {
-    fireEvent.change(screen.getByPlaceholderText(i18n.t("settings.modelNamePlaceholder")), {
+    fireEvent.change(screen.getByPlaceholderText(i18n.t("settings.modelIdPlaceholder")), {
       target: { value: "model" },
     });
   }
@@ -81,6 +81,17 @@ function capacity(values: Partial<ModelCapacity> = {}): ModelCapacity {
 
 describe.each(["en-US", "zh-CN"])("capacity settings in %s", (locale) => {
   beforeEach(async () => { await i18n.changeLanguage(locale); });
+
+  it("edits and clears a display name independently of the model ID", async () => {
+    const initial = { ...selection("OpenAI"), display_name: "Writer", model_name: "Team/Chat:Free" };
+    const { submit } = renderForm("OpenAI", initial);
+    const label = screen.getByRole<HTMLInputElement>("textbox", { name: i18n.t("settings.displayName") });
+    expect(label.value).toBe("Writer");
+    fireEvent.change(label, { target: { value: " Editor " } });
+    expect(await submit()).toMatchObject({ display_name: "Editor", model_name: initial.model_name });
+    fireEvent.change(label, { target: { value: "  " } });
+    expect(await submit()).toMatchObject({ display_name: null, model_name: initial.model_name });
+  });
 
   it("explains and submits the Chat Completions limit field for compatible models", async () => {
     const { submit } = renderForm("OpenAI Compatible");
@@ -151,7 +162,7 @@ describe.each(["en-US", "zh-CN"])("capacity settings in %s", (locale) => {
     const saved = await submit();
     expect(saved.max_input_tokens_override).toBe(73_000);
     expect(saved.context_window_tokens_override).toBeUndefined();
-    fireEvent.change(screen.getByRole("textbox", { name: i18n.t("settings.modelName") }), { target: { value: "unsaved" } });
+    fireEvent.change(screen.getByRole("textbox", { name: i18n.t("catalog.modelId") }), { target: { value: "unsaved" } });
     expect(screen.queryByText("66,000")).toBeNull();
     expect(screen.getByText(i18n.t("settings.capacityAfterSave"))).toBeTruthy();
     expect((await submit()).max_input_tokens_override).toBeUndefined();

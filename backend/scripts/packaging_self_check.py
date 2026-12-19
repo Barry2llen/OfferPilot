@@ -49,11 +49,20 @@ def check_ocr() -> None:
     RapidOCR()
 
 
+def check_catalog() -> None:
+    from services.catalog_snapshot import BUNDLED, CatalogSnapshot
+
+    CatalogSnapshot.read(BUNDLED)
+    if not BUNDLED.with_name("LICENSE").is_file():
+        raise RuntimeError("Missing Models.dev license.")
+
+
 def run_self_check() -> int:
     checks: dict[str, Callable[[], None]] = {
         "pdf": check_pdf,
         "docx": check_docx,
         "ocr": check_ocr,
+        "catalog": check_catalog,
     }
     results: dict[str, dict[str, object]] = {}
     original_directory = Path.cwd()

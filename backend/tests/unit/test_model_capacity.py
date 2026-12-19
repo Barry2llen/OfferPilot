@@ -473,7 +473,14 @@ def test_anthropic_cache_survives_restart_expires_and_invalidates(
         a_url, b_url = f"/model-selections/{a['id']}", f"/model-selections/{b['id']}"
 
     with TestClient(create_app(config)) as client:
+        changed_catalog = client.put(
+            "/model-providers/a", json={"catalog_provider_id": "anthropic"}
+        )
+        assert changed_catalog.status_code == 200
         assert client.get(a_url).json()["capacity"] == a["capacity"]
+        renamed = client.put(a_url, json={"display_name": "Reader"}).json()
+        assert renamed["display_name"] == "Reader"
+        assert renamed["capacity"] == a["capacity"]
         assert len(client.get("/model-selections").json()) == 2
         changed_generation = client.put(
             b_url,

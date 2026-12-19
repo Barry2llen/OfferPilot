@@ -155,6 +155,19 @@ class ChatRunsConfig(BaseModel):
     terminal_retention_seconds: float = Field(default=1800, gt=0)
 
 
+class ModelCatalogConfig(BaseModel, frozen=True):
+    auto_update: bool = Field(
+        default=True,
+        description="Check Models.dev daily in the background. Manual updates are always available.",
+        examples=[True],
+    )
+    cache_dir: Path = Field(
+        default=Path("data/model-catalog"),
+        description="Writable directory for the current and previous model snapshots.",
+        examples=["./data/model-catalog"],
+    )
+
+
 class Config(BaseModel, frozen=True):
     """Configuration for the application."""
 
@@ -162,6 +175,7 @@ class Config(BaseModel, frozen=True):
     web_search: WebSearchConfig = Field(default_factory=WebSearchConfig)
     cors: CorsConfig = Field(default_factory=CorsConfig)
     chat_runs: ChatRunsConfig = Field(default_factory=ChatRunsConfig)
+    model_catalog: ModelCatalogConfig = Field(default_factory=ModelCatalogConfig)
     context_compaction: ContextCompactionConfig = Field(
         default_factory=ContextCompactionConfig
     )
@@ -222,7 +236,10 @@ def load_config(config_path: str = "config.yaml") -> Config:
     try:
         return Config(**_normalize_config_data(config_data))
     except ValidationError as error:
-        if any(item["loc"][:1] == ("context_compaction",) for item in error.errors()):
+        if any(
+            item["loc"][:1] in {("context_compaction",), ("model_catalog",)}
+            for item in error.errors()
+        ):
             raise
         logger.error(f"Error loading config: {error}")
         return Config()
@@ -238,6 +255,7 @@ __all__ = [
     "Config",
     "ContextCompactionConfig",
     "CorsConfig",
+    "ModelCatalogConfig",
     "load_config",
     "reload_config",
 ]

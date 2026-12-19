@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/app/components/ui/toast";
 import { contextCompactionSettingsApi as api } from "@/app/lib/api/context-compaction-settings";
 import { modelSelectionsApi } from "@/app/lib/api/model-selections";
+import { modelCatalogApi } from "@/app/lib/api/model-catalog";
 import i18n from "@/app/lib/i18n";
 import AdvancedSettingsPage from "./page";
 
@@ -21,6 +22,22 @@ const settings = {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+it("can update the local catalog even if compaction settings are unavailable", async () => {
+  await i18n.changeLanguage("zh-CN");
+  vi.spyOn(modelSelectionsApi, "list").mockResolvedValue([]);
+  vi.spyOn(api, "get").mockRejectedValue(new Error("Compaction unavailable"));
+  vi.spyOn(modelCatalogApi, "read").mockRejectedValue(new Error("No snapshot"));
+  const refresh = vi.spyOn(modelCatalogApi, "refresh").mockResolvedValue({
+    source: "https://models.dev/api.json", version: "new", origin: "cache",
+    price_unit: "USD/1M tokens", auto_update: true, checked_at: null, fetched_at: null, providers: [],
+  });
+  render(<MemoryRouter><ToastProvider><AdvancedSettingsPage /></ToastProvider></MemoryRouter>);
+  expect(await screen.findByText("Compaction unavailable")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: i18n.t("catalog.refresh") }));
+  expect(await screen.findByText(i18n.t("catalog.cache"))).toBeTruthy();
+  expect(refresh).toHaveBeenCalledTimes(1);
 });
 
 it("patches only the chosen switch and rolls back failed changes", async () => {

@@ -2,6 +2,7 @@ from .base import (
     Config,
     ContextCompactionConfig,
     CorsConfig,
+    ModelCatalogConfig,
     load_config,
     reload_config,
 )
@@ -12,6 +13,7 @@ __all__ = [
     "ContextCompactionConfig",
     "CorsConfig",
     "DatabaseConfig",
+    "ModelCatalogConfig",
     "PostgreSQLDatabaseConfig",
     "SQLiteDatabaseConfig",
     "load_config",

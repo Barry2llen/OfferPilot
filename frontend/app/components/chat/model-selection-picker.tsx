@@ -34,7 +34,7 @@ const providerStyles: Record<string, string> = {
 };
 
 function modelLabel(model: ModelSelectionResponse): string {
-  return `${model.provider.provider} / ${model.model_name}`;
+  return `${model.provider.provider} / ${model.display_name || model.model_name}`;
 }
 
 function providerClass(provider: string): string {
@@ -51,6 +51,7 @@ function groupModels(
         [
           model.provider.provider,
           model.provider.name,
+          model.display_name,
           model.model_name,
         ]
           .join(" ")
@@ -171,7 +172,7 @@ function SelectionList({
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-semibold">
-                      {model.model_name}
+                      {model.display_name || model.model_name}
                     </span>
                     <span
                       className={`block truncate text-xs ${
@@ -179,6 +180,7 @@ function SelectionList({
                       }`}
                     >
                       {model.provider.name}
+                      {model.display_name && model.display_name !== model.model_name && ` · ${model.model_name}`}
                       {model.supports_image_input ? ` · ${t("chat.imageInput")}` : ""}
                     </span>
                   </span>
@@ -298,7 +300,7 @@ export default function ModelSelectionPicker({
           {loading
             ? t("common.loading")
             : selected
-              ? compact ? selected.model_name : modelLabel(selected)
+              ? compact ? selected.display_name || selected.model_name : modelLabel(selected)
               : models.length === 0
                 ? t("chat.noModels")
                 : t("chat.noSelection")}

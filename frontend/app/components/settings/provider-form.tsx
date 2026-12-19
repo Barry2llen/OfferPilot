@@ -1,50 +1,67 @@
+import { ChevronDown } from "lucide-react";
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Button from "@/app/components/ui/button";
-import Select from "@/app/components/ui/select";
+import { customProtocols, findBuiltInProvider, findProviderPreset } from "@/app/lib/provider-preset";
+import { CatalogSelect } from "./model-catalog";
+import ProviderPicker from "./provider-picker";
 import type {
-  Provider,
+  ModelCatalog,
   ModelProviderCreate,
   ModelProviderResponse,
   ModelProviderUpdate,
 } from "@/app/lib/api/types";
 
 interface ProviderFormProps {
+  catalog?: ModelCatalog | null;
   initial?: ModelProviderResponse;
   onSubmit: (data: ModelProviderCreate | ModelProviderUpdate) => Promise<void>;
   onCancel: () => void;
   submitting: boolean;
 }
 
-const providerOptions: { value: Provider; label: string }[] = [
-  { value: "OpenAI", label: "OpenAI" },
-  { value: "Google", label: "Google" },
-  { value: "Anthropic", label: "Anthropic" },
-  { value: "DeepSeek", label: "DeepSeek" },
-  { value: "OpenAI Compatible", label: "OpenAI Compatible" },
-];
-
 export default function ProviderForm({
+  catalog,
   initial,
   onSubmit,
   onCancel,
   submitting,
 }: ProviderFormProps) {
   const { t } = useTranslation();
-  const [provider, setProvider] = useState<Provider>(
-    (initial?.provider as Provider) || "OpenAI"
-  );
+  const [choice, setChoice] = useState<string>();
+  const original = initial && findProviderPreset(initial, catalog);
+  const selected = choice ?? original?.id ?? initial?.provider ?? "";
+  const preset = catalog?.providers.find((entry) => entry.id === selected);
+  const provider = preset?.provider ?? customProtocols.find((protocol) => protocol === selected);
   const [name, setName] = useState(initial?.name || "");
   const [baseUrl, setBaseUrl] = useState(initial?.base_url || "");
+  const builtIn = provider && findBuiltInProvider({ provider, base_url: baseUrl }, catalog);
   const [apiKey, setApiKey] = useState("");
   const [clearKey, setClearKey] = useState(false);
+  const [catalogId, setCatalogId] = useState(initial?.catalog_provider_id ?? "");
+  const providerId = useId();
   const apiKeyHintId = useId();
   const showOpenAIKeyHint = provider === "OpenAI" || provider === "OpenAI Compatible";
 
   const isEdit = !!initial;
+  const switchingService = Boolean(initial?.has_api_key && choice &&
+    (provider !== initial.provider || baseUrl !== (initial.base_url ?? "")));
+  const needsKeyDecision = switchingService && !apiKey && !clearKey;
+
+  const chooseProvider = (value: string) => {
+    const next = catalog?.providers.find((entry) => entry.id === value);
+    setChoice(value);
+    setCatalogId(next?.id ?? "");
+    setApiKey("");
+    setClearKey(false);
+    if (!isEdit && (!name || name === preset?.id)) setName(next?.id ?? "");
+    if (next) setBaseUrl(next.base_url);
+    else if (baseUrl === preset?.base_url) setBaseUrl("");
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!provider || submitting || needsKeyDecision) return;
 
     const data: ModelProviderCreate | ModelProviderUpdate = isEdit
       ? {
@@ -55,6 +72,11 @@ export default function ProviderForm({
           provider,
           name,
         };
+
+    const preferredCatalog = builtIn?.id ?? catalogId;
+    if (preferredCatalog !== (initial?.catalog_provider_id ?? "")) {
+      data.catalog_provider_id = preferredCatalog || null;
+    }
 
     if (!isEdit && baseUrl) {
       data.base_url = baseUrl;
@@ -76,22 +98,21 @@ export default function ProviderForm({
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
       <div>
-        <label className="block text-sm font-medium text-text-primary mb-1.5">
-          {t("settings.providerType")}
+        <label htmlFor={providerId} className="block text-sm font-medium text-text-primary mb-1.5">
+          {t("settings.provider")}
         </label>
-        <Select<Provider>
-          aria-label={t("settings.providerType")}
+        <ProviderPicker
+          id={providerId}
+          catalog={catalog}
           disabled={submitting}
-          value={provider}
-          onChange={setProvider}
-          className="w-full"
-          triggerClassName="h-[42px] rounded-xl px-3.5"
-          options={providerOptions}
+          value={selected}
+          onChange={chooseProvider}
         />
-        {isEdit && (
-          <p className="text-xs text-text-muted mt-1">
-            {t("settings.providerTypeCompatibility")}
-          </p>
+        {preset && (
+          <p className="mt-1.5 text-xs text-text-muted">{t("catalog.presetHelp", { protocol: preset.provider })}</p>
+        )}
+        {initial && provider !== initial.provider && (
+          <p className="mt-1.5 text-xs text-text-muted">{t("settings.providerTypeCompatibility")}</p>
         )}
       </div>
 
@@ -137,7 +158,7 @@ export default function ProviderForm({
         <label className="block text-sm font-medium text-text-primary mb-1.5">
           {t("settings.apiKey")}
           <span className="text-text-muted font-normal ml-1">
-            ({isEdit ? t("settings.apiKeyKeep") : t("settings.apiKeyOptional")})
+            ({isEdit && !switchingService ? t("settings.apiKeyKeep") : t("settings.apiKeyOptional")})
           </span>
         </label>
         <input
@@ -152,7 +173,7 @@ export default function ProviderForm({
               setClearKey(false);
             }
           }}
-          placeholder={isEdit ? t("settings.apiKeyPlaceholder") : t("settings.apiKeyNewPlaceholder")}
+          placeholder={isEdit && !switchingService ? t("settings.apiKeyPlaceholder") : t("settings.apiKeyNewPlaceholder")}
           autoComplete="off"
           className="w-full rounded-xl border border-border-default px-3.5 py-2.5 text-sm bg-surface-primary"
         />
@@ -160,6 +181,9 @@ export default function ProviderForm({
           <p id={apiKeyHintId} className="mt-1 text-xs text-text-muted">
             {t("settings.openaiApiKeyHint")}
           </p>
+        )}
+        {needsKeyDecision && (
+          <p role="status" className="mt-2 text-xs text-warning-text">{t("catalog.switchKey")}</p>
         )}
         {isEdit && (
           <label className="flex items-center gap-2 mt-2 cursor-pointer">
@@ -175,8 +199,23 @@ export default function ProviderForm({
         )}
       </div>
 
+      {isEdit && catalog && !builtIn && (
+        <details className="group rounded-xl border border-border-default px-3.5">
+          <summary className="flex cursor-pointer list-none items-center gap-2 py-3 text-sm">
+            <span className="shrink-0 font-medium">{t("catalog.default")}</span>
+            <span className="ml-auto truncate text-text-secondary">
+              {catalogId ? t(`catalog.platforms.${catalogId}`, { defaultValue: catalogId }) : t("catalog.none")}
+            </span>
+            <ChevronDown aria-hidden size={16} className="shrink-0 text-text-muted group-open:rotate-180" />
+          </summary>
+          <CatalogSelect catalog={catalog} value={catalogId} disabled={submitting}
+            mode="default" onChange={setCatalogId} />
+          <p className="my-2.5 text-xs leading-relaxed text-text-muted">{t("catalog.editHelp")}</p>
+        </details>
+      )}
+
       <div className="flex gap-3 pt-2">
-        <Button type="submit" disabled={submitting || !name} className="flex-1">
+        <Button type="submit" disabled={submitting || !name || !provider || needsKeyDecision} className="flex-1">
           {submitting ? t("common.saving") : isEdit ? t("settings.save") : t("common.create")}
         </Button>
         <Button

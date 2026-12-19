@@ -11,6 +11,11 @@ chat_file_upload_dir: "./data/chat_files"
 
 graph_recursion_limit: 100
 
+# Local presets work offline. Disable background checks to refresh only on demand.
+model_catalog:
+  auto_update: true
+  cache_dir: "./data/model-catalog"
+
 context_compaction:
   enabled: true
   # Shared-window fallback when the model or its budget semantics are unknown.
@@ -27,6 +32,7 @@ context_compaction:
   tool_result_max_characters: 6000
   compact_historical_attachments: true
   # Legacy shared windows by "connection:model", "provider:model", or "model".
+  # Use the provider's model ID here. Display names are only used in the UI.
   # Per-model overrides in Model Settings take precedence.
   model_context_windows: {}
 

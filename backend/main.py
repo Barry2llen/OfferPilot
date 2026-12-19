@@ -35,6 +35,7 @@ from schemas.config import Config, load_config
 from services.analysis_job_events import AnalysisEventHub
 from services.chat_runs import ChatRunManager
 from services.jd_analysis_jobs import JdAnalysisJobManager
+from services.model_catalog import ModelCatalogService
 from services.resume_extraction_jobs import ResumeExtractionJobManager
 from utils.asyncio_windows import install_windows_connection_reset_filter
 from utils.frontend_static import mount_frontend
@@ -113,13 +114,22 @@ def create_app(
             agent=app.state.supervisor_agent,
             model_call=supervisor.model_call,
         )
-        yield
-        await app.state.chat_runs.shutdown()
-        await app.state.resume_extraction_jobs.shutdown()
-        await app.state.jd_analysis_jobs.shutdown()
-        await app.state.analysis_events.close()
-        await dispose_async_database_manager()
-        dispose_database_manager()
+        catalog = ModelCatalogService(
+            target_config.model_catalog.cache_dir,
+            auto_update=target_config.model_catalog.auto_update,
+        )
+        app.state.model_catalog = catalog
+        await catalog.start()
+        try:
+            yield
+        finally:
+            await catalog.shutdown()
+            await app.state.chat_runs.shutdown()
+            await app.state.resume_extraction_jobs.shutdown()
+            await app.state.jd_analysis_jobs.shutdown()
+            await app.state.analysis_events.close()
+            await dispose_async_database_manager()
+            dispose_database_manager()
 
     app = FastAPI(
         title="OfferPilot API",

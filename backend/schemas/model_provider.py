@@ -13,12 +13,29 @@ type Provider = Literal[
     "OpenAI Compatible",
 ]
 
+type CatalogProviderId = Literal[
+    "openai",
+    "anthropic",
+    "google",
+    "deepseek",
+    "alibaba-cn",
+    "alibaba",
+    "moonshotai-cn",
+    "moonshotai",
+    "zhipuai",
+    "zai",
+    "siliconflow-cn",
+    "siliconflow",
+    "openrouter",
+]
+
 
 class ModelProvider(BaseModel):
     provider: Provider | str
     name: str
     base_url: str | None = None
     api_key: str | None = None
+    catalog_provider_id: CatalogProviderId | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +68,11 @@ class ModelProviderCreate(BaseModel):
         }
     )
 
+    catalog_provider_id: CatalogProviderId | None = Field(
+        default=None,
+        description="Optional Models.dev provider used only for model search and reference information.",
+        examples=["deepseek"],
+    )
     provider: Provider = Field(
         description="Model provider type.",
         examples=["OpenAI"],
@@ -87,6 +109,11 @@ class ModelProviderUpdate(BaseModel):
         }
     )
 
+    catalog_provider_id: CatalogProviderId | None = Field(
+        default=None,
+        description="Default model catalog for this connection. Omit to keep it or send null to clear it without changing the connection.",
+        examples=["alibaba-cn", None],
+    )
     provider: Provider | None = Field(
         default=None,
         description=(
@@ -124,6 +151,12 @@ class ModelProviderResponse(BaseModel):
         }
     )
 
+    catalog_provider_id: CatalogProviderId | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Default Models.dev catalog for this connection. Omitted if unset.",
+        examples=["deepseek"],
+    )
     provider: Provider | str = Field(
         description="Model provider type.",
         examples=["OpenAI"],
@@ -144,6 +177,7 @@ class ModelProviderResponse(BaseModel):
 
 
 __all__ = [
+    "CatalogProviderId",
     "OPENAI_COMPATIBLE_PROVIDERS",
     "ModelProvider",
     "ModelProviderCreate",

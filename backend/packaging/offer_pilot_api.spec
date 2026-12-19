@@ -80,6 +80,7 @@ metadata_packages = [
 datas = [
     (str(backend_root / "config.example.yaml"), "."),
     (str(backend_root / "sql"), "sql"),
+    (str(backend_root / "model_catalog"), "model_catalog"),
 ]
 binaries = []
 hiddenimports = [
