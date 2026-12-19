@@ -37,7 +37,7 @@ Use paragraphs or bullets as needed. No XML document, root or fixed section orde
 Merge the prior handoff once with all later history. Never quote or nest the previous summary.
 Select important ordinary user messages from the prior handoff and new history. Output only their index markers.
 Never copy user messages. The application inserts short originals and keeps long messages accessible by index.
-Use the supplied [user_input index=N] numbers in increasing order, allowing gaps. Do not renumber.
+Use <user_input index="N"/> with the supplied index in increasing order, allowing gaps. Do not renumber.
 Prioritize goals, preferences, hard limits, prohibitions, decisions, corrections, withdrawals and unfinished work.
 Omit greetings, simple confirmations, repetitions and unrelated completed tasks without lasting facts or preferences.
 Preserve all effective requirements and decisions in their sections even when omitting the original input.
@@ -223,7 +223,7 @@ def summary_input(
         if is_input(original):
             number += 1
             if isinstance(original, HumanMessage):
-                content += f"\n[user_input index={number}]"
+                content += f'\n<user_input index="{number}"/>'
         if refs:
             content += "\n[sources " + " ".join(refs) + "]"
         if native:

@@ -39,7 +39,7 @@ def records(messages):
         history = messages[2:-2]
     for m in history:
         content = (
-            m.content.split("\n[user_input index=")[0]
+            m.content.split("\n<user_input index=")[0]
             .split("\n[sources ")[0]
             .split("\n[call ")[0]
         )

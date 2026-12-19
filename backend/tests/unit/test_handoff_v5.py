@@ -163,7 +163,17 @@ async def test_sparse_snapshot_reselection(monkeypatch):
         "summary", ""
     ) and "old preference" not in second.get("summary", "")
     assert sum(m.content == first.get("summary", "") for m in model.inputs[-1]) == 1
-    assert "[user_input index=4]" in str(model.inputs[-1])
+    markers = [
+        line
+        for message in model.inputs[-1]
+        if isinstance(message, HumanMessage)
+        for line in str(message.content).splitlines()
+        if line.startswith("<user_input ")
+    ]
+    assert markers == ['<user_input index="3"/>', '<user_input index="4"/>']
+    assert '<user_input index="4">changed</user_input>' in normalize_summary(
+        markers[-1], messages, 4000
+    )
 
 
 async def test_isolated_native_payload_and_active_turn(monkeypatch):
