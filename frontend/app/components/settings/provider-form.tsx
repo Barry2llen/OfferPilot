@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Button from "@/app/components/ui/button";
 import Select from "@/app/components/ui/select";
@@ -38,6 +38,8 @@ export default function ProviderForm({
   const [baseUrl, setBaseUrl] = useState(initial?.base_url || "");
   const [apiKey, setApiKey] = useState("");
   const [clearKey, setClearKey] = useState(false);
+  const apiKeyHintId = useId();
+  const showOpenAIKeyHint = provider === "OpenAI" || provider === "OpenAI Compatible";
 
   const isEdit = !!initial;
 
@@ -141,6 +143,7 @@ export default function ProviderForm({
         <input
           type="password"
           aria-label={t("settings.apiKey")}
+          aria-describedby={showOpenAIKeyHint ? apiKeyHintId : undefined}
           disabled={submitting}
           value={apiKey}
           onChange={(e) => {
@@ -153,6 +156,11 @@ export default function ProviderForm({
           autoComplete="off"
           className="w-full rounded-xl border border-border-default px-3.5 py-2.5 text-sm bg-surface-primary"
         />
+        {showOpenAIKeyHint && (
+          <p id={apiKeyHintId} className="mt-1 text-xs text-text-muted">
+            {t("settings.openaiApiKeyHint")}
+          </p>
+        )}
         {isEdit && (
           <label className="flex items-center gap-2 mt-2 cursor-pointer">
             <input

@@ -10,6 +10,7 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
+from langchain_openai import ChatOpenAI
 from sqlalchemy import event
 
 from agent.compaction import DefaultContextBudgetPolicy
@@ -61,6 +62,7 @@ def use_native_default_routes(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "OPENAI_API_BASE",
         "OPENAI_BASE_URL",
+        "OPENAI_API_KEY",
         "LC_OUTPUT_VERSION",
         "ANTHROPIC_API_URL",
         "ANTHROPIC_BASE_URL",
@@ -76,6 +78,46 @@ def use_native_default_routes(monkeypatch: pytest.MonkeyPatch) -> None:
         "DEEPSEEK_API_BASE",
     ):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize(
+    ("kind", "base_url", "saved_key", "expected_key"),
+    [
+        ("OpenAI", None, None, "native-test-key"),
+        ("OpenAI", "https://gateway.invalid/v1", None, None),
+        ("OpenAI Compatible", "https://gateway.invalid/v1", None, None),
+        ("OpenAI Compatible", "http://localhost:11434/v1", None, None),
+        (
+            "OpenAI Compatible",
+            "https://gateway.invalid/v1",
+            "connection-test-key",
+            "connection-test-key",
+        ),
+    ],
+)
+def test_openai_environment_key_is_limited_to_the_official_connection(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    base_url: str | None,
+    saved_key: str | None,
+    expected_key: str | None,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "native-test-key")
+    selected = ModelSelection(
+        provider=ModelProvider(
+            provider=kind, name="test", base_url=base_url, api_key=saved_key
+        ),
+        model_name="gpt-4o-mini",
+    )
+
+    model = load_chat_model(selected)
+
+    assert isinstance(model, ChatOpenAI)
+    expected_header = (
+        {"Authorization": f"Bearer {expected_key}"} if expected_key else {}
+    )
+    assert model.root_client.auth_headers == expected_header
+    assert model.root_async_client.auth_headers == expected_header
 
 
 @pytest.mark.parametrize("gateway", [False, True])

@@ -360,6 +360,9 @@ def _load_chat_model_cached(
         )
         options_kwargs = _openai_model_options(extra_params, model_class)
     if model_provider == "openai":
+        if api_key is None and connection.official_api != "openai":
+            # The SDK reads OPENAI_API_KEY for None and omits auth for an empty key.
+            api_key = ""
         options_kwargs.pop("openai_api_base", None)
         options_kwargs.pop("openai_organization", None)
         if connection.organization:

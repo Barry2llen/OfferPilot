@@ -53,7 +53,7 @@ def resolve_model_connection(selection: ModelSelection) -> ModelConnection:
         )
         return ModelConnection(
             configured_base or _OPENAI_BASE,
-            key or getenv("OPENAI_API_KEY"),
+            key or (getenv("OPENAI_API_KEY") if official else None),
             official_api="openai" if official else None,
             project=getenv("OPENAI_PROJECT_ID"),
             organization=_first_string(

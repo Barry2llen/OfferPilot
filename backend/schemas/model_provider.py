@@ -66,7 +66,10 @@ class ModelProviderCreate(BaseModel):
     )
     api_key: str | None = Field(
         default=None,
-        description="Provider API key. Responses never expose the key in plaintext.",
+        description=(
+            "API key for this connection. Only an OpenAI connection using the official "
+            "endpoint can fall back to OPENAI_API_KEY. Responses never expose the key in plaintext."
+        ),
         examples=["sk-local-secret"],
     )
 
@@ -99,7 +102,10 @@ class ModelProviderUpdate(BaseModel):
     )
     api_key: str | None = Field(
         default=None,
-        description="New API key. The current value is kept when omitted and cleared when null is sent.",
+        description=(
+            "New API key. Omit it to keep the saved key or pass null to clear it. "
+            "Only an OpenAI connection using the official endpoint can fall back to OPENAI_API_KEY."
+        ),
         examples=["sk-updated-secret"],
     )
 
