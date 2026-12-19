@@ -242,7 +242,7 @@ Backend configuration is documented in `backend/config.example.yaml`:
 - `web_search`, `model_call_retry_attempts`,
   `graph_recursion_limit`, `context_compaction`, and `debug`: configure Agent
   tools, retries, LangGraph recursion limits, context compaction and debugging.
-  Supervisor pauses at 90% of its usable input budget by default. It builds
+  Supervisor pauses at 85% of its usable input budget by default. It builds
   one replacement handoff from the previous handoff and all uncovered messages.
   The strict target uses 20% of the actual request or fixed overhead plus
   2,000 tokens, whichever is larger. Choose an independent summary model in

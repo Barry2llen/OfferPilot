@@ -17,7 +17,7 @@ const model = { id: 1, capacity: { trigger_input_tokens: 9000 } } as ModelSelect
 
 function Indicator({ thread = "one", busy = false }) {
   const context = useContextUsage(thread, model, undefined, busy, 2, aiChatApi.compact);
-  return <ContextUsage {...context} key={thread} automatic="idle" warning={null} budget={10000} trigger={9000} />;
+  return <ContextUsage {...context} key={thread} automatic="idle" budget={10000} trigger={9000} />;
 }
 
 afterEach(() => {

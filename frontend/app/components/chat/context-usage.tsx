@@ -11,11 +11,10 @@ type Props = ReturnType<typeof useContextUsage> & {
   budget: number;
   trigger: number;
   automatic: ContextCompactionStatus;
-  warning: string | null;
 };
 
 export default function ContextUsage({
-  usage, budget, trigger, compact, running, busy, empty, automatic, warning,
+  usage, budget, trigger, compact, running, busy, empty, automatic,
 }: Props) {
   const { t } = useTranslation();
   const id = useId();
@@ -41,7 +40,7 @@ export default function ContextUsage({
   const status = working ? t("chat.contextCompacting")
     : usage?.error ?? (usage?.status === "done" ? usage.feedback
       : automatic === "failed" ? t("chat.contextCompactionFailed")
-      : automatic === "completed" ? t("chat.contextCompacted") : warning);
+      : automatic === "completed" ? t("chat.contextCompacted") : undefined);
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
   useDismiss(root, open, (reason) => {

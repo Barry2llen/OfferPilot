@@ -288,11 +288,13 @@ class AutoCompactLayer:
                 raise
             finally:
                 metric["seconds"] = perf_counter() - start
-            if truncated or not text.strip():
-                reason = "truncated" if truncated else "empty"
-                repair = f"\nPrevious response was {reason}. Return a short nonempty handoff, finishing within the allowance."
-            else:
-                normalized = normalize_summary(
+            if not truncated and text.strip():
+                if reply.tool_calls or reply.invalid_tool_calls:
+                    reason = "tool_call"
+                    metric["rejection"] = reason
+                    repair = "\nReturn a text handoff without calling tools."
+                    continue
+                text = normalize_summary(
                     text,
                     plan.prefix,
                     limit,
@@ -300,14 +302,12 @@ class AutoCompactLayer:
                     prior=prior,
                     registry=context.registry,
                 )
-                if reply.tool_calls or reply.invalid_tool_calls:
-                    reason = "tool_call"
-                    metric["rejection"] = reason
-                    repair = "\nReturn a text handoff without calling tools."
-                    continue
-                entries = plan.render(normalized)
+            if truncated or not text.strip():
+                reason = "truncated" if truncated else "empty"
+                repair = f"\nPrevious response was {reason}. Return a short nonempty handoff, finishing within the allowance."
+            else:
+                entries = plan.render(text)
                 after = await self._count(context, entries)
-                text = normalized
                 metric["T_after"] = after
                 if request.trace is not None:
                     request.trace["T_after"] = after

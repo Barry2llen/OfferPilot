@@ -172,7 +172,7 @@ def normalize_summary(
     # requiring a root, a particular section order, or even valid XML.
     prose = _INPUT.sub("", text)
     if not body:
-        return prose if prose.strip() else text
+        return re.sub(r"<user_history>\s*</user_history>", "", prose)
     if "<user_history>" in prose:
         return prose.replace("<user_history>", "<user_history>" + body, 1)
     return "<user_history>\n" + body + "\n</user_history>\n" + prose

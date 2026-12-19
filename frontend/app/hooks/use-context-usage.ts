@@ -25,6 +25,7 @@ export function useContextUsage(
   const { t } = useTranslation();
   const { addToast } = useToast();
   const [usage, setUsage] = useState<Usage>();
+  const [compactingThreads, setCompactingThreads] = useState<string[]>([]);
   const sequence = useRef(0);
   const pending = useRef(new Map<string, Promise<ChatContextResult>>());
   const enabled = Boolean(model?.capacity?.trigger_input_tokens);
@@ -68,6 +69,7 @@ export function useContextUsage(
     const generation = ++sequence.current;
     const write = compactContext(threadId, { selection_id: selectionId, thinking_override: thinking });
     pending.current.set(threadId, write);
+    setCompactingThreads((threads) => [...threads, threadId]);
     setUsage({ key, result: current?.result, status: "running" });
     void write
       .then((result) => {
@@ -92,14 +94,17 @@ export function useContextUsage(
           if (command) addToast(detail, "error");
         }
       })
-      .finally(() => pending.current.delete(threadId));
+      .finally(() => {
+        pending.current.delete(threadId);
+        setCompactingThreads((threads) => threads.filter((thread) => thread !== threadId));
+      });
     return true;
   };
   return {
     visible: enabled,
     empty: !threadId || !messageCount,
     usage: current,
-    running: current?.status === "running",
+    running: threadId !== null && compactingThreads.includes(threadId),
     busy,
     compact,
   };

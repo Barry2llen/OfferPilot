@@ -109,6 +109,34 @@ async def test_disable_summary_repair(monkeypatch):
     assert len(model.inputs) == 1
 
 
+@pytest.mark.parametrize("summary_repair", [True, False])
+@pytest.mark.parametrize("wrapped", [False, True])
+async def test_summary_with_only_unknown_input_is_empty(
+    monkeypatch, summary_repair, wrapped
+):
+    unknown_input = '<user_input index="999">Invented decision.</user_input>'
+    if wrapped:
+        unknown_input = f"<user_history>\n{unknown_input}\n</user_history>"
+    model, pipeline, req = handoff(
+        monkeypatch,
+        AIMessage(content=unknown_input),
+        AIMessage(content="Prefer Hangzhou."),
+    )
+    trace = {}
+    req = replace(
+        req, stages=CompactionStages(summary_repair=summary_repair), trace=trace
+    )
+    if summary_repair:
+        result = await pipeline.acompact(req)
+        assert result.build_snapshot().get("summary") == "Prefer Hangzhou."
+        assert len(model.inputs) == 2
+    else:
+        with pytest.raises(ContextCompactionError, match=r"one attempt \(empty\)"):
+            await pipeline.acompact(req)
+        assert len(model.inputs) == 1
+    assert trace["attempts"][0]["rejection"] == "empty"
+
+
 async def test_latest_user_message_is_excluded(monkeypatch):
     text = "杭州，不限制远程"
     model, pipeline, req = handoff(monkeypatch, text)

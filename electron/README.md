@@ -212,7 +212,7 @@ limit field with `chat_completions_output_limit_field` in Advanced Request Setti
 The packaged client uses the same blocking handoff and chat endpoints as the web app.
 Hover over the context ring beside thinking intensity or focus it with Tab to see
 the input estimate and **Compact now**. Sending `/compact` alone has the same effect.
-Older YAML loads without rewriting the user's file. Review the 90% trigger and
+Older YAML loads without rewriting the user's file. Review the 85% trigger and
 adaptive summary allowance in [Supervisor context compaction](../backend/docs/context-compaction.md).
 
 Application-owned terminal output and new logs use UTF-8. Python development,

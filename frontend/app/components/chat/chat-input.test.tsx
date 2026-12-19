@@ -13,6 +13,25 @@ import i18n from "@/app/lib/i18n";
 
 afterEach(cleanup);
 
+it.each(["en-US", "zh-CN"])("announces a model capacity warning without a context indicator in %s", async (locale) => {
+  await i18n.changeLanguage(locale);
+  const warning = i18n.t("chat.modelContextWindowWarning");
+  const composer = (warningMessage?: string) => (
+    <ToastProvider>
+      <ChatInput
+        onSend={() => {}}
+        onStop={() => {}}
+        isStreaming={false}
+        disabled={false}
+        warningMessage={warningMessage}
+      />
+    </ToastProvider>
+  );
+  const { rerender } = render(composer());
+  rerender(composer(warning));
+  expect(screen.getByText(warning).closest('[role="status"]')).toBeTruthy();
+});
+
 it("keeps the new draft editable and preserves it after the previous submission is accepted", async () => {
   await i18n.changeLanguage("en-US");
   let accept = () => {};

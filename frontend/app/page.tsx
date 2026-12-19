@@ -323,12 +323,12 @@ export default function Home() {
             <ContextUsage {...context}
               key={state.currentThreadId}
               automatic={contextCompactionStatus}
-              warning={modelContextWindowWarningMessage}
               budget={currentModel?.capacity?.available_input_tokens ?? 0}
               trigger={currentModel?.capacity?.trigger_input_tokens ?? 0}
             />
           )}
           noticeMessage={threadModelMismatchMessage}
+          warningMessage={modelContextWindowWarningMessage}
           resetSignal={composerResetSignal}
           trailing={
             <ThinkingPicker
