@@ -111,6 +111,38 @@ describe("web sources", () => {
     expect(screen.getByRole("link", { name: /工程师/ })).toBeTruthy();
   });
 
+  it("counts failures with non-clickable URLs and renders them as text", async () => {
+    await i18n.changeLanguage("en-US");
+    const valid = "https://example.org/jobs/1";
+    const missing = "example.org/jobs/404";
+    const unsafe = "javascript:alert(1)";
+    render(<ToolCallCard defaultExpanded entry={{
+      name: "web_fetch", status: "success", toolCallId: "batch", output: [
+        { url: valid, title: "Engineer" },
+        { url: missing, error: "fetch_failed", tag: "CRAWL_NOT_FOUND" },
+        { url: unsafe, error: "no_content" },
+      ],
+    }} />);
+    expect(screen.getByText("Partial success")).toBeTruthy();
+    expect(screen.getByText("1 succeeded, 2 failed")).toBeTruthy();
+    expect(screen.getByText(missing).closest("a")).toBeNull();
+    expect(screen.getByText(unsafe).closest("a")).toBeNull();
+    expect(screen.getByText(/CRAWL_NOT_FOUND/)).toBeTruthy();
+    expect(screen.getByRole("link").getAttribute("href")).toBe(valid);
+  });
+
+  it.each([
+    ["en-US", "未提取到可展示的搜索链接", "No displayable search links were found"],
+    ["zh-CN", "No displayable search links were found", "未提取到可展示的搜索链接"],
+  ])("uses the active %s locale for empty similar pages", async (locale, message, expected) => {
+    await i18n.changeLanguage(locale);
+    render(<ToolCallCard defaultExpanded entry={{
+      name: "find_similar", status: "success", output: { message },
+    }} />);
+    expect(screen.getAllByText(expected)).toHaveLength(2);
+    expect(screen.queryByText(message)).toBeNull();
+  });
+
   it.each(["live", "history"])("shows per-URL errors in %s when every read failed", async (mode) => {
     await i18n.changeLanguage("en-US");
     const output = [{ url: "https://example.org/job", error: "fetch_failed", tag: "TIMEOUT" }];

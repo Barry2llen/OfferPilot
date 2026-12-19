@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+from collections.abc import Callable
 from contextvars import Context
 from typing import Any, cast
 
@@ -10,11 +11,13 @@ from pydantic import Field
 
 from schemas.config import Config, load_config
 from utils.logger import logger
+from utils.message_content import extract_text_content
 
 type _WebSearchToolsCacheKey = tuple[str | None, str, int, str | None]
 
 _web_search_tools_cache: dict[_WebSearchToolsCacheKey, tuple[BaseTool, ...]] = {}
 _web_search_tools_locks: dict[_WebSearchToolsCacheKey, asyncio.Lock] = {}
+_MCP_FETCH_ERROR = "Error fetching URL(s): "
 
 
 def _web_search_tools_cache_key(config: Config) -> _WebSearchToolsCacheKey:
@@ -49,6 +52,81 @@ async def get_web_search_tools(config: Config | None = None) -> list[BaseTool]:
         return list(tools)
 
 
+def _url_matcher(urls: list[str]) -> Callable[[str], str | None]:
+    """Find the original request URL without guessing between ambiguous aliases."""
+
+    def without_scheme(url: str) -> str:
+        return url.removeprefix("https://").removeprefix("http://")
+
+    requested = set(urls)
+    aliases: dict[str, str | None] = {}
+    relaxed: dict[str, str | None] = {}
+    for url in requested:
+        path = without_scheme(url)
+        for mapping, alias in ((aliases, path), (relaxed, path.rstrip("/"))):
+            if mapping.setdefault(alias, url) != url:
+                mapping[alias] = None
+
+    def match(value: str) -> str | None:
+        if value in requested:
+            return value
+        # Exa IDs can omit the scheme while still distinguishing /job and /job/.
+        path = without_scheme(value)
+        return aliases.get(path) or relaxed.get(path.rstrip("/"))
+
+    return match
+
+
+def _mcp_failure_statuses(details: list[str]) -> list[dict[str, Any]]:
+    """Keep Exa's per-page tags, never arbitrary server diagnostics."""
+    statuses = []
+    for detail in details:
+        url, separator, tag = detail.rpartition(": ")
+        if url and separator and re.fullmatch(r"[A-Z][A-Z0-9_]*", tag):
+            statuses.append({"id": url, "status": "error", "error": {"tag": tag}})
+    return statuses
+
+
+def _mcp_fetch_output(urls: list[str], output: Any) -> Any:
+    """Exa appends a final error paragraph to the successful Markdown pages."""
+    blocks = output if isinstance(output, list) else [output]
+    text = "\n\n".join(extract_text_content([block]) for block in blocks)
+    if "Error fetching " not in text:
+        return output
+
+    lines = text.rstrip().splitlines()
+    details = []
+    while lines and lines[-1].startswith("Error fetching "):
+        details.append(lines.pop().removeprefix("Error fetching "))
+        while lines and not lines[-1].strip():
+            lines.pop()
+    statuses = _mcp_failure_statuses(details)
+    match_url = _url_matcher(urls)
+    if not any(match_url(status["id"]) for status in statuses):
+        return output
+
+    # Page text can itself contain URLs. Split only on requested page headers.
+    body = "\n".join(lines)
+    headers = [
+        match
+        for match in re.finditer(
+            r"(?:^|\n\n)(?:# ([^\n]*)\n)?URL: ([^\n]+)(?:\n|$)", body
+        )
+        if match_url(match[2])
+    ]
+    results = []
+    for i, header in enumerate(headers):
+        end = headers[i + 1].start() if i + 1 < len(headers) else len(body)
+        results.append(
+            {
+                "url": match_url(header[2]),
+                "title": header[1],
+                "text": body[header.end() : end].strip(),
+            }
+        )
+    return _fetch_output(urls, results, statuses, None)
+
+
 def _mcp_tools() -> list[BaseTool]:
     """Bind stable local schemas without contacting Exa during app startup."""
     discovery: asyncio.Task[dict[str, BaseTool]] | None = None
@@ -74,6 +152,17 @@ def _mcp_tools() -> list[BaseTool]:
             async with asyncio.timeout(45):
                 return await tools[name].ainvoke(args)
         except Exception as error:
+            if (
+                name == "web_fetch_exa"
+                and isinstance(error, ToolException)
+                and str(error).startswith(_MCP_FETCH_ERROR)
+            ):
+                # A completed crawl with no successful pages is a tool error,
+                # but the server and its discovered tools are still available.
+                details = str(error).removeprefix(_MCP_FETCH_ERROR).split("; ")
+                return _fetch_output(
+                    args["urls"], [], _mcp_failure_statuses(details), None
+                )
             if discovery is current:
                 discovery = None
             logger.warning("Exa MCP {} failed: {}", name, type(error).__name__)
@@ -99,7 +188,7 @@ def _mcp_tools() -> list[BaseTool]:
         args: dict[str, Any] = {"urls": urls, "offset": offset}
         if max_characters is not None:
             args["maxCharacters"] = max_characters
-        return await invoke("web_fetch_exa", args)
+        return _mcp_fetch_output(urls, await invoke("web_fetch_exa", args))
 
     web_search.handle_tool_error = web_fetch.handle_tool_error = True
     return [web_search, web_fetch]
@@ -113,20 +202,7 @@ def _fetch_output(
 ) -> str:
     """Match by request ID or URL, never by position in a sparse success list."""
 
-    # Exa can return a scheme-less ID. Do not merge distinct request URLs
-    # (e.g. /job and /job/) when using that fallback.
-    def normalized(url: str) -> str:
-        return url.removeprefix("https://").removeprefix("http://").rstrip("/")
-
-    aliases: dict[str, str | None] = {}
-    for url in urls:
-        alias = normalized(url)
-        if aliases.setdefault(alias, url) != url:
-            aliases[alias] = None
-
-    def key(value: str) -> str:
-        return aliases.get(normalized(value)) or value
-
+    key = _url_matcher(urls)
     by_url = {
         key(value): item
         for item in results

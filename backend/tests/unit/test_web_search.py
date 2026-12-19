@@ -7,7 +7,7 @@ import pytest
 from exa_py import AsyncExa
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, ToolMessage
-from langchain_core.tools import tool
+from langchain_core.tools import ToolException, tool
 
 from agent.agents.jd_analyzer import JdAnalyzerAgent
 from agent.mcps import web_search as mcp
@@ -76,6 +76,49 @@ def call(tool, **args):
     )
 
 
+def _stream_tool(client, monkeypatch, name, args):
+    """Run one real tool through the graph and capture what the model and UI see."""
+    received = []
+
+    class Chat:
+        def bind_tools(self, tools):
+            return self
+
+        async def ainvoke(self, messages):
+            if isinstance(messages[-1], ToolMessage):
+                received.append(messages[-1])
+                return AIMessage(content="Done")
+            return AIMessage(
+                content="", tool_calls=[{"name": name, "id": "call", "args": args}]
+            )
+
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", lambda _: Chat())
+    response = client.post(
+        "/ai/chat/stream",
+        headers={"Accept-Language": "en-US"},
+        json={
+            "selection_id": _create_model_selection(client),
+            "prompt": "Read",
+            "thread_id": "web",
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers["Content-Language"] == "en-US"
+    assert len(received) == 1
+    lines = response.text.splitlines()
+    event = "tool_error" if received[0].status == "error" else "tool_end"
+    assert lines.count(f"event: {event}") == 1
+    data = json.loads(lines[lines.index(f"event: {event}") + 1].removeprefix("data: "))
+    history = client.get("/ai/chats/web/history", headers={"Accept-Language": "en-US"})
+    result = next(m for m in history.json()["messages"] if m["role"] == "tool")
+    assert result["name"] == data["tool_name"] == name
+    assert result["status"] == received[0].status
+    assert result["content"] == data["output"]
+    for body in (JD, "private body"):
+        assert body not in response.text and body not in history.text
+    return received[0], data
+
+
 async def test_lazy_discovery_failure_recovery_and_concurrent_use(monkeypatch):
     discover = AsyncMock(
         side_effect=[TimeoutError(), [], [web_search_exa, web_fetch_exa]]
@@ -94,6 +137,100 @@ async def test_lazy_discovery_failure_recovery_and_concurrent_use(monkeypatch):
     assert summarize_tool_output("web_fetch", second) == [{"url": URL}]
     assert (await call(search, query="jobs")).status == "success"
     assert discover.await_count == 3
+
+
+async def test_mcp_page_errors_keep_discovery_but_transport_failures_retry(monkeypatch):
+    bad = URL + "/missing"
+    remote = AsyncMock(
+        side_effect=[
+            ToolException(f"Error fetching URL(s): {bad}: CRAWL_NOT_FOUND"),
+            httpx.ConnectError("offline"),
+            [{"type": "text", "text": f"URL: {URL}\n\n{JD}"}],
+        ]
+    )
+    fetch_tool = web_fetch_exa.model_copy(update={"coroutine": remote})
+    discover = AsyncMock(return_value=[fetch_tool])
+    monkeypatch.setattr(mcp, "get_web_search_mcp_tools", discover)
+    _, fetch = await web.get_web_search_tools(Config())
+
+    missing = await call(fetch, urls=[bad])
+    assert missing.status == "error"
+    assert json.loads(missing.content)["failures"] == [
+        {"url": bad, "error": "fetch_failed", "tag": "CRAWL_NOT_FOUND"}
+    ]
+    offline = await call(fetch, urls=[URL])
+    assert offline.status == "error" and "unavailable" in offline.content
+    assert discover.await_count == 1
+    assert (await call(fetch, urls=[URL])).status == "success"
+    assert discover.await_count == 2
+
+
+async def test_mcp_mixed_text_blocks_preserve_page_boundaries(monkeypatch):
+    urls = [URL, URL + "/bad", URL + "/other", URL + "/missing"]
+    article = f"{JD}\n\nURL: https://example.org/unrelated\n\nMore text"
+    blocks = [
+        f"# First\nURL: {URL}/\n\n{article}",
+        f"URL: {urls[2]}\n\nSecond page",
+        f"Error fetching {urls[1]}: CRAWL_TIMEOUT",
+        f"Error fetching {urls[3]}: CRAWL_NOT_FOUND",
+    ]
+    remote = AsyncMock(return_value=[{"type": "text", "text": t} for t in blocks])
+    fetch_tool = web_fetch_exa.model_copy(update={"coroutine": remote})
+    monkeypatch.setattr(
+        mcp, "get_web_search_mcp_tools", AsyncMock(return_value=[fetch_tool])
+    )
+    _, fetch = await web.get_web_search_tools(Config())
+    result = await call(fetch, urls=urls)
+    data = json.loads(result.content)
+    assert [page["text"] for page in data["results"]] == [article, "Second page"]
+    assert summarize_tool_output("web_fetch", result) == [
+        {"url": URL, "title": "First"},
+        {"url": urls[2]},
+        {"url": urls[1], "error": "fetch_failed", "tag": "CRAWL_TIMEOUT"},
+        {"url": urls[3], "error": "fetch_failed", "tag": "CRAWL_NOT_FOUND"},
+    ]
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_mcp_fetch_errors_reach_model_stream_and_history(
+    temporary_app_config, monkeypatch, partial
+):
+    first, second = URL + "/bad", URL + "/missing"
+    urls = [first, URL, second] if partial else [first, second]
+    failures = [
+        {"url": first, "error": "fetch_failed", "tag": "CRAWL_NETWORK_ERROR"},
+        {"url": second, "error": "fetch_failed", "tag": "CRAWL_NOT_FOUND"},
+    ]
+
+    @tool("web_fetch_exa")
+    async def fetch_pages(urls: list[str], offset: int = 0):
+        """Reproduce the two Exa MCP fetch response formats."""
+        details = [f"{item['url']}: {item['tag']}" for item in failures]
+        if not partial:
+            raise ToolException("Error fetching URL(s): " + "; ".join(details))
+        return [
+            {
+                "type": "text",
+                "text": f"# Engineer\nURL: {URL}\n\n{JD}\n\n"
+                + "\n".join(f"Error fetching {detail}" for detail in details),
+            }
+        ]
+
+    monkeypatch.setattr(
+        mcp, "get_web_search_mcp_tools", AsyncMock(return_value=[fetch_pages])
+    )
+    with TestClient(create_app(temporary_app_config)) as client:
+        message, data = _stream_tool(client, monkeypatch, "web_fetch", {"urls": urls})
+
+    assert message.status == ("success" if partial else "error")
+    payload = json.loads(message.content)
+    assert payload["failures"] == failures
+    assert payload["status"] == ("partial" if partial else "failed")
+    if partial:
+        assert payload["results"][0]["index"] == 1
+        assert JD in payload["results"][0]["text"]
+    assert data["output"][-2:] == failures
+    assert [s["url"] for s in data["output"][:-2]] == ([URL] if partial else [])
 
 
 async def test_sdk_partial_out_of_order_uncached_read(monkeypatch):
@@ -215,39 +352,10 @@ def test_sdk_live_event_and_history_share_source_summaries(
         }
     )
     monkeypatch.setattr(AsyncExa, "async_request", AsyncMock(return_value=raw))
-
-    class Chat:
-        def bind_tools(self, tools):
-            return self
-
-        async def ainvoke(self, messages):
-            if isinstance(messages[-1], ToolMessage):
-                return AIMessage(content="Done")
-            args = {"url": URL} if similar else {"urls": [URL]}
-            return AIMessage(
-                content="", tool_calls=[{"name": name, "id": "call", "args": args}]
-            )
-
-    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", lambda _: Chat())
     with TestClient(create_app(config)) as client:
-        response = client.post(
-            "/ai/chat/stream",
-            headers={"Accept-Language": "en-US"},
-            json={
-                "selection_id": _create_model_selection(client),
-                "prompt": "Read",
-                "thread_id": "web",
-            },
-        )
-        history = client.get("/ai/chats/web/history").json()["messages"]
-    assert "private body" not in response.text
-    event = "tool_end" if similar else "tool_error"
-    lines = response.text.splitlines()
-    data = json.loads(lines[lines.index(f"event: {event}") + 1].removeprefix("data: "))
-    result = next(m for m in history if m["role"] == "tool")
-    assert result["name"] == data["tool_name"] == name
-    assert result["status"] == ("success" if similar else "error")
-    assert result["content"] == data["output"]
+        args = {"url": URL} if similar else {"urls": [URL]}
+        message, data = _stream_tool(client, monkeypatch, name, args)
+    assert message.status == ("success" if similar else "error")
     if similar:
         assert data["output"] == [{"url": URL, "title": "Related job"}]
     else:
@@ -275,3 +383,51 @@ async def test_similar_urls_keep_their_own_status(monkeypatch):
         {"url": URL},
         {"url": urls[1], "error": "fetch_failed"},
     ]
+
+
+@pytest.mark.parametrize("with_error_page", [True, False])
+async def test_scheme_less_ids_distinguish_trailing_slashes(
+    monkeypatch, with_error_page
+):
+    urls = [URL, URL + "/", URL + "/other"]
+    ids = [url.removeprefix("https://") for url in urls]
+    results = [{"id": ids[0], "text": JD}, {"id": ids[2] + "/", "text": "Other"}]
+    if with_error_page:
+        results.append({"url": urls[1], "text": "Access denied"})
+    raw = {
+        "results": results,
+        "statuses": [
+            {
+                "id": ids[1],
+                "status": "error",
+                "error": {"httpStatusCode": 403, "tag": "BLOCKED"},
+            },
+            {"id": ids[0], "status": "success"},
+        ],
+    }
+    monkeypatch.setattr(AsyncExa, "async_request", AsyncMock(return_value=raw))
+    _, fetch, _ = await web.get_web_search_tools(Config(exa_api_key="test"))
+    result = await call(fetch, urls=urls)
+    assert "Access denied" not in result.content
+    assert summarize_tool_output("web_fetch", result) == [
+        {"url": URL},
+        {"url": urls[2]},
+        {"url": urls[1], "error": "fetch_failed", "http_status": 403, "tag": "BLOCKED"},
+    ]
+
+
+def test_empty_similar_sources_use_request_locale(temporary_app_config, monkeypatch):
+    config = temporary_app_config.model_copy(update={"exa_api_key": "test"})
+    monkeypatch.setattr(
+        AsyncExa, "async_request", AsyncMock(return_value={"results": []})
+    )
+
+    with TestClient(create_app(config)) as client:
+        message, data = _stream_tool(client, monkeypatch, "find_similar", {"url": URL})
+        assert message.status == "success"
+        assert data["output"] == {"message": "No displayable search links were found"}
+        history = client.get(
+            "/ai/chats/web/history", headers={"Accept-Language": "zh-CN"}
+        )
+        result = next(m for m in history.json()["messages"] if m["role"] == "tool")
+        assert result["content"] == {"message": "未提取到可展示的搜索链接"}

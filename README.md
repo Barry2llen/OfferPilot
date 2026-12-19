@@ -243,8 +243,9 @@ Backend configuration is documented in `backend/config.example.yaml`:
   restarting OfferPilot. With a key, the Exa SDK also supports similar-page
   search. Both modes expose `web_search` and `web_fetch` to the model.
   SDK reads try a live crawl on cache misses. Set `livecrawl` to true to
-  request fresh content. Batch reads report failed URLs alongside successful
-  sources. If every URL fails, the tool reports an error.
+  request fresh content. Both modes report failed URLs alongside successful
+  sources. If every URL fails, the tool reports an error. A page failure
+  keeps the discovered MCP tools available for the next request.
 - `web_search`, `model_call_retry_attempts`,
   `graph_recursion_limit`, `context_compaction`, and `debug`: configure Agent
   tools, retries, LangGraph recursion limits, context compaction and debugging.

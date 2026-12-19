@@ -4,6 +4,8 @@ from typing import Any
 
 from langchain_core.messages import BaseMessage
 
+from utils.i18n import DEFAULT_LOCALE, Locale, translate
+
 SEARCH_RESULT_TOOL_NAMES = {
     "web_search",
     "web_search_exa",
@@ -12,7 +14,7 @@ SEARCH_RESULT_TOOL_NAMES = {
     "web_fetch",
     "web_fetch_exa",
 }
-SEARCH_RESULTS_EMPTY_MESSAGE = "未提取到可展示的搜索链接"
+SEARCH_RESULTS_EMPTY_MESSAGE = translate("searchEmpty")
 QUERY_TOOL_NAME = "query"
 ANALYSIS_TOOL_NAMES = {"analyze_resume", "analyze_job_description"}
 
@@ -28,7 +30,9 @@ _REPR_FIELD_PATTERN = re.compile(
 )
 
 
-def summarize_tool_output(tool_name: str, output: Any) -> Any:
+def summarize_tool_output(
+    tool_name: str, output: Any, *, locale: Locale = DEFAULT_LOCALE
+) -> Any:
     if tool_name == QUERY_TOOL_NAME:
         return summarize_query_tool_output(output)
 
@@ -39,7 +43,7 @@ def summarize_tool_output(tool_name: str, output: Any) -> Any:
         return output
 
     summaries = summarize_search_tool_output(output)
-    return summaries if summaries else {"message": SEARCH_RESULTS_EMPTY_MESSAGE}
+    return summaries if summaries else {"message": translate("searchEmpty", locale)}
 
 
 def summarize_analysis_tool_output(output: Any) -> dict[str, Any]:

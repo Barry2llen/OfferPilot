@@ -728,7 +728,9 @@ class ChatRunManager:
                     elif name == "on_app_tool_end":
                         output = data.get("output")
                         tool_name = data["tool_name"]
-                        summary = summarize_tool_output(tool_name, output)
+                        summary = summarize_tool_output(
+                            tool_name, output, locale=sub["locale"]
+                        )
                         analysis = tool_name in ANALYSIS_TOOL_NAMES
                         web_tool = tool_name in SEARCH_RESULT_TOOL_NAMES
                         failed = getattr(output, "status", None) == "error" or (
@@ -822,7 +824,7 @@ class ChatRunManager:
                 succeeded = completed is not None and completed.status != "error"
                 analysis = run.tool_analysis.get(tool_id)
                 result = (
-                    summarize_tool_output(tool_name, completed)
+                    summarize_tool_output(tool_name, completed, locale=sub["locale"])
                     if completed is not None
                     else None
                 )
@@ -837,38 +839,32 @@ class ChatRunManager:
                             "Analysis was cancelled.", sub["locale"]
                         ),
                     }
+                final_payload: dict[str, Any] = {
+                    "tool_call_id": tool_id,
+                    "tool_name": tool_name,
+                }
+                if succeeded or (
+                    result is not None
+                    and (
+                        tool_name in ANALYSIS_TOOL_NAMES
+                        or (
+                            tool_name in SEARCH_RESULT_TOOL_NAMES
+                            and isinstance(result, list)
+                        )
+                    )
+                ):
+                    final_payload["output"] = result
+                if not succeeded:
+                    final_payload["detail"] = (
+                        result["error"]
+                        if isinstance(result, dict) and result.get("error")
+                        else localize_error(
+                            "Execution ended; the tool result is unknown.",
+                            sub["locale"],
+                        )
+                    )
                 await self.publish(
-                    rid,
-                    "tool_end" if succeeded else "tool_error",
-                    {
-                        "tool_call_id": tool_id,
-                        "tool_name": tool_name,
-                        **(
-                            {"output": result}
-                            if result is not None
-                            and (
-                                succeeded
-                                or tool_name in ANALYSIS_TOOL_NAMES
-                                or (
-                                    tool_name in SEARCH_RESULT_TOOL_NAMES
-                                    and isinstance(result, list)
-                                )
-                            )
-                            else {}
-                        ),
-                        **(
-                            {"output": summarize_tool_output(tool_name, completed)}
-                            if succeeded
-                            else {
-                                "detail": result.get("error")
-                                if isinstance(result, dict) and result.get("error")
-                                else localize_error(
-                                    "Execution ended; the tool result is unknown.",
-                                    sub["locale"],
-                                ),
-                            }
-                        ),
-                    },
+                    rid, "tool_end" if succeeded else "tool_error", final_payload
                 )
             try:
                 if status != "completed":

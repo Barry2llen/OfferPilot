@@ -137,7 +137,8 @@ async def test_history_worker_owns_session_and_does_not_block(monkeypatch, listi
         def __init__(self, *args):
             pass
 
-        def get_history(self, tid):
+        def get_history(self, tid, *, locale):
+            assert locale == "zh-CN"
             assert threading.get_ident() != owner
             entered.set()
             assert release.wait(3)

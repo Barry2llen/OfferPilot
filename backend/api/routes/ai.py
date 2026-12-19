@@ -320,7 +320,7 @@ def _read_chat_history(
             CheckpointRepository(session),
             request.app.state.checkpointer,
             ChatThreadFileRepository(session),
-        ).get_history(thread_id)
+        ).get_history(thread_id, locale=request_locale(request))
 
 
 @router.get(
@@ -883,7 +883,11 @@ async def get_chat_run(request: Request, run_id: str) -> dict[str, Any]:
     "/chat/runs/{run_id}/events",
     summary="Subscribe to chat events",
     description="Replay events after the supplied sequence, then follow live events. A snapshot replaces expired replay history and preserves merged analysis progress, phase messages and model retry details per tool call. Disconnecting does not cancel execution.",
-    response_description="Sequenced SSE events or a display snapshot.",
+    response_description=(
+        "Sequenced SSE events or a display snapshot. Web tool results contain source "
+        "summaries, a localized message for empty results, or per-URL read failures. "
+        "Mixed batches use tool_end. Entirely failed batches use tool_error."
+    ),
     responses=_RUN_ERRORS,
 )
 async def subscribe_chat_run(
@@ -940,8 +944,10 @@ async def cancel_chat_run(request: Request, run_id: str) -> dict[str, Any]:
         "SSE events include thread, token, reasoning, tool_start/progress/end/error, input_required/resolved, "
         "run_status, snapshot, final and error. The context_compaction event reports summary attempts, "
         "accepted summaries and failures. Analysis progress identifies its record and tool_call_id. "
-        "Web tool_end output lists sources. Failed reads include url, error (fetch_failed or "
-        "no_content), optional http_status and tag. All failed reads emit tool_error with that list."
+        "Web tool_end output lists sources or a localized message for empty results. "
+        "For MCP and SDK reads, failed URLs include url, error (fetch_failed or no_content), "
+        "optional http_status and tag. Mixed results use tool_end. If every page fails, "
+        "tool_error carries the list. Connection failures may only include detail."
     ),
     responses=_RUN_ERRORS,
 )

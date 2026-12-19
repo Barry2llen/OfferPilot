@@ -61,10 +61,11 @@ export default function ToolCallCard({
   const isQuery = isQueryTool(entry.name);
   const isAnalysis = isAnalysisTool(entry.name);
   const canExpand = hasToolDetails(entry);
-  const searchResults = useMemo(
-    () => getSearchResults(entry.name, entry.output).filter((result) => safeWebUrl(result.url)),
-    [entry.name, entry.output]
-  );
+  const searchResults = useMemo(() => {
+    const results = getSearchResults(entry.name, entry.output);
+    // Fetch counts include every requested URL, even when it cannot be linked.
+    return isFetchTool(entry.name) ? results : results.filter((result) => safeWebUrl(result.url));
+  }, [entry.name, entry.output]);
   const showSearchEmpty =
     isWebTool &&
     entry.status === "success" &&
@@ -156,7 +157,7 @@ export default function ToolCallCard({
               ) : isWebTool && entry.status === "error" ? (
                 <div className="text-xs text-error-text">{summary}</div>
               ) : showSearchEmpty ? (
-                <SearchEmptyState output={entry.output} />
+                <SearchEmptyState />
               ) : (
                 <ToolRawDetails entry={entry} />
               )}
@@ -274,50 +275,65 @@ function SearchResultList({ results }: { results: SearchResult[] }) {
   return (
     <div className="space-y-1.5">
       {results.map((result, index) => (
-        <a
-          key={`${result.url}-${index}`}
-          href={result.url}
-          target="_blank"
-          rel="noreferrer"
-          className="flex items-center gap-2 rounded-lg border border-border-light bg-surface-primary px-2.5 py-2 text-xs transition-colors hover:border-primary-200 hover:bg-info-bg/35"
-        >
-          {result.error ? (
-            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-error-text/10 font-semibold text-error-text" aria-hidden="true">!</span>
-          ) : (
-            <Favicon src={result.favicon} />
-          )}
-          <span className="min-w-0 flex-1">
-            <span className="block truncate font-medium text-text-primary">
-              {result.title || result.url}
-            </span>
-            {result.error ? (
-              <span className="block break-words text-error-text">
-                {i18n.t(result.error === "no_content" ? "chat.webNoContent" : "chat.webReadError")}
-                {result.http_status && ` · HTTP ${result.http_status}`}
-                {result.tag && ` · ${result.tag}`}
-              </span>
-            ) : (
-              <span className="block truncate text-xs text-text-muted">{formatUrl(result.url)}</span>
-            )}
-          </span>
-          <svg
-            className="h-3.5 w-3.5 shrink-0 text-text-muted"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 17L17 7M8 7h9v9" />
-          </svg>
-        </a>
+        <SearchResultRow key={`${result.url}-${index}`} result={result} />
       ))}
     </div>
   );
 }
 
-function SearchEmptyState({ output }: { output: unknown }) {
+function SearchResultRow({ result }: { result: SearchResult }) {
+  const href = safeWebUrl(result.url);
+  const className = "flex items-center gap-2 rounded-lg border border-border-light bg-surface-primary px-2.5 py-2 text-xs";
+  const details = (
+    <>
+      {result.error ? (
+        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-error-text/10 font-semibold text-error-text" aria-hidden="true">!</span>
+      ) : (
+        <Favicon src={result.favicon} />
+      )}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-medium text-text-primary" title={result.url}>
+          {result.title || result.url}
+        </span>
+        {result.error ? (
+          <span className="block wrap-anywhere text-error-text">
+            {i18n.t(result.error === "no_content" ? "chat.webNoContent" : "chat.webReadError")}
+            {result.http_status && ` · HTTP ${result.http_status}`}
+            {result.tag && ` · ${result.tag}`}
+          </span>
+        ) : (
+          <span className="block truncate text-xs text-text-muted">{formatUrl(result.url)}</span>
+        )}
+      </span>
+    </>
+  );
+
+  if (!href) return <div className={className}>{details}</div>;
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className={`${className} transition-colors hover:border-primary-200 hover:bg-info-bg/35`}
+    >
+      {details}
+      <svg
+        className="h-3.5 w-3.5 shrink-0 text-text-muted"
+        fill="none"
+        stroke="currentColor"
+        viewBox="0 0 24 24"
+        aria-hidden="true"
+      >
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 17L17 7M8 7h9v9" />
+      </svg>
+    </a>
+  );
+}
+
+function SearchEmptyState() {
   return (
     <div className="rounded-lg border border-border-light bg-surface-secondary/50 px-3 py-2 text-xs text-text-muted">
-      {getSearchEmptyMessage(output)}
+      {i18n.t("chat.searchEmpty")}
     </div>
   );
 }
@@ -456,7 +472,7 @@ function buildSummary(
         });
   }
   if (showSearchEmpty) {
-    return getSearchEmptyMessage(entry.output);
+    return i18n.t("chat.searchEmpty");
   }
   if (entry.output !== undefined) {
     return truncate(formatUnknown(entry.output).replace(/\s+/g, " "), 80);
@@ -676,17 +692,6 @@ function parseQueryToolOutput(output: unknown): QueryToolOutput | null {
         ? item.thirdChoiceDescription
         : undefined,
   };
-}
-
-function getSearchEmptyMessage(output: unknown): string {
-  const parsed = parseMaybeJson(output);
-  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-    const message = (parsed as Record<string, unknown>).message;
-    if (typeof message === "string" && message.trim()) {
-      return message;
-    }
-  }
-  return i18n.t("chat.searchEmpty");
 }
 
 function extractTextBlocks(value: unknown): string {
