@@ -362,7 +362,7 @@ export default function ProvidersPage() {
           selections={selections}
           onRefreshCapacity={async (id) => {
             const updated = await modelSelectionsApi.refreshCapacity(id);
-            refresh();
+            refresh((message) => addToast(message, "error"));
             return updated;
           }}
           onSubmit={handleSelectionSubmit}
