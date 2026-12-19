@@ -9,9 +9,10 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from agent.compaction.pipeline import build_supervisor_compactor
 from agent.compaction.summary_input import HANDOFF_PROMPT, attachment_manifest
-from agent.compaction.summary_xml import input_limit, normalize_summary
+from agent.compaction.summary_xml import input_limit, normalize_summary, query_history
 from schemas.config import Config, ContextCompactionConfig
 from schemas.model_selection import ThinkingSettings
+from schemas.query import QueryRequest
 from tests.handoff_fixture import xml_reply
 from tests.history_b import evaluate
 from tests.unit.test_context_compaction_integration import SummaryResolver, selection
@@ -94,6 +95,45 @@ def test_query_binding_multiple_parallel_answers():
     for idx in (1, -3, -4):
         assert normalize_summary(_summary(idx), raw, 2000) == out
     assert "invented" not in normalize_summary(_summary(-1), raw[1:], 2000)
+
+
+@pytest.mark.parametrize("has_artifact", [True, False])
+def test_query_binding_preserves_normalized_option_text(has_artifact):
+    args = {
+        "question": " Where should we look? ",
+        "selection_mode": "multiple",
+        "options": [
+            {"id": " shanghai ", "label": "Shanghai ", "description": "First"},
+            {"id": "beijing", "label": "Beijing", "description": "Second"},
+        ],
+    }
+    request = QueryRequest.model_validate(args)
+    option = request.options[0]
+    call = AIMessage(content="", tool_calls=[dict(id="city", name="query", args=args)])
+    result = ToolMessage(
+        name="query",
+        tool_call_id="city",
+        content=json.dumps(
+            {
+                "selected_options": [{"id": option.id, "label": option.label}],
+                "free_text": "Also search nearby cities",
+                "note": "Remote only",
+            }
+        ),
+        artifact=request.model_dump(exclude={"type"}) if has_artifact else None,
+    )
+    raw = [HumanMessage(content="Find jobs"), call, result]
+    records = query_history(raw)
+    record = ET.fromstring(records).find("user_input")
+    assert record is not None and record.attrib == {"index": "2", "type": "query"}
+    assert [(node.tag, node.text) for node in record] == [
+        ("question", "Where should we look?"),
+        ("selection", "Shanghai"),
+        ("free_text", "Also search nearby cities"),
+        ("note", "Remote only"),
+    ]
+    assert normalize_summary("Keep looking.", raw, 2000) == records + "Keep looking."
+    assert query_history([result]) == ""
 
 
 def test_attachment_identity_and_missing_note():

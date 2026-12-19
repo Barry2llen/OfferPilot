@@ -6,7 +6,9 @@ from collections.abc import Sequence
 from html import escape
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from pydantic import ValidationError
 
+from schemas.query import QueryRequest
 from utils.chat_attachment_content import attachment_content
 from utils.message_content import extract_text_content
 
@@ -49,28 +51,32 @@ def _query_fields(question: dict, result: ToolMessage) -> list[tuple[str, str]]:
         data = json.loads(user_text(result))
     except (ValueError, RecursionError):
         return []
+    if isinstance(result.artifact, dict):
+        try:
+            question = QueryRequest.model_validate(result.artifact).model_dump()
+        except ValidationError:
+            pass  # Legacy artifacts can contain only part of the request.
     title = question.get("question")
     if not isinstance(data, dict) or not isinstance(title, str) or not title.strip():
         return []
-    fields = [("question", title)]
+    fields = [("question", title.strip())]
     options = question.get("options") or []
     selected = data.get("selected_options") or []
     if not isinstance(options, list) or not isinstance(selected, list):
         return []
+    # The query tool strips whitespace from request text before the user sees it.
     labels = {
-        o["id"]: o.get("label")
-        for o in options
-        if isinstance(o, dict) and isinstance(o.get("id"), str)
+        option_id.strip(): label.strip()
+        for option in options
+        if isinstance(option, dict)
+        and isinstance(option_id := option.get("id"), str)
+        and isinstance(label := option.get("label"), str)
     }
     for item in selected:
         if not isinstance(item, dict) or not isinstance(item.get("id"), str):
             return []
         label = labels.get(item["id"])
-        if (
-            not isinstance(label, str)
-            or not label.strip()
-            or label != item.get("label")
-        ):
+        if not label or label != item.get("label"):
             return []
         fields.append(("selection", label))
     for key in ("free_text", "note"):
@@ -100,7 +106,10 @@ def _queries(prefix: Sequence[BaseMessage]) -> dict[int, str]:
             if not isinstance(m, ToolMessage):
                 calls.clear()
                 continue
-            fields = _query_fields(calls.pop(m.tool_call_id, {}), m)
+            question = calls.pop(m.tool_call_id, None)
+            if question is None:
+                continue
+            fields = _query_fields(question, m)
             if fields and not any(sensitive(value) for _, value in fields):
                 body = "".join(
                     f"<{tag}>{_escape(value)}</{tag}>" for tag, value in fields
