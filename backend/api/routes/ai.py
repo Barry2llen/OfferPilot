@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
+from agent.compaction import ContextCompactionError
 from db.repositories import (
     ChatFileRepository,
     ChatThreadFileRepository,
@@ -43,6 +44,8 @@ from schemas.ai import (
     AIChatRequest,
     AIChatResponse,
     AIChatStreamRequest,
+    CompactChatRequest,
+    CompactChatResponse,
     ThinkingOverride,
 )
 from schemas.chat_file import ChatFileDetail, ChatFileListItem
@@ -54,7 +57,7 @@ from services import (
     ModelSelectionService,
     UploadedChatFile,
 )
-from utils.i18n import request_locale
+from utils.i18n import public_run_error, request_locale
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -175,7 +178,7 @@ async def _parse_multipart_ai_chat_payload(
     form = await request.form()
     payload_data: dict[str, Any] = {
         "selection_id": form.get("selection_id"),
-        "prompt": _none_if_blank(form.get("prompt")),
+        "prompt": form.get("prompt"),
         "thread_id": _none_if_blank(form.get("thread_id")),
         "file_ids": _form_list(form, "file_ids"),
     }
@@ -531,6 +534,7 @@ async def get_chat_file_raw(
         "Requests wait in the conversation FIFO, including behind runs awaiting human input. "
         "A missing key is generated; an empty key or one longer than 128 characters returns 422. "
         "Reusing a key with a different submission locale returns 409. "
+        "Supervisor checks the prepared model input against the configured hard limit when compaction is enabled. "
         "Runs needing human input fail with 502; use the interactive endpoint instead."
     ),
     response_description="Returns the AI response and the conversation thread ID.",
@@ -552,7 +556,7 @@ async def get_chat_file_raw(
             example="Uploaded chat file is empty.",
         ),
         502: _error_response(
-            "The model could not be loaded or called.",
+            "The model could not be loaded or called, or a safe model input could not be prepared.",
             example="Model call failed after 3 retries.",
         ),
     },
@@ -638,10 +642,9 @@ async def _submit_chat_run(
                 except ValueError as error:
                     raise HTTPException(422, str(error)) from error
             service = _build_chat_file_service(request, session)
+            command_prompt = payload.command.prompt if payload.command else None
             prompt = (
-                (payload.command.prompt if payload.command else None)
-                or payload.prompt
-                or ""
+                command_prompt if command_prompt is not None else (payload.prompt or "")
             )
             try:
                 prepared = service.prepare_prompt(
@@ -698,6 +701,57 @@ _RUN_ERRORS: dict[int | str, dict[str, Any]] = {
     }.items()
 }
 
+_CONTEXT_ERRORS: dict[int | str, dict[str, Any]] = {
+    code: _error_response(msg, example=msg)
+    for code, msg in {
+        404: "Conversation or model selection not found.",
+        409: "The conversation is busy or compaction is disabled.",
+        422: "Invalid selection or thinking override.",
+        503: "Context could not be prepared. Check capacity and retry.",
+    }.items()
+}
+
+
+async def _context_request(
+    request: Request, thread_id: str, body: CompactChatRequest, *, estimate_only: bool
+) -> CompactChatResponse:
+    try:
+        return await request.app.state.chat_runs.compact(
+            thread_id, body, estimate_only=estimate_only
+        )
+    except ContextCompactionError as error:
+        detail = public_run_error(
+            f"Context compaction failed: {error}", request_locale(request)
+        )
+        raise HTTPException(503, detail) from error
+
+
+@router.post(
+    "/chats/{thread_id}/compact",
+    summary="Compact conversation context",
+    description="Synchronously replace the committed inference handoff using the current selection. No new messages, model answer or chat run. The operation conflicts with submission, queued or active work, pending input, deletion and other compactions.",
+    response_description="Estimated input before and after compaction and committed revision. No saving leaves the revision unchanged.",
+    responses=_CONTEXT_ERRORS,
+)
+async def compact_chat(
+    request: Request, thread_id: str, body: CompactChatRequest
+) -> CompactChatResponse:
+    return await _context_request(request, thread_id, body, estimate_only=False)
+
+
+@router.post(
+    "/chats/{thread_id}/context",
+    summary="Estimate conversation context",
+    description="Count the current deterministic input view including tools, system prompts and attachments. Does not generate a summary or write a checkpoint.",
+    response_description="Current input estimate in both token fields and the committed revision.",
+    responses=_CONTEXT_ERRORS,
+)
+async def estimate_chat_context(
+    request: Request, thread_id: str, body: CompactChatRequest
+) -> CompactChatResponse:
+    return await _context_request(request, thread_id, body, estimate_only=True)
+
+
 _RUN_BODY = {
     "requestBody": {
         "required": True,
@@ -714,7 +768,7 @@ _RUN_BODY = {
                         },
                         "prompt": {
                             "type": "string",
-                            "description": "User message; optional with attachments.",
+                            "description": "User text, preserved verbatim. Optional with attachments.",
                         },
                         "thread_id": {
                             "type": "string",
@@ -744,6 +798,20 @@ _RUN_BODY = {
                             "type": "array",
                             "items": {"type": "string"},
                             "description": "Previously uploaded attachment IDs.",
+                        },
+                        "command": {
+                            "type": "string",
+                            "description": "JSON-encoded prompt command. Embed the original prompt here to preserve line endings in multipart requests.",
+                            "example": '{"type":"prompt","prompt":"Compare roles first."}',
+                        }
+                        if media == "multipart/form-data"
+                        else {
+                            "type": "object",
+                            "description": "Prompt command with a type and optional prompt. The command prompt takes precedence when provided.",
+                            "example": {
+                                "type": "prompt",
+                                "prompt": "Compare roles first.",
+                            },
                         },
                         **(
                             {
@@ -863,8 +931,16 @@ async def cancel_chat_run(request: Request, run_id: str) -> dict[str, Any]:
     "/chat/stream",
     openapi_extra=_RUN_BODY,
     summary="Start and subscribe to a chat run",
-    description="Compatibility entry point for prompt submissions. Execution survives SSE disconnection. Answers use the separate run input endpoint; legacy query/retry commands return 410.",
-    response_description="SSE events including thread, token, reasoning, tool_start/progress/end/error, input_required/resolved, run_status, snapshot, final and error. Analysis progress identifies its record and tool_call_id.",
+    description=(
+        "Compatibility entry point for prompt submissions. Execution survives SSE disconnection. "
+        "When enabled, Supervisor compacts its model view and requests input when a safe request cannot be prepared. "
+        "Answers use the separate run input endpoint. Legacy query/retry commands return 410."
+    ),
+    response_description=(
+        "SSE events include thread, token, reasoning, tool_start/progress/end/error, input_required/resolved, "
+        "run_status, snapshot, final and error. The context_compaction event reports summary attempts, "
+        "accepted summaries and failures. Analysis progress identifies its record and tool_call_id."
+    ),
     responses=_RUN_ERRORS,
 )
 async def chat_stream(request: Request) -> StreamingResponse:

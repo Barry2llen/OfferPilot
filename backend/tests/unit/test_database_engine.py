@@ -1,17 +1,27 @@
 import asyncio
 import os
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.schema import CreateSchema, DropSchema
 
+from agent.checkpointers import DatabaseCheckpointer
 from db.engine import (
     AsyncDatabaseManager,
     DatabaseManager,
     build_async_database_url,
     build_database_url,
 )
+from db.repositories import ModelSelectionRepository
 from exceptions import DatabaseConfigurationError
 from schemas.config import PostgreSQLDatabaseConfig, SQLiteDatabaseConfig
+from schemas.model_capacity import CapacityDiscovery, CapacityLimits
+from services.model_selection_service import ModelSelectionService
+from tests.context_trace import stage, trace_checkpoint
 
 
 def test_build_database_url_for_sqlite(
@@ -320,7 +330,7 @@ def test_async_database_manager_session_scope_and_connection_check(
     asyncio.run(run())
 
 
-def test_postgresql_connection_check_optional() -> None:
+def _postgresql_test_config() -> PostgreSQLDatabaseConfig:
     required_env = [
         "TEST_POSTGRES_HOST",
         "TEST_POSTGRES_DATABASE",
@@ -330,7 +340,7 @@ def test_postgresql_connection_check_optional() -> None:
     if any(not os.getenv(key) for key in required_env):
         pytest.skip("PostgreSQL integration environment is not configured.")
 
-    config = PostgreSQLDatabaseConfig(
+    return PostgreSQLDatabaseConfig(
         host=os.environ["TEST_POSTGRES_HOST"],
         port=int(os.getenv("TEST_POSTGRES_PORT", "5432")),
         database=os.environ["TEST_POSTGRES_DATABASE"],
@@ -338,8 +348,133 @@ def test_postgresql_connection_check_optional() -> None:
         password=os.environ["TEST_POSTGRES_PASSWORD"],
         driver=os.getenv("TEST_POSTGRES_DRIVER", "psycopg"),
     )
-    manager = DatabaseManager(config)
+
+
+def test_postgresql_connection_check_optional() -> None:
+    manager = DatabaseManager(_postgresql_test_config())
     try:
         assert manager.check_connection() is True
     finally:
         manager.dispose()
+
+
+@contextmanager
+def _isolated_postgres():
+    manager = DatabaseManager(_postgresql_test_config())
+    engine = manager.get_engine()
+    schema = f"capacity_test_{uuid4().hex}"
+    with engine.begin() as connection:
+        connection.execute(CreateSchema(schema))
+    engine.dispose()
+
+    @event.listens_for(engine, "connect")
+    def use_test_schema(raw_connection, _) -> None:
+        raw_connection.autocommit = True
+        try:
+            with raw_connection.cursor() as cursor:
+                cursor.execute(f"SET search_path TO {schema}")
+        finally:
+            raw_connection.autocommit = False
+
+    try:
+        yield manager
+    finally:
+        with engine.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        manager.dispose()
+
+
+def test_postgresql_upgrades_populated_model_selections_and_refreshes_cache() -> None:
+    with _isolated_postgres() as manager:
+        engine = manager.get_engine()
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "CREATE TABLE tb_model_provider (name VARCHAR(255) PRIMARY KEY, provider VARCHAR(32) NOT NULL, base_url VARCHAR(255), api_key VARCHAR(255))"
+                )
+            )
+            connection.execute(
+                text(
+                    "CREATE TABLE tb_model_selection (id INTEGER PRIMARY KEY, provider_name VARCHAR(255) NOT NULL REFERENCES tb_model_provider(name), model_name VARCHAR(255) NOT NULL, supports_image_input BOOLEAN NOT NULL DEFAULT FALSE, api_mode VARCHAR(32), thinking JSON, extra_params JSON)"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO tb_model_provider (name, provider) VALUES ('legacy', 'anthropic')"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO tb_model_selection (id, provider_name, model_name) VALUES (1, 'legacy', 'model')"
+                )
+            )
+        manager.initialize_tables()
+        manager.initialize_tables()
+        with manager.session_scope() as session:
+            service = ModelSelectionService(ModelSelectionRepository(session))
+            saved = service.get_by_id(1)
+            assert saved is not None and saved.model_name == "model"
+            assert saved.context_window_tokens_override is None
+            assert saved.max_input_tokens_override is None
+            assert saved.capacity_discovery is None
+            service.update(
+                saved.model_copy(update={"context_window_tokens_override": 144_000})
+            )
+        now = datetime.now(UTC)
+        for i in range(2):
+            with manager.session_scope() as session:
+                service = ModelSelectionService(ModelSelectionRepository(session))
+                service.store_discovery(
+                    1,
+                    CapacityDiscovery(
+                        fingerprint="scope",
+                        checked_at=now + timedelta(minutes=i),
+                        observed_at=now + timedelta(minutes=i),
+                        available=True,
+                        limits=CapacityLimits(context_window_tokens=180_000 + i),
+                    ),
+                    lambda _: "scope",
+                )
+        with manager.session_scope() as session:
+            updated = ModelSelectionService(
+                ModelSelectionRepository(session)
+            ).get_by_id(1)
+            assert updated and updated.context_window_tokens_override == 144_000
+            assert updated.max_input_tokens_override is None
+            assert updated.capacity_discovery
+            assert updated.capacity_discovery.limits.context_window_tokens == 180_001
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+def test_checkpoint_payloads_serialized_once(
+    postgres, temporary_database_manager, temporary_async_database_manager
+):
+    from contextlib import nullcontext
+
+    with (
+        _isolated_postgres() if postgres else nullcontext(temporary_database_manager)
+    ) as db:
+        db.initialize_tables()
+        saver = DatabaseCheckpointer(db, temporary_async_database_manager)
+        cp = trace_checkpoint("1", stage(0))
+        cp["channel_values"] = {
+            "messages": stage(0),
+            "context_compaction": {
+                "status": "pending_auto_compact",
+                "revision": 0,
+                "messages": [],
+            },
+        }
+        cp["channel_versions"]["context_compaction"] = "1"
+        with patch.object(
+            saver.serde, "dumps_typed", wraps=saver.serde.dumps_typed
+        ) as dumps:
+            saved = saver.put(
+                {"configurable": {"thread_id": "round5"}},
+                cp,
+                {"source": "input", "step": 0, "parents": {}},
+                cp["channel_versions"],
+            )
+            assert dumps.call_count == 4
+        restored = saver.get(saved)
+        assert restored and restored["channel_values"] == cp["channel_values"]

@@ -15,6 +15,7 @@ import type { ChatRun, PendingQueryInput } from "@/app/lib/api/types";
 vi.mock("@/app/lib/api/ai", () => ({
   aiChatApi: {
     listRuns: vi.fn(),
+    compact: vi.fn(),
     getHistory: vi.fn(),
     runEvents: vi.fn(),
     createRun: vi.fn(),
@@ -341,4 +342,33 @@ it("reuses an unconfirmed command key only for the same command", async () => {
   const calls = vi.mocked(aiChatApi.createRun).mock.calls;
   expect(calls[0][1]).toBe(calls[1][1]);
   expect(calls[2][1]).not.toBe(calls[1][1]);
+});
+
+it("blocks manual compaction while waiting for input", async () => {
+  const { result } = mount();
+  await waitFor(() => expect(result.current.chat.isStreaming).toBe(true));
+  await expect(result.current.chat.compactContext("t", { selection_id: 1 })).rejects.toThrow();
+  expect(aiChatApi.compact).not.toHaveBeenCalled();
+});
+
+it("compacts once without submitting or replacing history, including across navigation", async () => {
+  vi.mocked(aiChatApi.listRuns).mockResolvedValue([]);
+  const { result } = mount();
+  await waitFor(() => expect(result.current.chat.messages.length).toBe(1));
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof aiChatApi.compact>>>();
+  vi.mocked(aiChatApi.compact).mockReturnValue(pending.promise);
+  const body = { selection_id: 1, thinking_override: { value: "high" } };
+  const operation = result.current.chat.compactContext("t", body);
+  await expect(result.current.chat.compactContext("t", body)).rejects.toThrow();
+  expect(aiChatApi.compact).toHaveBeenCalledExactlyOnceWith("t", body);
+  expect(aiChatApi.createRun).not.toHaveBeenCalled();
+  act(() => result.current.actions.setThreadId("other"));
+  await waitFor(() => expect(result.current.app.currentThreadId).toBe("other"));
+  const version = result.current.app.chatHistoryVersion;
+  await act(async () => {
+    pending.resolve({ thread_id: "t", changed: true, available_input_tokens: 5000, trigger_input_tokens: 4500, before_tokens: 2000, after_tokens: 750, revision: 1 });
+    await operation;
+  });
+  expect(result.current.app.chatHistoryVersion).toBe(version);
+  expect(aiChatApi.createRun).not.toHaveBeenCalled();
 });

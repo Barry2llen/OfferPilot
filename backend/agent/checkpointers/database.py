@@ -49,6 +49,25 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
         self._sync_manager = sync_manager
         self._async_manager = async_manager
 
+    @staticmethod
+    def _requires_current_parent(
+        row: GraphCheckpointORM, values: dict[str, Any], new_versions: ChannelVersions
+    ) -> bool:
+        return bool(
+            row.parent_checkpoint_id
+            and row.source in {"loop", "update"}
+            and "context_compaction" in new_versions
+            and isinstance(sidecar := values.get("context_compaction"), dict)
+            and "revision" in sidecar
+        )
+
+    async def is_superseded(self, thread: str, expected: str) -> bool:
+        """Check the parent generation without loading historical message blobs."""
+        async with self._async_manager.session_scope() as session:
+            latest = await AsyncCheckpointRepository(session).get_checkpoint(thread, "")
+            # Async graph durability may still be committing the expected parent.
+            return latest is not None and latest.checkpoint_id > expected
+
     @override
     def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
         thread_id, checkpoint_ns, checkpoint_id = self._get_config_values(config)
@@ -152,17 +171,19 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
         values = checkpoint.get("channel_values", {})
         checkpoint_body = checkpoint.copy()
         checkpoint_body.pop("channel_values", None)
+        checkpoint_type, checkpoint_payload = self.serde.dumps_typed(checkpoint_body)
         metadata_payload = get_checkpoint_metadata(config, metadata)
+        metadata_type, metadata_bytes = self.serde.dumps_typed(metadata_payload)
 
         checkpoint_row = GraphCheckpointORM(
             thread_id=thread_id,
             checkpoint_ns=checkpoint_ns,
             checkpoint_id=checkpoint["id"],
             parent_checkpoint_id=parent_checkpoint_id,
-            checkpoint_type=self.serde.dumps_typed(checkpoint_body)[0],
-            checkpoint_payload=self.serde.dumps_typed(checkpoint_body)[1],
-            metadata_type=self.serde.dumps_typed(metadata_payload)[0],
-            metadata_payload=self.serde.dumps_typed(metadata_payload)[1],
+            checkpoint_type=checkpoint_type,
+            checkpoint_payload=checkpoint_payload,
+            metadata_type=metadata_type,
+            metadata_payload=metadata_bytes,
             source=metadata_payload.get("source"),
             step=metadata_payload.get("step"),
             run_id=metadata_payload.get("run_id"),
@@ -183,7 +204,12 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
 
         with self._sync_manager.session_scope() as session:
             repository = CheckpointRepository(session)
-            repository.save_checkpoint(checkpoint_row)
+            repository.save_checkpoint(
+                checkpoint_row,
+                require_head=self._requires_current_parent(
+                    checkpoint_row, values, new_versions
+                ),
+            )
             if blob_rows:
                 repository.save_blobs(blob_rows)
 
@@ -507,7 +533,12 @@ class DatabaseCheckpointer(BaseCheckpointSaver[str]):
 
         async with self._async_manager.session_scope() as session:
             repository = AsyncCheckpointRepository(session)
-            await repository.save_checkpoint(checkpoint_row)
+            await repository.save_checkpoint(
+                checkpoint_row,
+                require_head=self._requires_current_parent(
+                    checkpoint_row, values, new_versions
+                ),
+            )
             if blob_rows:
                 await repository.save_blobs(blob_rows)
 

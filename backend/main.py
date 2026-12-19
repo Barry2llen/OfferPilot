@@ -15,7 +15,7 @@ from agent.agents.supervisor import (
     get_supervisor_tools,
 )
 from agent.checkpointers import DatabaseCheckpointer
-from agent.compaction import DatabaseCompactionModelResolver
+from agent.compaction import DatabaseCompactionModelResolver, DefaultContextBudgetPolicy
 from agent.interactions import InteractionError
 from agent.tools.analysis import AnalysisToolDependencies
 from api import (
@@ -63,6 +63,9 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         install_windows_connection_reset_filter()
         app.state.config = target_config
+        app.state.context_budget_policy = DefaultContextBudgetPolicy(
+            target_config.context_compaction
+        )
         app.state.database = configure_database_manager(target_config.database)
         app.state.async_database = configure_async_database_manager(
             target_config.database
@@ -93,18 +96,22 @@ def create_app(
         app.state.analysis_service = analysis_service
         supervisor_tools = await get_supervisor_tools(config=target_config)
         supervisor_tools.extend(get_analysis_tools_for_supervisor(analysis_service))
-        app.state.supervisor_agent = SupervisorAgent(
+        supervisor = SupervisorAgent(
             checkpointer=app.state.checkpointer,
             config=target_config,
             tools=supervisor_tools,
+            context_database=app.state.database,
+            context_budget_policy=app.state.context_budget_policy,
             compaction_model_resolver=DatabaseCompactionModelResolver(
                 app.state.database
             ),
-        ).get_agent()
+        )
+        app.state.supervisor_agent = supervisor.get_agent()
         app.state.chat_runs = ChatRunManager(
             config=target_config,
             database=app.state.database,
             agent=app.state.supervisor_agent,
+            model_call=supervisor.model_call,
         )
         yield
         await app.state.chat_runs.shutdown()

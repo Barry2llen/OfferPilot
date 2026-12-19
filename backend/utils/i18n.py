@@ -122,9 +122,66 @@ MESSAGES: dict[str, dict[Locale, str]] = {
         "zh-CN": "模型调用失败。",
         "en-US": "The model call failed.",
     },
+    "contextBusy": {
+        "zh-CN": "该会话正在处理其他操作，请稍后重试。",
+        "en-US": "Conversation is busy. Try again later.",
+    },
+    "contextDisabled": {
+        "zh-CN": "上下文压缩已关闭。",
+        "en-US": "Context compaction is disabled.",
+    },
+    "contextMissing": {"zh-CN": "未找到会话记录。", "en-US": "Chat history not found."},
+    "contextThinking": {
+        "zh-CN": "思考设置无效。",
+        "en-US": "Invalid thinking override.",
+    },
+    "contextFixed": {
+        "zh-CN": "常驻指令、工具和附件清单已占满可用空间，请减少工具或改用更大窗口的主模型。",
+        "en-US": "Fixed instructions, tools and attachment references leave no room. Reduce tools or select a larger main model.",
+    },
+    "contextLoop": {
+        "zh-CN": "连续回查相同内容且没有进展，请调整请求后重试。",
+        "en-US": "Repeated reads made no progress. Refine the request and retry.",
+    },
+    "contextRetry": {
+        "zh-CN": "未能生成有效且足够短的摘要，请重试或更换摘要模型。",
+        "en-US": "Could not produce a short enough usable handoff. Retry or change the summary model.",
+    },
+    "contextChanged": {
+        "zh-CN": "会话或附件访问权限已变更，请检查附件后重试。",
+        "en-US": "Conversation or attachment access changed. Check the files and retry.",
+    },
     "contextCompactionFailed": {
         "zh-CN": "上下文压缩失败：{detail}",
         "en-US": "Context compaction failed: {detail}",
+    },
+    "contextInputTooLarge": {
+        "zh-CN": "当前输入超出模型可用容量，请调整模型或安全余量。",
+        "en-US": "The input exceeds available capacity. Check the model and safety margin.",
+    },
+    "contextBudgetInvalid": {
+        "zh-CN": "模型上下文预算无效，请检查窗口、输出上限、预留和压缩水位。",
+        "en-US": "The model context budget is invalid. Check the window, output limit, reserve, and compaction watermarks.",
+    },
+    "contextBudgetInvalidFor": {
+        "zh-CN": "模型 {model} 的上下文预算无效。请在模型设置中检查容量、输出上限和安全余量。",
+        "en-US": "The context budget for {model} is invalid. Check capacity, the output limit, and the safety margin in model settings.",
+    },
+    "contextToolExchangeInvalid": {
+        "zh-CN": "历史工具调用与结果无法正确配对，模型请求已停止。",
+        "en-US": "The model request stopped because historical tool calls and results could not be matched.",
+    },
+    "contextSummaryCapacity": {
+        "zh-CN": "摘要模型的上下文窗口无法容纳这次摘要请求。请选择输入容量更大的摘要模型。",
+        "en-US": "The summary request exceeds the summary model's context window. Choose a summary model with a larger input capacity.",
+    },
+    "contextSummaryCapacityFor": {
+        "zh-CN": "这次摘要请求超出了模型 {model} 的可用输入容量。请选择输入容量更大的摘要模型。",
+        "en-US": "The summary request exceeds the input capacity of {model}. Choose a summary model with a larger input capacity.",
+    },
+    "contextSummaryOutputLimit": {
+        "zh-CN": "无法为摘要模型应用足够的生成额度，请检查压缩配置和摘要模型的输出设置。",
+        "en-US": "A sufficient generation limit could not be applied. Check the compaction and summary model output settings.",
     },
     "modelRetry": {
         "zh-CN": "模型调用失败，正在重试（第 {attempt}/{max_attempts} 次）。",
@@ -301,6 +358,10 @@ def _suffix(raw: str, marker: str) -> str:
 
 
 _RUN_ERROR_KEYS: Mapping[str, str] = {
+    "Conversation is busy. Try again later.": "contextBusy",
+    "Context compaction is disabled.": "contextDisabled",
+    "Chat history not found.": "contextMissing",
+    "Invalid thinking override.": "contextThinking",
     "Analysis was cancelled.": "analysisCancelled",
     "Analysis was superseded by a newer job.": "analysisSuperseded",
     "Backend stopped; analysis was interrupted.": "analysisInterrupted",
@@ -482,6 +543,8 @@ def _known_error_message(
         "Invalid thinking token budget": "思考 token 预算无效",
         "Anthropic budget requires max_tokens greater than the budget": "Anthropic 的输出 token 上限必须大于思考预算",
         "Invalid thinking value": "思考设置的值无效",
+        "chat_completions_output_limit_field is only supported for OpenAI Compatible models": "只有 OpenAI 兼容模型支持 chat_completions_output_limit_field",
+        "chat_completions_output_limit_field must be max_tokens or max_completion_tokens": "chat_completions_output_limit_field 必须为 max_tokens 或 max_completion_tokens",
         "Credentials cannot be stored in advanced parameters": "高级参数中不能保存凭据",
         "max_tokens is managed by the Anthropic budget setting": "Anthropic 思考预算模式的输出上限由专门的设置管理",
         "Google advanced parameters contain managed fields": "Google 高级参数包含由应用管理的字段",
@@ -515,6 +578,12 @@ def _known_error_message(
         return translate("notFound", locale)
 
     for marker, key, parameter in (
+        ("Invalid model context budget for ", "contextBudgetInvalidFor", "model"),
+        (
+            "The summary input exceeds the summary model's context capacity for ",
+            "contextSummaryCapacityFor",
+            "model",
+        ),
         ("Model selection not found:", "modelSelectionNotFound", "id"),
         ("Model provider not found:", "modelProviderNotFound", "name"),
         ("Model provider already exists:", "modelProviderAlreadyExists", "name"),
@@ -538,12 +607,29 @@ def _known_error_message(
         return translate("modelProviderUnsupported", locale)
     if "selection_id is required" in lowered:
         return translate("selectionRequired", locale)
+    if locale == "zh-CN":
+        if limit := re.fullmatch(
+            r"The requested output limit (\d+) exceeds the model maximum of (\d+)\.",
+            raw,
+        ):
+            return f"请求的输出上限 {limit[1]} 超过了模型最大输出量 {limit[2]}。"
+        if limit := re.fullmatch(
+            r"The output limit must be at least (\d+) for the selected API\.", raw
+        ):
+            return f"所选 API 的输出上限至少为 {limit[1]}。"
+        if raw.endswith("must be a positive integer when configured."):
+            return (
+                raw.removesuffix(" must be a positive integer when configured.")
+                + " 必须是正整数。"
+            )
+        if raw == "max_tokens must exceed the Anthropic thinking budget.":
+            return "max_tokens 必须大于 Anthropic 的思考预算。"
     if raw.startswith("Context compaction failed:"):
         marker = "Context compaction failed:"
         return translate(
             "contextCompactionFailed",
             locale,
-            detail=_suffix(raw, marker),
+            detail=localize_error(_suffix(raw, marker), locale),
         )
     if "uploaded chat file is empty" in lowered or "uploaded file is empty" in lowered:
         return translate("emptyFile", locale)
@@ -703,10 +789,44 @@ def public_run_error(
     if isinstance(error, TimeoutError):
         return localize_error("User input timed out.", locale)
     if raw.startswith("Context compaction failed:"):
+        reason = _suffix(raw, "Context compaction failed:")
+        if reason.startswith(
+            (
+                "Invalid model context budget for ",
+                "The summary input exceeds the summary model's context capacity for ",
+            )
+        ):
+            return localize_error(raw, locale)
+        key = next(
+            (
+                key
+                for prefix, key in (
+                    ("Model input exceeds the hard limit", "contextInputTooLarge"),
+                    ("Fixed context", "contextFixed"),
+                    ("Summary rejected", "contextRetry"),
+                    ("Summary generation failed", "contextRetry"),
+                    ("Repeated retrieval", "contextLoop"),
+                    ("Context changed", "contextChanged"),
+                    ("Attachment access", "contextChanged"),
+                    ("Invalid model context budget", "contextBudgetInvalid"),
+                    ("Invalid tool exchange", "contextToolExchangeInvalid"),
+                    ("The summary input exceeds", "contextSummaryCapacity"),
+                    ("The summary model output limit", "contextSummaryOutputLimit"),
+                    (
+                        "Cannot apply the summary output limit",
+                        "contextSummaryOutputLimit",
+                    ),
+                )
+                if reason.startswith(prefix)
+            ),
+            None,
+        )
         return translate(
             "contextCompactionFailed",
             locale,
-            detail=localize_error(
+            detail=translate(key, locale)
+            if key
+            else localize_error(
                 "Chat execution failed. See server logs for details.", locale
             ),
         )

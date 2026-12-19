@@ -2,6 +2,7 @@ import json
 from functools import lru_cache
 from inspect import signature
 from typing import Any, Literal, override
+from urllib.parse import urlsplit
 
 from langchain.chat_models import BaseChatModel, init_chat_model
 from langchain_core.language_models import LanguageModelInput
@@ -9,11 +10,20 @@ from langchain_core.messages import AIMessage, SystemMessage
 from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_deepseek import ChatDeepSeek
 from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field, SecretStr
 
 from exceptions import ChatModelLoadError
-from schemas.model_selection import ModelSelection, google_extra_params
+from schemas.model_provider import ModelConnection
+from schemas.model_selection import (
+    CHAT_COMPLETIONS_OUTPUT_LIMIT_FIELD,
+    ModelSelection,
+    google_extra_params,
+)
 from utils.logger import logger
+from utils.model_connection import resolve_model_connection
+
+from .output_limits import provider_extra_params
 
 
 class GoogleConfiguredChatModel(ChatGoogleGenerativeAI):
@@ -36,6 +46,23 @@ class GoogleConfiguredChatModel(ChatGoogleGenerativeAI):
         ):
             config.temperature = None
         return request
+
+
+class _LegacyOpenAIChatModel(ChatOpenAI):
+    """Apply the older limit field after LangChain selects the wire protocol."""
+
+    @override
+    def _get_request_payload(
+        self,
+        input_: LanguageModelInput,
+        *,
+        stop: list[str] | None = None,
+        **kwargs: Any,
+    ) -> dict:
+        payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        if "messages" in payload and "max_completion_tokens" in payload:
+            payload["max_tokens"] = payload.pop("max_completion_tokens")
+        return payload
 
 
 class DeepSeekThinkingChatModel(ChatDeepSeek):
@@ -254,23 +281,40 @@ def _openai_model_options(
     return options
 
 
+def _uses_legacy_chat_limit(base_url: str | None, setting: str | None) -> bool:
+    if setting is not None:
+        return setting == "max_tokens"
+    try:
+        endpoint = urlsplit(base_url or "")
+        return endpoint.port == 11434 and endpoint.hostname in {
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "ollama",
+            "host.docker.internal",
+        }
+    except ValueError:
+        return False
+
+
 def load_chat_model(
     model_selection: ModelSelection | None, **kwargs: Any
 ) -> BaseChatModel:
     if model_selection is None:
         raise ChatModelLoadError("Model selection is required to load a chat model.")
+    extra_params = provider_extra_params(model_selection)
     return _load_chat_model_cached(
         provider_name=model_selection.provider.provider,
         model_name=model_selection.model_name,
-        base_url=model_selection.provider.base_url,
-        api_key=model_selection.provider.api_key,
+        connection=model_selection._prepared_connection
+        or resolve_model_connection(model_selection),
         options_json=json.dumps(
             {
                 "api_mode": model_selection.api_mode,
                 "thinking": model_selection.thinking.model_dump()
                 if model_selection.thinking
                 else None,
-                "extra_params": model_selection.extra_params,
+                "extra_params": extra_params,
             },
             sort_keys=True,
         ),
@@ -283,17 +327,13 @@ def _load_chat_model_cached(
     *,
     provider_name: str,
     model_name: str,
-    base_url: str | None,
-    api_key: str | None,
+    connection: ModelConnection,
     options_json: str = "{}",
     _omit_default_temperature: bool = False,
     **kwargs: Any,
 ) -> BaseChatModel:
 
-    from dotenv import load_dotenv
-
-    load_dotenv(override=True)
-
+    base_url, api_key = connection.base_url, connection.api_key
     required_base_and_key = False
 
     model_provider = provider_name.lower()
@@ -308,16 +348,39 @@ def _load_chat_model_cached(
 
     options = json.loads(options_json)
     extra_params = options.get("extra_params") or {}
+    legacy_chat_limit = required_base_and_key and _uses_legacy_chat_limit(
+        base_url, extra_params.pop(CHAT_COMPLETIONS_OUTPUT_LIMIT_FIELD, None)
+    )
     options_kwargs = (
         {} if model_provider == "google_genai" and extra_params else dict(extra_params)
     )
     if extra_params and model_provider in {"openai", "deepseek"}:
-        from langchain_openai import ChatOpenAI
-
         model_class = (
             DeepSeekThinkingChatModel if model_provider == "deepseek" else ChatOpenAI
         )
         options_kwargs = _openai_model_options(extra_params, model_class)
+    if model_provider == "openai":
+        if api_key is None and connection.official_api != "openai":
+            # The SDK reads OPENAI_API_KEY for None and omits auth for an empty key.
+            api_key = ""
+        options_kwargs.pop("openai_api_base", None)
+        options_kwargs.pop("openai_organization", None)
+        if connection.organization:
+            options_kwargs["organization"] = connection.organization
+        if connection.output_version:
+            options_kwargs["output_version"] = connection.output_version
+        if connection.default_stream_usage:
+            options_kwargs["stream_usage"] = True
+    elif model_provider == "anthropic":
+        options_kwargs.pop("anthropic_api_url", None)
+    elif model_provider == "deepseek":
+        options_kwargs.pop("api_base", None)
+    elif model_provider == "google_genai":
+        options_kwargs["vertexai"] = connection.vertexai
+        if connection.project:
+            options_kwargs["project"] = connection.project
+        if connection.location:
+            options_kwargs["location"] = connection.location
     thinking = options.get("thinking")
     mode = options.get("api_mode", "auto")
     if model_provider == "openai" and mode != "auto":
@@ -352,10 +415,17 @@ def _load_chat_model_cached(
                 }
             elif kind == "budget" and value is not None:
                 options_kwargs["thinking"] = {"type": "enabled", "budget_tokens": value}
-                options_kwargs["max_tokens"] = thinking["max_tokens"]
+                options_kwargs.setdefault("max_tokens", thinking["max_tokens"])
     options_kwargs.update(kwargs)
 
     try:
+        if legacy_chat_limit:
+            return _LegacyOpenAIChatModel(
+                model=model_name,
+                base_url=base_url,
+                api_key=SecretStr(api_key) if api_key is not None else None,
+                **options_kwargs,
+            )
         if model_provider == "google_genai" and (
             extra_params or _omit_default_temperature
         ):
@@ -365,6 +435,7 @@ def _load_chat_model_cached(
                 request_options=google_extra_params(extra_params),
                 forced_temperature=kwargs.get("temperature"),
                 omit_default_temperature=_omit_default_temperature,
+                client_options=base_url,
                 **options_kwargs,
             )
         if model_provider == "deepseek":
@@ -383,7 +454,7 @@ def _load_chat_model_cached(
                 api_key=api_key,
                 **options_kwargs,
             )
-            if required_base_and_key
+            if required_base_and_key or base_url is not None
             else init_chat_model(
                 model_provider=model_provider,
                 model=model_name,

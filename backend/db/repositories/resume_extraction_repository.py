@@ -1,6 +1,7 @@
 from datetime import datetime
+from itertools import batched
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from db.models import ResumeExtractionORM
@@ -14,6 +15,15 @@ class ResumeExtractionRepository:
 
     def get_by_resume_id(self, resume_id: int) -> ResumeExtractionORM | None:
         return self._session.get(ResumeExtractionORM, resume_id)
+
+    def existing_ids(self, ids: set[int]) -> set[int]:
+        """Read only keys, in batches below the SQLite bind parameter limit."""
+        column = ResumeExtractionORM.resume_id
+        return {
+            key
+            for batch in batched(ids, 500)
+            for key in self._session.scalars(select(column).where(column.in_(batch)))
+        }
 
     def recover_processing(self) -> None:
         self._session.execute(

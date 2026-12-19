@@ -6,16 +6,28 @@ database:
 resume_upload_dir: "./data/resumes"
 chat_file_upload_dir: "./data/chat_files"
 
+# Configure custom model endpoint credentials in Model Settings.
+# OPENAI_API_KEY is a fallback for the official OpenAI connection.
+
 graph_recursion_limit: 100
 
 context_compaction:
   enabled: true
+  # Shared-window fallback when the model or its budget semantics are unknown.
   default_max_context_tokens: 128000
+  # Reserve used for input budgeting. An unknown model keeps its generation default.
+  # Model Settings checks explicit output limits after resolving provider capacity.
   reserved_output_tokens: 20000
   safety_margin_tokens: 10000
-  keep_recent_turns: 4
+  trigger_input_ratio: 0.85
+  # Strict target is max(20% of the actual request, fixed overhead + this allowance).
+  summary_base_tokens: 2000
+  # Optional upper bound including thinking. null uses the adaptive limit.
+  summary_token_cap: null
   tool_result_max_characters: 6000
   compact_historical_attachments: true
+  # Legacy shared windows by "connection:model", "provider:model", or "model".
+  # Per-model overrides in Model Settings take precedence.
   model_context_windows: {}
 
 cors:

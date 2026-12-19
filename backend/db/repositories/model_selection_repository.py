@@ -1,5 +1,8 @@
-from sqlalchemy import select
+from typing import Any
+
+from sqlalchemy import JSON, ColumnElement, Text, bindparam, cast, or_, select, update
 from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm.attributes import InstrumentedAttribute
 
 from db.models import ModelProviderORM, ModelSelectionORM
 from exceptions import (
@@ -7,6 +10,16 @@ from exceptions import (
     ModelSelectionAlreadyExistsError,
     ModelSelectionNotFoundError,
 )
+
+
+def _same_json(
+    column: InstrumentedAttribute[dict[str, Any] | None],
+    value: dict[str, Any] | None,
+) -> ColumnElement[bool]:
+    serialized = cast(column, Text)
+    if value is None:
+        return or_(column.is_(None), serialized == "null")
+    return serialized == cast(bindparam(None, value, type_=JSON), Text)
 
 
 class ModelSelectionRepository:
@@ -32,6 +45,7 @@ class ModelSelectionRepository:
             select(ModelSelectionORM)
             .options(joinedload(ModelSelectionORM.provider))
             .where(ModelSelectionORM.id == selection_id)
+            .execution_options(populate_existing=True)
         )
         return self._session.scalar(statement)
 
@@ -64,9 +78,47 @@ class ModelSelectionRepository:
         orm_selection.api_mode = selection.api_mode
         orm_selection.thinking = selection.thinking
         orm_selection.extra_params = selection.extra_params
+        orm_selection.context_window_tokens_override = (
+            selection.context_window_tokens_override
+        )
+        orm_selection.max_input_tokens_override = selection.max_input_tokens_override
+        orm_selection.capacity_discovery = selection.capacity_discovery
         self._session.flush()
         self._session.refresh(orm_selection)
         return self.get_by_id(orm_selection.id) or orm_selection
+
+    def store_discovery(
+        self,
+        selection: ModelSelectionORM,
+        discovery: dict[str, Any],
+    ) -> bool:
+        statement = update(ModelSelectionORM).where(
+            ModelSelectionORM.id == selection.id,
+            ModelSelectionORM.provider_name == selection.provider_name,
+            ModelSelectionORM.model_name == selection.model_name,
+            ModelSelectionORM.api_mode == selection.api_mode,
+            _same_json(ModelSelectionORM.extra_params, selection.extra_params),
+            _same_json(ModelSelectionORM.thinking, selection.thinking),
+            _same_json(
+                ModelSelectionORM.capacity_discovery, selection.capacity_discovery
+            ),
+            select(ModelProviderORM.name)
+            .where(
+                ModelProviderORM.name == selection.provider_name,
+                ModelProviderORM.provider == selection.provider.provider,
+                ModelProviderORM.base_url == selection.provider.base_url,
+                ModelProviderORM.api_key == selection.provider.api_key,
+            )
+            .exists(),
+        )
+        return (
+            self._session.scalar(
+                statement.values(capacity_discovery=discovery).returning(
+                    ModelSelectionORM.id
+                )
+            )
+            is not None
+        )
 
     def delete(self, selection_id: int) -> bool:
         orm_selection = self._session.get(ModelSelectionORM, selection_id)

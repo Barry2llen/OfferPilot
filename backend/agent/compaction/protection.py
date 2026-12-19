@@ -1,153 +1,103 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import replace
 
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    ToolMessage,
+)
 
-from utils.logger import logger
+from .errors import ContextCompactionError
+from .retrieval import effective_tool_args
+from .sources import RETRIEVAL_NAMES, encode, fingerprint
 
-from .models import CompactedMessage
-
-
-def protect_entries(
-    entries: Sequence[CompactedMessage],
-    *,
-    keep_recent_turns: int,
-) -> tuple[CompactedMessage, ...]:
-    """Mark messages that deterministic and summary layers must not rewrite."""
-
-    if keep_recent_turns < 0:
-        raise ValueError("keep_recent_turns must be non-negative.")
-
-    protected_indexes = _protected_source_indexes(
-        entries,
-        keep_recent_turns=keep_recent_turns,
-    )
-    protected_entries = tuple(
-        replace(
-            entry,
-            protected=entry.protected
-            or any(source.index in protected_indexes for source in entry.sources),
-        )
-        for entry in entries
-    )
-    logger.debug(
-        lambda: (
-            "Compaction protection applied: "
-            f"entries={len(entries)}, protected_source_indexes={len(protected_indexes)}, "
-            f"protected_entries={sum(entry.protected for entry in protected_entries)}, "
-            f"keep_recent_turns={keep_recent_turns}."
-        )
-    )
-    return protected_entries
+_INVALID_EXCHANGE = "Invalid tool exchange"
 
 
-def _protected_source_indexes(
-    entries: Sequence[CompactedMessage],
-    *,
-    keep_recent_turns: int,
-) -> set[int]:
-    human_indexes = [
-        source.index
-        for entry in entries
-        if entry.kind != "summary" and isinstance(entry.rendered, HumanMessage)
-        for source in entry.sources
-    ]
-    protected_indexes: set[int] = set()
-
-    if not human_indexes:
-        protected_indexes.update(
-            source.index for entry in entries for source in entry.sources
-        )
-    else:
-        latest_human = human_indexes[-1]
-        protected_indexes.add(latest_human)
-        if keep_recent_turns:
-            turn_start = human_indexes[max(0, len(human_indexes) - keep_recent_turns)]
-            protected_indexes.update(
-                source.index
-                for entry in entries
-                for source in entry.sources
-                if source.index >= turn_start
+def tool_call_names(message: AIMessage) -> dict[str, str]:
+    if message.invalid_tool_calls:
+        raise ContextCompactionError(f"{_INVALID_EXCHANGE}: malformed tool call.")
+    calls: dict[str, str] = {}
+    for call in message.tool_calls:
+        call_id = call.get("id")
+        if not call_id or not call_id.strip() or call_id in calls:
+            raise ContextCompactionError(
+                f"{_INVALID_EXCHANGE}: missing or duplicate call ID."
             )
-
-    exchanges, consumed_tool_indexes = _tool_exchanges(entries)
-    for start, end, complete in exchanges:
-        if not complete or (start, end) == exchanges[-1][:2]:
-            protected_indexes.update(
-                source.index for entry in entries[start:end] for source in entry.sources
-            )
-
-    for index, entry in enumerate(entries):
-        if (
-            isinstance(entry.rendered, ToolMessage)
-            and index not in consumed_tool_indexes
-        ):
-            protected_indexes.update(source.index for source in entry.sources)
-
-    incomplete_or_latest_exchanges = sum(
-        not complete or (start, end) == exchanges[-1][:2]
-        for start, end, complete in exchanges
-    )
-    orphan_tool_messages = sum(
-        isinstance(entry.rendered, ToolMessage) and index not in consumed_tool_indexes
-        for index, entry in enumerate(entries)
-    )
-    logger.debug(
-        lambda: (
-            "Compaction protection scan: "
-            f"entries={len(entries)}, human_messages={len(human_indexes)}, "
-            f"tool_exchanges={len(exchanges)}, "
-            f"incomplete_or_latest_exchanges={incomplete_or_latest_exchanges}, "
-            f"orphan_tool_messages={orphan_tool_messages}, "
-            f"protected_source_indexes={len(protected_indexes)}."
-        )
-    )
-
-    return protected_indexes
+        calls[call_id] = call["name"]
+    return calls
 
 
-def _tool_exchanges(
-    entries: Sequence[CompactedMessage],
-) -> tuple[list[tuple[int, int, bool]], set[int]]:
-    exchanges: list[tuple[int, int, bool]] = []
-    consumed_tool_indexes: set[int] = set()
-
+def message_groups(messages: Sequence[BaseMessage]) -> list[range]:
+    """Group complete exchanges atomically and reject ambiguous provider history."""
+    groups: list[range] = []
     index = 0
-    while index < len(entries):
-        message = entries[index].rendered
-        if not isinstance(message, AIMessage) or not message.tool_calls:
-            index += 1
-            continue
-
-        raw_ids = [call.get("id") for call in message.tool_calls]
-        ids = [str(call_id) for call_id in raw_ids if call_id]
-        valid_ids = len(ids) == len(raw_ids) and len(ids) == len(set(ids))
-        expected = set(ids)
-        seen: set[str] = set()
-        duplicate = False
-        next_index = index + 1
-
-        if valid_ids:
-            while next_index < len(entries):
-                next_message = entries[next_index].rendered
-                if not isinstance(next_message, ToolMessage):
-                    break
-                tool_call_id = str(next_message.tool_call_id or "")
-                if tool_call_id not in expected:
-                    break
-                if tool_call_id in seen:
-                    duplicate = True
-                seen.add(tool_call_id)
-                consumed_tool_indexes.add(next_index)
-                next_index += 1
-
-        complete = valid_ids and not duplicate and seen == expected
-        exchanges.append((index, next_index, complete))
-        index = next_index
-
-    return exchanges, consumed_tool_indexes
+    while index < len(messages):
+        message = messages[index]
+        end = index + 1
+        if isinstance(message, ToolMessage):
+            raise ContextCompactionError(f"{_INVALID_EXCHANGE}: orphan tool result.")
+        if isinstance(message, AIMessage):
+            calls = tool_call_names(message)
+            if calls:
+                unanswered = dict(calls)
+                while end < len(messages) and isinstance(
+                    result := messages[end], ToolMessage
+                ):
+                    tool_name = unanswered.pop(result.tool_call_id, None)
+                    if tool_name is None or (result.name and result.name != tool_name):
+                        raise ContextCompactionError(
+                            f"{_INVALID_EXCHANGE}: unmatched or duplicate tool result."
+                        )
+                    if result.content == "[INTERRUPT_TOOL_CALLED]":
+                        raise ContextCompactionError(
+                            f"{_INVALID_EXCHANGE}: unfinished tool call."
+                        )
+                    end += 1
+                if unanswered:
+                    raise ContextCompactionError(
+                        f"{_INVALID_EXCHANGE}: unfinished tool call."
+                    )
+        groups.append(range(index, end))
+        index = end
+    return groups
 
 
-__all__ = ["protect_entries"]
+def check_progress(messages: Sequence[BaseMessage], *, refill: bool = False) -> None:
+    """Three repeated exchanges or short cycles, reset by new user work.
+
+    Ignore generated call IDs and normalize omitted retrieval defaults.
+    Distinct searches can return identical empty pages or errors.
+    """
+    recent = []
+    outputs = {}
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            break
+        if isinstance(message, ToolMessage):
+            outputs[message.tool_call_id] = message.content
+        elif isinstance(message, AIMessage) and message.tool_calls:
+            if not refill and any(
+                call["name"] not in RETRIEVAL_NAMES for call in message.tool_calls
+            ):
+                break
+            exchange = [
+                (
+                    call["name"],
+                    effective_tool_args(call["name"], call["args"]),
+                    outputs.get(call.get("id") or ""),
+                )
+                for call in message.tool_calls
+            ]
+            recent.append(fingerprint(encode(exchange)))
+            outputs.clear()
+            if len(recent) == 12:
+                break
+    for size in range(1, len(recent) // 3 + 1):
+        if recent[:size] * 3 == recent[: size * 3]:
+            raise ContextCompactionError("Repeated retrieval without progress.")
+
+
+__all__ = ["message_groups", "tool_call_names", "check_progress"]

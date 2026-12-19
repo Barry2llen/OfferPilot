@@ -185,6 +185,23 @@ def test_context_compaction_settings_follow_current_or_use_selected_model(
             "/context-compaction-settings",
             json={"model_selection_id": selection.json()["id"]},
         )
+        toggled = client.patch(
+            "/context-compaction-settings",
+            json={"auto_compact": False, "current_turn": False},
+        )
+        assert toggled.json() == {
+            **updated.json(),
+            "auto_compact": False,
+            "current_turn": False,
+        }
+        for invalid_switch in (None, 0, "false"):
+            assert (
+                client.patch(
+                    "/context-compaction-settings",
+                    json={"auto_compact": invalid_switch},
+                ).status_code
+                == 422
+            )
         cleared = client.patch(
             "/context-compaction-settings",
             json={"model_selection_id": None},
@@ -195,11 +212,23 @@ def test_context_compaction_settings_follow_current_or_use_selected_model(
         )
 
     assert initial.status_code == 200
-    assert initial.json() == {"model_selection_id": None}
+    assert initial.json() == {
+        "model_selection_id": None,
+        "enabled": True,
+        "auto_compact": True,
+        "historical_attachments": True,
+        "historical_tool_results": True,
+        "current_turn": True,
+        "summary_repair": True,
+    }
     assert updated.status_code == 200
     assert updated.json()["model_selection_id"] == selection.json()["id"]
     assert cleared.status_code == 200
-    assert cleared.json() == {"model_selection_id": None}
+    assert cleared.json() == {
+        **initial.json(),
+        "auto_compact": False,
+        "current_turn": False,
+    }
     assert invalid.status_code == 404
 
 
@@ -246,12 +275,12 @@ def test_model_config_openapi_metadata(temporary_app_config: Config) -> None:
         payload["paths"]["/model-selections"]["post"]["summary"]
         == "Create a model selection"
     )
-    assert (
-        payload["components"]["schemas"]["ModelSelectionResponse"]["properties"][
-            "context_window_tokens"
-        ]["description"]
-        == "Resolved maximum context window for this model in tokens."
-    )
+    selection_properties = payload["components"]["schemas"]["ModelSelectionResponse"][
+        "properties"
+    ]
+    assert selection_properties["context_window_tokens"]["deprecated"] is True
+    assert selection_properties["capacity"]["$ref"].endswith("/ModelCapacityResponse")
+    assert "/model-selections/{selection_id}/capacity/refresh" in payload["paths"]
     assert "ModelProviderResponse" in payload["components"]["schemas"]
     assert (
         "incompatible"
@@ -265,10 +294,14 @@ def test_model_config_openapi_metadata(temporary_app_config: Config) -> None:
     ):
         operation = payload["paths"][path][method]
         assert "credentials" in operation["responses"]["422"]["description"]
-        assert "thinking to null" in operation["description"]
+        assert "null" in operation["description"]
     for name in ("ModelSelectionCreate", "ModelSelectionUpdate"):
         properties = payload["components"]["schemas"][name]["properties"]
         assert "camelCase" in properties["extra_params"]["description"]
+        assert (
+            "chat_completions_output_limit_field"
+            in properties["extra_params"]["description"]
+        )
         assert "provider default" in properties["thinking"]["description"]
     assert "DeepSeek" in json.dumps(
         payload["components"]["schemas"]["ModelProviderCreate"],
@@ -280,6 +313,36 @@ def test_model_config_openapi_metadata(temporary_app_config: Config) -> None:
             "has_api_key"
         ]["description"]
     )
+
+
+def test_compatible_chat_limit_field_is_saved_and_validated(
+    temporary_app_config: Config,
+) -> None:
+    field = "chat_completions_output_limit_field"
+    with TestClient(create_app(temporary_app_config)) as client:
+        for provider in ("OpenAI", "OpenAI Compatible"):
+            response = client.post(
+                "/model-providers", json={"name": provider, "provider": provider}
+            )
+            assert response.status_code == 200
+        model = {"model_name": "local-model", "extra_params": {field: "max_tokens"}}
+        invalid_provider = client.post(
+            "/model-selections", json={**model, "provider_name": "OpenAI"}
+        )
+        assert invalid_provider.status_code == 422
+        saved = client.post(
+            "/model-selections", json={**model, "provider_name": "OpenAI Compatible"}
+        )
+        assert saved.status_code == 200
+        assert saved.json()["extra_params"] == {field: "max_tokens"}
+        invalid = client.put(
+            f"/model-selections/{saved.json()['id']}",
+            json={"extra_params": {field: "max_output_tokens"}},
+            headers={"Accept-Language": "zh-CN"},
+        )
+        assert invalid.status_code == 422
+        assert invalid.headers["Content-Language"] == "zh-CN"
+        assert "必须为 max_tokens 或 max_completion_tokens" in invalid.json()["detail"]
 
 
 @pytest.mark.parametrize(

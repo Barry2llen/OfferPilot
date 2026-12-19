@@ -29,6 +29,13 @@ class ContextCompactionSettingsRepository:
         self._session.flush()
         return settings
 
+    def patch(self, changes: dict[str, object]) -> ContextCompactionSettingsORM:
+        settings = self.get_or_create()
+        for field, value in changes.items():
+            setattr(settings, field, value)
+        self._session.flush()
+        return settings
+
     def set_model_selection_id(
         self, model_selection_id: int | None
     ) -> ContextCompactionSettingsORM:

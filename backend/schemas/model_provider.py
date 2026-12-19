@@ -1,6 +1,9 @@
+from dataclasses import dataclass, field
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+OPENAI_COMPATIBLE_PROVIDERS = {"openai compatible", "openai-compatible"}
 
 type Provider = Literal[
     "OpenAI",
@@ -16,6 +19,22 @@ class ModelProvider(BaseModel):
     name: str
     base_url: str | None = None
     api_key: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ModelConnection:
+    """The provider route used by a prepared generation request."""
+
+    base_url: str | None
+    api_key: str | None = field(repr=False)
+    official_api: Literal["openai", "anthropic", "gemini", "deepseek"] | None = None
+    api_version: str | None = None
+    vertexai: bool | None = None
+    project: str | None = None
+    location: str | None = None
+    organization: str | None = None
+    output_version: str | None = None
+    default_stream_usage: bool = False
 
 
 class ModelProviderCreate(BaseModel):
@@ -47,7 +66,10 @@ class ModelProviderCreate(BaseModel):
     )
     api_key: str | None = Field(
         default=None,
-        description="Provider API key. Responses never expose the key in plaintext.",
+        description=(
+            "API key for this connection. Only an OpenAI connection using the official "
+            "endpoint can fall back to OPENAI_API_KEY. Responses never expose the key in plaintext."
+        ),
         examples=["sk-local-secret"],
     )
 
@@ -80,7 +102,10 @@ class ModelProviderUpdate(BaseModel):
     )
     api_key: str | None = Field(
         default=None,
-        description="New API key. The current value is kept when omitted and cleared when null is sent.",
+        description=(
+            "New API key. Omit it to keep the saved key or pass null to clear it. "
+            "Only an OpenAI connection using the official endpoint can fall back to OPENAI_API_KEY."
+        ),
         examples=["sk-updated-secret"],
     )
 
@@ -119,6 +144,7 @@ class ModelProviderResponse(BaseModel):
 
 
 __all__ = [
+    "OPENAI_COMPATIBLE_PROVIDERS",
     "ModelProvider",
     "ModelProviderCreate",
     "ModelProviderResponse",

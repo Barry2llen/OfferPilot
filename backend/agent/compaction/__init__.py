@@ -2,8 +2,6 @@ from .budget import DefaultContextBudgetPolicy
 from .errors import ContextCompactionError
 from .layers import (
     AutoCompactLayer,
-    ContextCompactionSummary,
-    ContextSummary,
     HistoricalAttachmentCompactor,
     ToolResultCompactor,
 )
@@ -53,8 +51,6 @@ __all__ = [
     "ContextBudget",
     "ContextBudgetPolicy",
     "ContextCompactionError",
-    "ContextCompactionSummary",
-    "ContextSummary",
     "DatabaseCompactionModelResolver",
     "DefaultContextBudgetPolicy",
     "HistoricalAttachmentCompactor",

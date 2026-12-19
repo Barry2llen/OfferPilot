@@ -155,18 +155,44 @@ export interface ThinkingSettings {
   max_tokens?: number | null;
 }
 export type ApiMode = "auto" | "responses" | "chat_completions";
-export interface ModelSelectionResponse {
+export interface ModelCapacityOverrides {
+  context_window_tokens_override?: number | null;
+  max_input_tokens_override?: number | null;
+}
+export type CapacityOverrideKey = keyof ModelCapacityOverrides;
+
+export type ModelCapacityField = "context_window_tokens" | "max_input_tokens" | "max_output_tokens";
+export interface ModelCapacity {
+  context_window_tokens: number | null;
+  max_input_tokens: number | null;
+  max_output_tokens: number | null;
+  budget_semantics: "shared" | "separate" | "unknown";
+  sources: Partial<Record<ModelCapacityField | "budget_semantics", {
+    kind: "override" | "legacy" | "provider" | "catalog";
+    updated_at: string | null;
+  }>>;
+  discovery_status: "not_checked" | "unsupported" | "available" | "unavailable";
+  last_checked_at: string | null;
+  uses_stale_cache: boolean;
+  fallback_context_window_tokens: number | null;
+  available_input_tokens: number | null;
+  trigger_input_tokens?: number | null;
+  budget_error: string | null;
+}
+
+export interface ModelSelectionResponse extends ModelCapacityOverrides {
   id: number;
   provider: ModelProviderResponse;
   model_name: string;
   supports_image_input: boolean;
   context_window_tokens: number;
+  capacity?: ModelCapacity;
   api_mode?: ApiMode;
   thinking?: ThinkingSettings | null;
   extra_params?: Record<string, unknown>;
 }
 
-export interface ModelSelectionCreate {
+export interface ModelSelectionCreate extends ModelCapacityOverrides {
   provider_name: string;
   model_name: string;
   supports_image_input?: boolean;
@@ -175,7 +201,7 @@ export interface ModelSelectionCreate {
   extra_params?: Record<string, unknown>;
 }
 
-export interface ModelSelectionUpdate {
+export interface ModelSelectionUpdate extends ModelCapacityOverrides {
   provider_name?: string | null;
   model_name?: string | null;
   supports_image_input?: boolean | null;
@@ -186,12 +212,18 @@ export interface ModelSelectionUpdate {
 
 // ─── Context Compaction Settings ───
 export interface ContextCompactionSettingsResponse {
+  enabled: boolean;
+  historical_tool_results: boolean;
+  historical_attachments: boolean;
+  current_turn: boolean;
+  auto_compact: boolean;
+  summary_repair: boolean;
   model_selection_id: number | null;
 }
 
-export interface ContextCompactionSettingsUpdate {
-  model_selection_id: number | null;
-}
+export type ContextCompactionSettingsUpdate = Partial<
+  Omit<ContextCompactionSettingsResponse, "enabled">
+>;
 
 // ─── Chat Files ───
 export interface ChatAttachmentRef {
@@ -302,6 +334,19 @@ export interface AIChatCommand {
   choice?: QueryChoice | null;
   note?: string | null;
 }
+
+export interface ChatContextResult {
+  thread_id: string;
+  changed: boolean;
+  available_input_tokens: number;
+  trigger_input_tokens: number;
+  auto_compact_enabled?: boolean;
+  before_tokens: number;
+  after_tokens: number;
+  revision: number;
+}
+
+export type ChatContextRequest = Pick<AIChatStreamRequest, "selection_id" | "thinking_override">;
 
 export interface AIChatStreamRequest {
   selection_id: number;

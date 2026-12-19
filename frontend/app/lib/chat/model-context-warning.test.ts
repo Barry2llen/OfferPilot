@@ -23,4 +23,12 @@ describe("shouldWarnForSmallerContextWindow", () => {
       shouldWarnForSmallerContextWindow(true, model(32_000), model(32_000)),
     ).toBe(false);
   });
+
+  it("uses the input budget when the compatibility windows are identical", () => {
+    const current = { ...model(128_000), capacity: { available_input_tokens: 110_000 } };
+    const smaller = { ...model(128_000), capacity: { available_input_tokens: 31_000 } };
+    const invalid = { ...model(32_000), capacity: { available_input_tokens: null } };
+    expect(shouldWarnForSmallerContextWindow(true, current, smaller)).toBe(true);
+    expect(shouldWarnForSmallerContextWindow(true, current, invalid)).toBe(false);
+  });
 });

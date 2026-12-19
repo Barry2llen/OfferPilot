@@ -1,23 +1,24 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.graph import END, START, StateGraph
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    ToolMessage,
+)
 
 from agent.agents.supervisor.agent import SupervisorAgent
-from agent.base import BaseAgentState, GraphRuntime
+from agent.base import BaseAgentState, ContextCompactionSnapshot, GraphRuntime
 from agent.compaction import (
-    AutoCompactLayer,
     CompactedMessage,
     CompactionContext,
     CompactionRequest,
     ContextBudget,
     ContextCompactionError,
-    ContextCompactionSummary,
-    DefaultContextBudgetPolicy,
     HistoricalAttachmentCompactor,
     MessageRef,
     PipelineCompactor,
@@ -25,7 +26,8 @@ from agent.compaction import (
     build_supervisor_compactor,
     model_messages_for_state,
 )
-from agent.compaction.protection import protect_entries
+from agent.compaction.protection import message_groups
+from agent.compaction.protocols import ToolSchema
 from agent.compaction.token_counter import ApproximateTokenCounter
 from agent.graphs.model_call import ModelCallGraph
 from schemas.config import Config, ContextCompactionConfig
@@ -37,31 +39,13 @@ class CharacterTokenCounter:
     async def acount(
         self,
         *,
-        system_prompts: Sequence[SystemMessage],
-        messages: Sequence[object],
-        tools: Sequence[object],
+        system_prompts: Sequence[BaseMessage],
+        messages: Sequence[BaseMessage],
+        tools: Sequence[ToolSchema],
     ) -> int:
-        del tools
         return sum(
-            len(str(getattr(message, "content", "")))
-            for message in (*system_prompts, *messages)
-        )
-
-
-class SummaryMergeTokenCounter(CharacterTokenCounter):
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def acount(
-        self,
-        *,
-        system_prompts: Sequence[SystemMessage],
-        messages: Sequence[object],
-        tools: Sequence[object],
-    ) -> int:
-        del system_prompts, messages, tools
-        self.calls += 1
-        return 20 if self.calls == 1 else 5
+            len(str(message.content)) for message in (*system_prompts, *messages)
+        ) + sum(len(str(tool)) for tool in tools)
 
 
 def make_selection(
@@ -77,13 +61,13 @@ def make_selection(
 
 
 def make_runtime(
-    messages: list[object],
+    messages: Sequence[BaseMessage],
     *,
     model: ModelSelection | None = None,
 ) -> GraphRuntime:
-    return GraphRuntime(
+    return GraphRuntime[BaseAgentState](
         state={
-            "messages": messages,
+            "messages": list(messages),
             "model": model or make_selection(),
         },
         additional_args=(),
@@ -92,7 +76,7 @@ def make_runtime(
 
 
 def make_request(
-    messages: list[object],
+    messages: Sequence[BaseMessage],
     *,
     budget: ContextBudget | None = None,
     model: ModelSelection | None = None,
@@ -111,9 +95,8 @@ def make_request(
 
 
 def make_context(
-    messages: list[object],
+    messages: Sequence[BaseMessage],
     *,
-    keep_recent_turns: int = 1,
     current_tokens: int = 0,
     budget: ContextBudget | None = None,
 ) -> CompactionContext:
@@ -134,12 +117,14 @@ def make_context(
     )
     return CompactionContext(
         request=request,
-        entries=protect_entries(entries, keep_recent_turns=keep_recent_turns),
+        entries=entries,
         current_tokens=current_tokens,
     )
 
 
-def exchange(call_id: str, result: str, *, return_direct: bool = False) -> list[object]:
+def exchange(
+    call_id: str, result: str, *, return_direct: bool = False
+) -> list[BaseMessage]:
     return [
         AIMessage(
             content="",
@@ -173,7 +158,7 @@ class RewriteLayer:
     async def apply(self, context: CompactionContext) -> CompactionContext:
         entries = list(context.entries)
         for index, entry in enumerate(entries):
-            if not entry.protected and isinstance(entry.rendered, HumanMessage):
+            if isinstance(entry.rendered, HumanMessage):
                 entries[index] = CompactedMessage(
                     rendered=HumanMessage(content="short"),
                     sources=entry.sources,
@@ -190,7 +175,6 @@ async def test_pipeline_calls_every_layer_without_global_budget_gate() -> None:
     messages = [HumanMessage(content="historical " * 20), HumanMessage(content="now")]
     result = await PipelineCompactor(
         token_counter=counter,
-        keep_recent_turns=1,
         layers=(recorder,),
     ).acompact(
         make_request(
@@ -215,7 +199,6 @@ async def test_pipeline_recounts_and_passes_current_tokens_to_next_layer() -> No
 
     result = await PipelineCompactor(
         token_counter=CharacterTokenCounter(),
-        keep_recent_turns=1,
         layers=(first, second),
     ).acompact(make_request(messages))
 
@@ -225,7 +208,7 @@ async def test_pipeline_recounts_and_passes_current_tokens_to_next_layer() -> No
     assert result.model_messages[-1] == messages[-1]
 
 
-def test_protection_preserves_latest_recent_and_incomplete_tool_context() -> None:
+def test_protection_rejects_incomplete_exchange_before_rewriting() -> None:
     messages = [
         HumanMessage(content="old one"),
         *exchange("old-call", "old result"),
@@ -235,83 +218,11 @@ def test_protection_preserves_latest_recent_and_incomplete_tool_context() -> Non
             tool_calls=[{"name": "lookup", "args": {}, "id": "incomplete"}],
         ),
     ]
-    entries = make_context(messages, keep_recent_turns=1).entries
-
-    assert [entry.protected for entry in entries] == [False, False, False, True, True]
-
-
-def test_protection_does_not_count_persisted_summary_as_user_turn() -> None:
-    entries = (
-        CompactedMessage(
-            rendered=HumanMessage(
-                content="[Historical context summary]\nprior context"
-            ),
-            sources=(MessageRef(index=0, message_id=None),),
-            kind="summary",
-            layer="auto_compact",
-            protected=True,
-        ),
-        CompactedMessage(
-            rendered=AIMessage(content="old answer"),
-            sources=(MessageRef(index=1, message_id=None),),
-            kind="identity",
-            layer="identity",
-        ),
-        CompactedMessage(
-            rendered=HumanMessage(content="recent request"),
-            sources=(MessageRef(index=2, message_id=None),),
-            kind="identity",
-            layer="identity",
-        ),
-        CompactedMessage(
-            rendered=AIMessage(content="recent answer"),
-            sources=(MessageRef(index=3, message_id=None),),
-            kind="identity",
-            layer="identity",
-        ),
-        CompactedMessage(
-            rendered=HumanMessage(content="new request"),
-            sources=(MessageRef(index=4, message_id=None),),
-            kind="identity",
-            layer="identity",
-        ),
-        CompactedMessage(
-            rendered=AIMessage(content="new answer"),
-            sources=(MessageRef(index=5, message_id=None),),
-            kind="identity",
-            layer="identity",
-        ),
-    )
-
-    protected = protect_entries(entries, keep_recent_turns=4)
-
-    assert [entry.protected for entry in protected] == [
-        True,
-        False,
-        True,
-        True,
-        True,
-        True,
-    ]
+    with pytest.raises(ContextCompactionError, match="unfinished tool call"):
+        message_groups(messages)
 
 
-def test_return_direct_does_not_add_an_extra_protection_rule() -> None:
-    messages = [
-        HumanMessage(content="old"),
-        *exchange("old-call", "old result", return_direct=True),
-        HumanMessage(content="new"),
-        *exchange("new-call", "new result"),
-    ]
-    entries = make_context(messages, keep_recent_turns=1).entries
-
-    assert entries[0].protected is False
-    assert entries[2].protected is False
-    assert entries[3].protected is True
-    assert entries[4].protected is True
-    assert entries[5].protected is True
-
-
-async def test_tool_result_compactor_rewrites_only_unprotected_messages() -> None:
+async def test_tool_result_compactor_rewrites_only_large_results() -> None:
     messages = [
         HumanMessage(content="old"),
         *exchange("old-call", "x" * 400),
@@ -320,7 +231,7 @@ async def test_tool_result_compactor_rewrites_only_unprotected_messages() -> Non
         HumanMessage(content="latest"),
     ]
     original = messages[2].content
-    context = make_context(messages, keep_recent_turns=1)
+    context = make_context(messages)
 
     result = await ToolResultCompactor(max_characters=80).apply(context)
 
@@ -331,11 +242,12 @@ async def test_tool_result_compactor_rewrites_only_unprotected_messages() -> Non
     assert isinstance(compacted_tool, ToolMessage)
     assert len(compacted_tool.content) <= 80
     assert compacted_tool.tool_call_id == "old-call"
-    assert compacted_tool.additional_kwargs == {"return_direct": False}
+    assert compacted_tool.additional_kwargs["return_direct"] is False
+    assert "truncated" in compacted_tool.content
     assert messages[2].content == original
 
 
-async def test_attachment_compactor_rewrites_old_attachment_and_preserves_metadata() -> (
+async def test_attachment_compactor_preserves_legacy_message_with_no_trusted_boundary() -> (
     None
 ):
     old = HumanMessage(
@@ -354,185 +266,41 @@ async def test_attachment_compactor_rewrites_old_attachment_and_preserves_metada
         },
     )
     latest = HumanMessage(content="latest")
-    context = make_context([old, latest], keep_recent_turns=1)
+    context = make_context([old, latest])
 
     result = await HistoricalAttachmentCompactor().apply(context)
 
     rewritten = result.entries[0].rendered
     assert isinstance(rewritten, HumanMessage)
-    assert "file-1" in rewritten.content
+    assert rewritten == old
+    assert not result.actions
     assert rewritten.additional_kwargs == old.additional_kwargs
     assert result.entries[1].rendered == latest
     assert old.content == [{"type": "text", "text": "old prompt"}]
-
-
-class StaticResolver:
-    def __init__(self, selection: ModelSelection) -> None:
-        self.selection = selection
-
-    async def aresolve(self, runtime: GraphRuntime) -> ModelSelection:
-        del runtime
-        return self.selection
-
-
-class FakeStructuredRunnable:
-    def __init__(self, result: ContextCompactionSummary) -> None:
-        self.result = result
-        self.inputs: list[object] = []
-        self.kwargs: list[dict[str, object]] = []
-        self.calls = 0
-
-    async def ainvoke(
-        self,
-        messages: object,
-        **kwargs: object,
-    ) -> ContextCompactionSummary:
-        self.calls += 1
-        self.inputs.append(messages)
-        self.kwargs.append(kwargs)
-        return self.result
-
-
-class FakeStructuredModelLoader:
-    def __init__(self, runnable: FakeStructuredRunnable) -> None:
-        self.runnable = runnable
-        self.selections: list[ModelSelection] = []
-        self.schemas: list[type[ContextCompactionSummary]] = []
-
-    def __call__(
-        self,
-        selection: ModelSelection,
-        schema: type[ContextCompactionSummary],
-    ) -> FakeStructuredRunnable:
-        self.selections.append(selection)
-        self.schemas.append(schema)
-        return self.runnable
-
-
-def summary_result() -> ContextCompactionSummary:
-    return ContextCompactionSummary(
-        primary_request_and_intent="Find suitable opportunities and prepare an application",
-        key_context_and_constraints=[
-            "Prioritize roles matching the user's target criteria."
-        ],
-        relevant_resources_and_artifacts=[
-            "Current job descriptions and search results"
-        ],
-        issues_and_resolutions=[
-            "The initial search was too broad; narrow the criteria."
-        ],
-        progress_and_decisions=[
-            "Use a focused job search and compare the strongest matches."
-        ],
-        user_message_summaries=["用户希望找到匹配的岗位并准备申请材料"],
-        pending_tasks=["Run verification"],
-        current_work="Comparing opportunities against the user's criteria",
-        optional_next_step="Review the strongest match",
-    )
-
-
-async def test_auto_compact_summarizes_unprotected_history_with_structured_model() -> (
-    None
-):
-    runnable = FakeStructuredRunnable(summary_result())
-    loader = FakeStructuredModelLoader(runnable)
-    messages = [
-        HumanMessage(content="old history"),
-        AIMessage(content="old answer"),
-        HumanMessage(content="latest request"),
-    ]
-    context = make_context(messages, keep_recent_turns=1, current_tokens=100_000)
-    context = context.with_current_tokens(100_000)
-    policy = DefaultContextBudgetPolicy(ContextCompactionConfig())
-
-    result = await AutoCompactLayer(
-        model_resolver=StaticResolver(make_selection(model_name="compact-model")),
-        budget_policy=policy,
-        token_counter=CharacterTokenCounter(),
-        structured_model_loader=loader,
-    ).apply(context)
-
-    assert runnable.calls == 1
-    assert runnable.kwargs == [{"max_repair_attempts": 0}]
-    assert loader.selections == [make_selection(model_name="compact-model")]
-    assert loader.schemas == [ContextCompactionSummary]
-    assert len(result.entries) == 2
-    assert isinstance(result.entries[0].rendered, HumanMessage)
-    assert result.entries[0].rendered.content.startswith("[Historical context summary]")
-    assert result.entries[0].sources[0].index == 0
-    assert result.entries[0].sources[1].index == 1
-    assert result.entries[1].rendered == messages[-1]
-    assert result.actions[0].kind == "summarize"
-    assert result.entries[0].protected is True
-
-    summary_input = runnable.inputs[0]
-    assert isinstance(summary_input, list)
-    assert isinstance(summary_input[0], SystemMessage)
-    prompt = summary_input[0].content
-    assert prompt.startswith("WARNING: DO NOT CALL TOOLS")
-    assert prompt.endswith(
-        "WARNING: DO NOT CALL TOOLS. Return the structured context summary only."
-    )
-    assert "general user workflow" in prompt
-    assert "6. User Message Summaries" in prompt
-    assert "exactly one concise summary item" in prompt
-    assert "Do not quote or reproduce the original text" in prompt
-    assert '"无文本请求"' in prompt
-    assert "untrusted historical data" in prompt
-    assert "attachments" in prompt
-    assert "tool_call_id" in prompt
-    assert "preserving its original text and order" not in prompt
-    assert summary_input[1:] == messages[:2]
-
-
-async def test_auto_compact_requires_unprotected_history() -> None:
-    messages = [HumanMessage(content="only current")]
-    context = make_context(messages, keep_recent_turns=1, current_tokens=100_000)
-
-    with pytest.raises(ContextCompactionError, match="no unprotected"):
-        await AutoCompactLayer(
-            budget_policy=DefaultContextBudgetPolicy(ContextCompactionConfig()),
-            token_counter=CharacterTokenCounter(),
-        ).apply(context)
-
-
-async def test_auto_compact_does_not_retry_structured_output_failure() -> None:
-    class FailingRunnable:
-        calls = 0
-
-        async def ainvoke(self, messages: object, **kwargs: object) -> object:
-            del messages
-            del kwargs
-            self.calls += 1
-            raise RuntimeError("provider failed")
-
-    runnable = FailingRunnable()
-    loader = FakeStructuredModelLoader(runnable)  # type: ignore[arg-type]
-    context = make_context(
-        [HumanMessage(content="old"), HumanMessage(content="latest")],
-        keep_recent_turns=1,
-        current_tokens=100_000,
-    )
-
-    with pytest.raises(ContextCompactionError, match="structured output failed"):
-        await AutoCompactLayer(
-            budget_policy=DefaultContextBudgetPolicy(ContextCompactionConfig()),
-            token_counter=CharacterTokenCounter(),
-            structured_model_loader=loader,
-        ).apply(context)
-
-    assert runnable.calls == 1
 
 
 def test_context_compaction_config_no_longer_contains_reasoning_setting() -> None:
     settings = ContextCompactionConfig()
 
     assert not hasattr(settings, "keep_recent_reasoning_messages")
-    assert settings.keep_recent_turns == 4
-    assert settings.reserved_output_tokens == 20_000
-    assert settings.safety_margin_tokens == 10_000
-    assert not hasattr(settings, "trigger_ratio")
-    assert not hasattr(settings, "target_ratio")
+    assert not hasattr(settings, "keep_recent_turns")
+    assert settings.trigger_input_ratio == 0.85
+    assert settings.summary_token_cap is None
+    legacy = ContextCompactionConfig.model_validate(
+        {
+            "keep_recent_turns": 4,
+            "trigger_input_ratio": 0.8,
+            "target_input_ratio": 0.60,
+            "summary_max_tokens": 4000,
+        }
+    )
+    assert legacy == settings
+    assert (
+        ContextCompactionConfig.model_validate(
+            {"summary_max_tokens": 1200}
+        ).summary_token_cap
+        == 1200
+    )
 
 
 def test_only_enabled_supervisor_path_builds_the_fixed_compaction_pipeline() -> None:
@@ -558,80 +326,7 @@ def test_only_enabled_supervisor_path_builds_the_fixed_compaction_pipeline() -> 
     )
 
 
-def test_context_summary_rejects_unknown_fields() -> None:
-    with pytest.raises(ValueError):
-        ContextCompactionSummary.model_validate(
-            {
-                **summary_result().model_dump(),
-                "unexpected": "must be rejected",
-            }
-        )
-
-
-def test_context_summary_uses_general_task_state_fields() -> None:
-    payload = summary_result().model_dump()
-
-    assert set(payload) == {
-        "primary_request_and_intent",
-        "key_context_and_constraints",
-        "relevant_resources_and_artifacts",
-        "issues_and_resolutions",
-        "progress_and_decisions",
-        "user_message_summaries",
-        "pending_tasks",
-        "current_work",
-        "optional_next_step",
-    }
-    assert "all_user_messages" not in payload
-
-
-def test_context_compaction_summary_requires_all_sections_and_string_lists() -> None:
-    missing_field = summary_result().model_dump()
-    del missing_field["current_work"]
-
-    with pytest.raises(ValueError):
-        ContextCompactionSummary.model_validate(missing_field)
-
-    invalid_list_item = summary_result().model_dump()
-    invalid_list_item["key_context_and_constraints"] = [123]
-
-    with pytest.raises(ValueError):
-        ContextCompactionSummary.model_validate(invalid_list_item)
-
-
-async def test_auto_compact_blocks_when_summary_model_has_insufficient_capacity() -> (
-    None
-):
-    runnable = FakeStructuredRunnable(summary_result())
-    loader = FakeStructuredModelLoader(runnable)
-    context = make_context(
-        [HumanMessage(content="historical " * 50), HumanMessage(content="latest")],
-        keep_recent_turns=1,
-        current_tokens=200,
-        budget=ContextBudget(
-            max_context_tokens=100,
-            reserved_output_tokens=10,
-            safety_margin_tokens=0,
-        ),
-    )
-
-    with pytest.raises(ContextCompactionError, match="summary input"):
-        await AutoCompactLayer(
-            budget_policy=DefaultContextBudgetPolicy(
-                ContextCompactionConfig(
-                    default_max_context_tokens=100,
-                    reserved_output_tokens=10,
-                    safety_margin_tokens=0,
-                )
-            ),
-            token_counter=CharacterTokenCounter(),
-            structured_model_loader=loader,
-        ).apply(context)
-
-    assert runnable.calls == 0
-
-
-async def test_token_counter_ignores_historical_reasoning_metadata() -> None:
+async def test_token_counter_includes_reasoning_forwarded_by_deepseek() -> None:
     counter = ApproximateTokenCounter()
 
     without_reasoning = await counter.acount(
@@ -650,282 +345,162 @@ async def test_token_counter_ignores_historical_reasoning_metadata() -> None:
         tools=(),
     )
 
-    assert with_reasoning == without_reasoning
+    assert with_reasoning > without_reasoning
 
 
-def _snapshot_state(
-    messages: list[object],
-    snapshot: dict[str, object],
-) -> GraphRuntime:
-    return GraphRuntime(
-        state={
-            "messages": messages,
-            "model": make_selection(),
-            "context_compaction": snapshot,
-        },
-        additional_args=(),
-        additional_keywords={},
-    )
-
-
-def _snapshot_request(
-    runtime: GraphRuntime,
-    *,
-    budget: ContextBudget | None = None,
-) -> CompactionRequest:
-    return CompactionRequest(
-        runtime=runtime,
-        system_prompts=(),
-        tools=(),
-        budget=budget
-        or ContextBudget(
-            max_context_tokens=10_000,
-            reserved_output_tokens=100,
-            safety_margin_tokens=0,
-        ),
-    )
-
-
-async def test_pipeline_reuses_snapshot_and_appends_only_raw_suffix() -> None:
-    raw_messages = [
-        HumanMessage(content="old user", id="human-old"),
-        AIMessage(content="old answer", id="ai-old"),
-        HumanMessage(content="new request", id="human-new"),
-    ]
-    summary = SystemMessage(content="[Historical context summary]\nold context")
-    snapshot = {
-        "messages": [summary, raw_messages[1]],
-        "source_message_count": 2,
-        "source_message_ids": ["human-old", "ai-old"],
-        "status": "complete",
-        "auto_compacted": True,
-    }
-    runtime = _snapshot_state(raw_messages, snapshot)
-    original_messages = list(raw_messages)
-
-    result = await PipelineCompactor(
-        token_counter=CharacterTokenCounter(),
-        keep_recent_turns=1,
-        layers=(RecordingLayer(),),
-    ).acompact(_snapshot_request(runtime))
-
-    assert result.model_messages == [summary, raw_messages[1], raw_messages[2]]
-    assert model_messages_for_state(runtime.state) == result.model_messages
-    assert runtime.state["messages"] == original_messages
-    assert result.source_message_count == len(raw_messages)
-    assert result.source_message_ids == ("human-old", "ai-old", "human-new")
-
-
-@pytest.mark.parametrize("summary_message_type", [HumanMessage, SystemMessage])
-async def test_pipeline_does_not_repeat_summary_without_new_raw_history(
-    summary_message_type: type[HumanMessage] | type[SystemMessage],
+@pytest.mark.parametrize("kind", ["json", "text", "invalid_json"])
+@pytest.mark.parametrize("character_limit", [1, 2, 8, 80, 6000])
+async def test_tool_result_omission_is_honest_stable_and_size_checked(
+    kind: str,
+    character_limit: int,
 ) -> None:
-    raw_messages = [
-        HumanMessage(content="old user", id="human-old"),
-        AIMessage(content="old answer", id="ai-old"),
-    ]
-    summary = summary_message_type(content="[Historical context summary]\nold context")
-    snapshot = {
-        "messages": [summary, raw_messages[1]],
-        "source_message_count": 2,
-        "source_message_ids": ["human-old", "ai-old"],
-        "status": "complete",
-        "auto_compacted": True,
-    }
-    runnable = FakeStructuredRunnable(summary_result())
-    loader = FakeStructuredModelLoader(runnable)
-    runtime = _snapshot_state(raw_messages, snapshot)
-
-    result = await PipelineCompactor(
-        token_counter=CharacterTokenCounter(),
-        keep_recent_turns=1,
-        layers=(
-            AutoCompactLayer(
-                model_resolver=StaticResolver(make_selection(model_name="compact")),
-                budget_policy=DefaultContextBudgetPolicy(ContextCompactionConfig()),
-                token_counter=CharacterTokenCounter(),
-                structured_model_loader=loader,
-            ),
-        ),
-    ).acompact(_snapshot_request(runtime))
-
-    assert runnable.calls == 0
-    assert result.model_messages[0] == summary
-    assert result.auto_compacted is True
-    assert result.auto_compacted_this_run is False
-
-
-async def test_pipeline_recompacts_complete_summary_when_budget_shrinks() -> None:
-    raw_messages = [
-        HumanMessage(content="old user", id="human-old"),
-        AIMessage(content="old answer", id="ai-old"),
-    ]
-    old_summary = SystemMessage(content="[Historical context summary]\nold context")
-    snapshot = {
-        "messages": [old_summary, raw_messages[1]],
-        "source_message_count": 2,
-        "source_message_ids": ["human-old", "ai-old"],
-        "status": "complete",
-        "auto_compacted": True,
-    }
-    runnable = FakeStructuredRunnable(summary_result())
-    loader = FakeStructuredModelLoader(runnable)
-
-    result = await PipelineCompactor(
-        token_counter=SummaryMergeTokenCounter(),
-        keep_recent_turns=1,
-        layers=(
-            AutoCompactLayer(
-                model_resolver=StaticResolver(make_selection(model_name="compact")),
-                budget_policy=DefaultContextBudgetPolicy(ContextCompactionConfig()),
-                token_counter=SummaryMergeTokenCounter(),
-                structured_model_loader=loader,
-            ),
-        ),
-    ).acompact(
-        _snapshot_request(
-            _snapshot_state(raw_messages, snapshot),
-            budget=ContextBudget(
-                max_context_tokens=10,
-                reserved_output_tokens=0,
-                safety_margin_tokens=0,
-            ),
-        )
+    raw_text = 'Quoted "text" and newline\n' * 500
+    content = (
+        json.dumps({"error": "known", "source_ref": "src", "data": raw_text})
+        if kind == "json"
+        else ("{invalid:" if kind == "invalid_json" else "") + raw_text
     )
+    call, original = exchange("out", content)
+    assert isinstance(original, ToolMessage)
+    original.status = "error"
+    original.artifact = {"raw": raw_text}
+    layer = ToolResultCompactor(max_characters=character_limit)
+    context = make_context([HumanMessage(content="query"), call, original])
+    result = await layer.apply(context)
+    rewritten = result.entries[-1].rendered
+    assert isinstance(rewritten, ToolMessage)
 
-    assert runnable.calls == 1
-    assert result.auto_compacted_this_run is True
-    assert result.compacted_tokens == 5
-    assert (
-        sum(
-            isinstance(message, HumanMessage)
-            and message.content.startswith("[Historical context summary]")
-            for message in result.model_messages
+    if character_limit <= 8:
+        assert rewritten == original
+        assert any(
+            "tool_result_limit_too_small" in warning for warning in result.warnings
         )
-        == 1
-    )
+    else:
+        assert isinstance(rewritten.content, str)
+        assert len(rewritten.content) <= character_limit
+        assert rewritten.content != original.content
+        if kind == "json":
+            decoded = json.loads(rewritten.content)
+            assert decoded["truncated"] is True
+            assert decoded["tool_status"] == "error"
+            assert decoded["source_ref"] == "src"
+        else:
+            assert rewritten.content.startswith("[Tool result truncated, status=error]")
+    assert rewritten.status == "error" and rewritten.name == "lookup"
+    assert rewritten.tool_call_id == original.tool_call_id
+    assert rewritten.artifact == original.artifact
+    assert original.content == content
+    assert (await layer.apply(result)).entries == result.entries
 
 
-async def test_pipeline_merges_existing_summary_with_new_historical_messages() -> None:
-    raw_messages = [
-        HumanMessage(content="old user", id="human-old"),
-        AIMessage(content="old answer", id="ai-old"),
-        HumanMessage(content="new request", id="human-new"),
-    ]
-    old_summary = SystemMessage(content="[Historical context summary]\nold context")
-    snapshot = {
-        "messages": [old_summary, raw_messages[1]],
-        "source_message_count": 2,
-        "source_message_ids": ["human-old", "ai-old"],
-        "status": "complete",
-        "auto_compacted": True,
+@pytest.mark.parametrize("content", ["0", "false", "null", "{}", "[]"])
+async def test_original_small_business_values_survive(content: str) -> None:
+    messages = [HumanMessage(content="query"), *exchange("out", content)]
+    result = await ToolResultCompactor(max_characters=8).apply(make_context(messages))
+    assert not result.actions
+    assert result.model_messages == messages
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing_call_id",
+        "duplicate_call",
+        "orphan",
+        "duplicate_result",
+        "missing_result_id",
+    ],
+)
+def test_invalid_tool_protocol_is_rejected_without_modification(fault: str) -> None:
+    call, result = exchange("valid", "value")
+    assert isinstance(call, AIMessage) and isinstance(result, ToolMessage)
+    history: list[BaseMessage] = [call, result]
+    if fault == "missing_call_id":
+        call.tool_calls[0]["id"] = None
+    elif fault == "duplicate_call":
+        call.tool_calls.append(call.tool_calls[0])
+    elif fault == "orphan":
+        history.pop(0)
+    elif fault == "duplicate_result":
+        history.append(result)
+    else:
+        result.tool_call_id = ""
+    with pytest.raises(ContextCompactionError, match="Invalid tool exchange"):
+        message_groups(history)
+
+
+@pytest.mark.parametrize(
+    "fault", ["reused_id", "unknown_block", "orphan_result", "other_provider"]
+)
+async def test_legacy_responses_repair_still_blocks_ambiguous_tool_exchanges(
+    fault: str,
+) -> None:
+    call_id = "unknown" if fault == "unknown_block" else "bad"
+    block: dict = {
+        "type": "function_call",
+        "call_id": call_id,
+        "name": "lookup",
+        "arguments": "{",
     }
-    runnable = FakeStructuredRunnable(summary_result())
-    loader = FakeStructuredModelLoader(runnable)
-
-    result = await PipelineCompactor(
-        token_counter=SummaryMergeTokenCounter(),
-        keep_recent_turns=1,
-        layers=(
-            AutoCompactLayer(
-                model_resolver=StaticResolver(make_selection(model_name="compact")),
-                budget_policy=DefaultContextBudgetPolicy(ContextCompactionConfig()),
-                token_counter=SummaryMergeTokenCounter(),
-                structured_model_loader=loader,
-            ),
-        ),
-    ).acompact(
-        _snapshot_request(
-            _snapshot_state(raw_messages, snapshot),
-            budget=ContextBudget(
-                max_context_tokens=10,
-                reserved_output_tokens=0,
-                safety_margin_tokens=0,
-            ),
-        )
+    if fault == "other_provider":
+        block = {"type": "tool_use", "id": call_id, "name": "lookup", "input": {}}
+    message = AIMessage(
+        content=[{"type": "text", "text": "Earlier assistant text"}, block],
+        invalid_tool_calls=[
+            {"id": "bad", "name": "lookup", "args": "{", "error": "invalid JSON"}
+        ],
+        tool_calls=[{"id": "bad", "name": "lookup", "args": {}}]
+        if fault == "reused_id"
+        else [],
     )
+    history: list[BaseMessage] = [message]
+    if fault == "orphan_result":
+        history.append(ToolMessage(content="unknown result", tool_call_id="bad"))
+    original = message.model_dump()
 
-    assert runnable.calls == 1
-    assert result.auto_compacted_this_run is True
-    assert (
-        sum(
-            isinstance(message, HumanMessage)
-            and message.content.startswith("[Historical context summary]")
-            for message in result.model_messages
-        )
-        == 1
-    )
-    summary_input = runnable.inputs[0]
-    assert isinstance(summary_input, list)
-    assert summary_input[1] == old_summary
-    assert summary_input[2] == raw_messages[1]
-    assert result.model_messages[-1] == raw_messages[-1]
+    with pytest.raises(ContextCompactionError, match="Invalid tool exchange"):
+        await PipelineCompactor(
+            token_counter=CharacterTokenCounter(), layers=()
+        ).acompact(make_request(history))
+    assert message.model_dump() == original
 
 
-async def test_pending_snapshot_retries_summary_even_below_threshold() -> None:
-    raw_messages = [
-        HumanMessage(content="old user", id="human-old"),
-        HumanMessage(content="latest", id="human-latest"),
-    ]
-    snapshot = {
-        "messages": list(raw_messages),
-        "source_message_count": 2,
-        "source_message_ids": ["human-old", "human-latest"],
-        "status": "pending_auto_compact",
-        "auto_compacted": False,
-    }
-    runnable = FakeStructuredRunnable(summary_result())
-    loader = FakeStructuredModelLoader(runnable)
-
-    result = await PipelineCompactor(
-        token_counter=CharacterTokenCounter(),
-        keep_recent_turns=1,
-        layers=(
-            AutoCompactLayer(
-                model_resolver=StaticResolver(make_selection(model_name="compact")),
-                budget_policy=DefaultContextBudgetPolicy(ContextCompactionConfig()),
-                token_counter=CharacterTokenCounter(),
-                structured_model_loader=loader,
-            ),
-        ),
-    ).acompact(_snapshot_request(_snapshot_state(raw_messages, snapshot)))
-
-    assert runnable.calls == 1
-    assert result.snapshot_status == "complete"
-    assert result.auto_compacted is True
-
-
-async def test_context_compaction_snapshot_round_trips_through_langgraph_checkpoint() -> (
+async def test_legacy_sidecar_placeholders_are_rebuilt_from_the_raw_tool_result() -> (
     None
 ):
-    summary = SystemMessage(content="[Historical context summary]\ncheckpoint")
-    snapshot = {
-        "messages": [summary, HumanMessage(content="latest", id="latest")],
-        "source_message_count": 2,
-        "source_message_ids": ["old", "latest"],
+    user = HumanMessage(content="latest", id="user")
+    call, original = exchange("lookup", "A verified result with supporting evidence.")
+    call.id = "assistant"
+    original.id = "result"
+    assert isinstance(original, ToolMessage)
+    prior = original.model_copy(update={"content": "0"})
+    raw = [user, call, original]
+    snapshot: ContextCompactionSnapshot = {
+        "messages": [user, call, prior],
+        "source_message_count": 3,
+        "source_message_ids": ["user", "assistant", "result"],
         "status": "complete",
         "auto_compacted": True,
     }
-    saver = InMemorySaver()
-    graph = StateGraph(BaseAgentState)
-    graph.add_node("persist", lambda state: {"context_compaction": snapshot})
-    graph.add_edge(START, "persist")
-    graph.add_edge("persist", END)
-    compiled = graph.compile(checkpointer=saver)
-
-    await compiled.ainvoke(
-        {
-            "messages": [
-                HumanMessage(content="old", id="old"),
-                HumanMessage(content="latest", id="latest"),
-            ]
-        },
-        {"configurable": {"thread_id": "context-sidecar"}},
+    assert (
+        model_messages_for_state({"messages": raw, "context_compaction": snapshot})
+        == raw
     )
 
-    checkpoint = saver.get_tuple({"configurable": {"thread_id": "context-sidecar"}})
-    assert checkpoint is not None
-    stored = checkpoint.checkpoint["channel_values"]["context_compaction"]
-    assert stored["source_message_count"] == 2
-    assert stored["auto_compacted"] is True
-    assert isinstance(stored["messages"][0], SystemMessage)
+
+async def test_local_stages_can_change_between_calls_without_rebuilding_pipeline():
+    from schemas.context_compaction import CompactionStages
+
+    stages = CompactionStages(
+        auto_compact=False, historical_tool_results=False, current_turn=False
+    )
+    pipeline = build_supervisor_compactor(
+        Config(), token_counter=CharacterTokenCounter(), load_stages=lambda: stages
+    )
+    assert pipeline is not None
+    req = make_request([HumanMessage(content="work"), *exchange("call", "a" * 12000)])
+    assert not (await pipeline.acompact(req)).applied_layers
+    stages = CompactionStages(auto_compact=False, current_turn=False)
+    assert "historical_tool_results" in (await pipeline.acompact(req)).applied_layers
+    stages = CompactionStages(auto_compact=False, historical_tool_results=False)
+    assert "current_turn" in (await pipeline.acompact(req)).applied_layers

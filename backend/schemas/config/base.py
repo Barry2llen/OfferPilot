@@ -1,8 +1,16 @@
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from ruamel.yaml import YAML
 
 from utils.logger import logger
@@ -38,10 +46,56 @@ class ContextCompactionConfig(BaseModel):
     default_max_context_tokens: int = Field(default=128_000, ge=1)
     reserved_output_tokens: int = Field(default=20_000, ge=0)
     safety_margin_tokens: int = Field(default=10_000, ge=0)
-    keep_recent_turns: int = Field(default=4, ge=0)
+    trigger_input_ratio: float = Field(
+        default=0.85,
+        gt=0,
+        lt=1,
+        description="Fraction of the hard input budget that requires a handoff.",
+        examples=[0.85],
+    )
+    summary_base_tokens: int = Field(
+        default=2000,
+        gt=0,
+        strict=True,
+        description="Space above fixed overhead in the dynamic target.",
+        examples=[2000],
+    )
+    summary_token_cap: int | None = Field(
+        default=None,
+        gt=0,
+        strict=True,
+        description="Optional additional ceiling on summary generation including thinking.",
+        examples=[4000, None],
+    )
+
     tool_result_max_characters: int = Field(default=6_000, ge=1)
     compact_historical_attachments: bool = True
     model_context_windows: dict[str, int] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_settings(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        settings = dict(value)
+        legacy = "keep_recent_turns" in settings or "target_input_ratio" in settings
+        settings.pop("keep_recent_turns", None)
+        settings.pop("target_input_ratio", None)
+        if legacy and settings.get("trigger_input_ratio") == 0.8:
+            settings.pop("trigger_input_ratio")
+        old_limit = settings.pop("summary_max_tokens", None)
+        if old_limit is not None and old_limit != 4000:
+            settings.setdefault("summary_token_cap", old_limit)
+        return settings
+
+    @field_validator("model_context_windows", mode="before")
+    @classmethod
+    def _reject_boolean_windows(cls, value: Any) -> Any:
+        if isinstance(value, dict) and any(
+            type(window) is bool for window in value.values()
+        ):
+            raise ValueError("model_context_windows values must be positive integers.")
+        return value
 
     @field_validator("model_context_windows")
     @classmethod
@@ -54,12 +108,12 @@ class ContextCompactionConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_capacity(self) -> "ContextCompactionConfig":
-        if self.default_max_context_tokens <= (
-            self.reserved_output_tokens + self.safety_margin_tokens
-        ):
-            raise ValueError(
-                "default_max_context_tokens must leave room for input tokens."
-            )
+        input_trigger(
+            self.default_max_context_tokens
+            - self.reserved_output_tokens
+            - self.safety_margin_tokens,
+            self.trigger_input_ratio,
+        )
         return self
 
     def __hash__(self) -> int:
@@ -69,12 +123,23 @@ class ContextCompactionConfig(BaseModel):
                 self.default_max_context_tokens,
                 self.reserved_output_tokens,
                 self.safety_margin_tokens,
-                self.keep_recent_turns,
+                self.trigger_input_ratio,
+                self.summary_base_tokens,
+                self.summary_token_cap,
                 self.tool_result_max_characters,
                 self.compact_historical_attachments,
                 tuple(sorted(self.model_context_windows.items())),
             )
         )
+
+
+def input_trigger(hard_limit: int, trigger_ratio: float) -> int:
+    trigger = int(Decimal(str(trigger_ratio)) * hard_limit)
+    if not 0 < trigger < hard_limit:
+        raise ValueError(
+            "Context window, output reserve and safety margin must leave a positive input trigger below the hard limit."
+        )
+    return trigger
 
 
 class ChatRunsConfig(BaseModel):
@@ -156,7 +221,9 @@ def load_config(config_path: str = "config.yaml") -> Config:
 
     try:
         return Config(**_normalize_config_data(config_data))
-    except Exception as error:
+    except ValidationError as error:
+        if any(item["loc"][:1] == ("context_compaction",) for item in error.errors()):
+            raise
         logger.error(f"Error loading config: {error}")
         return Config()
 

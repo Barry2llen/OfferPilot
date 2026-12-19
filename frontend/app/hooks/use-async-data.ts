@@ -6,7 +6,8 @@ interface UseAsyncDataResult<T> {
   loading: boolean;
   error: string | null;
   refetch: () => void;
-  refresh: () => void;
+  /** When supplied, reports background failures without setting the page error. */
+  refresh: (onError?: (message: string) => void) => void;
 }
 
 export function useAsyncData<T>(
@@ -19,7 +20,7 @@ export function useAsyncData<T>(
   const mountedRef = useRef(true);
   const requestRef = useRef(0);
 
-  const fetch = useCallback(async (showLoading = true) => {
+  const fetch = useCallback(async (showLoading = true, onError?: (message: string) => void) => {
     const request = ++requestRef.current;
     if (showLoading) setLoading(true);
     setError(null);
@@ -32,7 +33,8 @@ export function useAsyncData<T>(
       if (mountedRef.current && request === requestRef.current) {
         const message =
           err instanceof Error ? err.message : i18n.t("common.unknown");
-        setError(message);
+        if (onError) onError(message);
+        else setError(message);
       }
     } finally {
       if (mountedRef.current && request === requestRef.current) {
@@ -52,7 +54,7 @@ export function useAsyncData<T>(
   }, [fetch]);
 
   const refetch = useCallback(() => void fetch(true), [fetch]);
-  const refresh = useCallback(() => void fetch(false), [fetch]);
+  const refresh = useCallback((onError?: (message: string) => void) => void fetch(false, onError), [fetch]);
 
   return {
     data,

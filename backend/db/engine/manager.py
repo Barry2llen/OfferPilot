@@ -26,6 +26,23 @@ from schemas.config.database import (
 from utils.logger import logger
 
 
+def _upgrade_compaction_settings(connection: Any) -> None:
+    table = "tb_context_compaction_settings"
+    existing = {column["name"] for column in inspect(connection).get_columns(table)}
+    guard = "IF NOT EXISTS " if connection.dialect.name == "postgresql" else ""
+    for name in (
+        "historical_tool_results",
+        "historical_attachments",
+        "current_turn",
+        "auto_compact",
+        "summary_repair",
+    ):
+        if name not in existing:
+            connection.execute(
+                text(f"ALTER TABLE {table} ADD COLUMN {guard}{name} BOOLEAN")
+            )
+
+
 def _upgrade_model_selection(connection: Any) -> None:
     columns = {
         column["name"]
@@ -35,10 +52,21 @@ def _upgrade_model_selection(connection: Any) -> None:
         ("api_mode", "VARCHAR(32)"),
         ("thinking", "JSON"),
         ("extra_params", "JSON"),
+        (
+            "context_window_tokens_override",
+            "INTEGER CHECK (context_window_tokens_override > 0)",
+        ),
+        ("max_input_tokens_override", "INTEGER CHECK (max_input_tokens_override > 0)"),
+        ("capacity_discovery", "JSON"),
     ):
         if name not in columns:
+            if_missing = (
+                "IF NOT EXISTS " if connection.dialect.name == "postgresql" else ""
+            )
             connection.execute(
-                text(f"ALTER TABLE tb_model_selection ADD COLUMN {name} {sql_type}")
+                text(
+                    f"ALTER TABLE tb_model_selection ADD COLUMN {if_missing}{name} {sql_type}"
+                )
             )
 
 
@@ -150,6 +178,7 @@ class DatabaseManager:
         with self.get_engine().begin() as connection:
             Base.metadata.create_all(connection)
             _upgrade_model_selection(connection)
+            _upgrade_compaction_settings(connection)
         logger.info(
             "Initialized database tables from ORM metadata; schema snapshot: "
             f"{sql_path}"
@@ -241,6 +270,7 @@ class AsyncDatabaseManager:
         async with self.get_engine().begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
             await connection.run_sync(_upgrade_model_selection)
+            await connection.run_sync(_upgrade_compaction_settings)
         logger.info(
             "Initialized async database tables from ORM metadata; schema snapshot: "
             f"{sql_path}"

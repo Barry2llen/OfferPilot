@@ -1,5 +1,6 @@
 import asyncio
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,7 +16,7 @@ load_dotenv(Path.cwd() / ".env", override=False)
 
 
 @pytest.fixture
-def workspace_tmp_dir() -> Path:
+def workspace_tmp_dir() -> Iterator[Path]:
     base_dir = Path("dev") / "test-tmp"
     base_dir.mkdir(parents=True, exist_ok=True)
     path = base_dir / uuid4().hex
@@ -83,7 +84,7 @@ def temporary_app_config(
 @pytest.fixture
 def temporary_database_manager(
     temporary_sqlite_config: SQLiteDatabaseConfig,
-) -> DatabaseManager:
+) -> Iterator[DatabaseManager]:
     manager = DatabaseManager(temporary_sqlite_config)
     try:
         yield manager
@@ -94,9 +95,23 @@ def temporary_database_manager(
 @pytest.fixture
 def temporary_async_database_manager(
     temporary_sqlite_config: SQLiteDatabaseConfig,
-) -> AsyncDatabaseManager:
+) -> Iterator[AsyncDatabaseManager]:
     manager = AsyncDatabaseManager(temporary_sqlite_config)
     try:
         yield manager
     finally:
         asyncio.run(manager.dispose())
+
+
+@pytest.fixture(autouse=True)
+def offline_handoffs(request, monkeypatch):
+    """Ordinary context tests use controlled models or explicitly mocked transports."""
+    if request.path.parent.name == "unit" and request.path.name.startswith(
+        ("test_context", "test_handoff", "test_chat_runs")
+    ):
+        import httpx
+
+        async def block(*args, **kwargs):
+            pytest.fail("Unexpected outbound HTTP in offline handoff test")
+
+        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", block)

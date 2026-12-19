@@ -5,6 +5,7 @@ from time import monotonic
 from types import SimpleNamespace
 from typing import Any, cast
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from langchain_core.messages import (
@@ -20,6 +21,7 @@ from langgraph.graph import END, START, StateGraph
 from sqlalchemy import Table
 
 from agent.base import BaseAgentState
+from agent.compaction import build_supervisor_compactor
 from agent.graphs.model_call import ModelCallGraph
 from agent.interactions import (
     InteractionBroker,
@@ -27,7 +29,10 @@ from agent.interactions import (
     InteractionError,
     ask_user,
 )
+from agent.models.chat import load_chat_model
 from schemas.config import Config
+from schemas.model_provider import ModelProvider
+from schemas.model_selection import ModelSelection
 from services.chat_runs import ChatRunManager
 
 
@@ -678,6 +683,264 @@ async def test_real_graph_cancel_closes_tools_before_next_prompt(manager, monkey
     assert next(m for m in tools if m.tool_call_id == "write").content == "written"
 
 
+@pytest.mark.parametrize("legacy_history", [False, True])
+async def test_malformed_tool_reply_does_not_block_the_next_run(
+    manager, monkeypatch, legacy_history: bool
+) -> None:
+    malformed = AIMessage(
+        content="",
+        id="rejected",
+        invalid_tool_calls=[
+            {"id": "broken", "name": "lookup", "args": "{", "error": "invalid JSON"}
+        ],
+    )
+    received = []
+
+    class Model:
+        def bind_tools(self, tools):
+            return self
+
+        async def ainvoke(self, messages):
+            received.append(messages)
+            if messages[-1].content == "malformed":
+                return malformed
+            return AIMessage(content="finished")
+
+    async def selection(_):
+        return ModelSelection(
+            provider=ModelProvider(name="test", provider="OpenAI", api_key="test"),
+            model_name="fake",
+        )
+
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", lambda _: Model())
+    monkeypatch.setattr(manager, "_selection", selection)
+    config = Config()
+    inner = ModelCallGraph(
+        config=config, compactor=build_supervisor_compactor(config)
+    ).get_compiled_graph()
+    manager.agent = (
+        StateGraph(BaseAgentState)
+        .add_node("model_call", inner)
+        .add_edge(START, "model_call")
+        .add_edge("model_call", END)
+        .compile(checkpointer=InMemorySaver())
+    )
+    thread = {"configurable": {"thread_id": "thread"}}
+    if legacy_history:
+        await manager.agent.aupdate_state(
+            thread,
+            {
+                "messages": [
+                    HumanMessage(content="previous message"),
+                    malformed.model_copy(
+                        update={
+                            "id": "old-rejected",
+                            "content": "Earlier assistant text",
+                            "additional_kwargs": {"tool_calls": [{"id": "broken"}]},
+                        }
+                    ),
+                    malformed.model_copy(update={"id": "old-empty"}),
+                ]
+            },
+            as_node="model_call",
+        )
+
+    failed = await submit(manager, "malformed", interactive=False)
+    following = await submit(manager, "next", interactive=False)
+    await asyncio.wait_for(manager.runs[following["run_id"]].done.wait(), 5)
+    assert (await manager.get(failed["run_id"]))["status"] == "failed"
+    assert (await manager.get(following["run_id"]))["status"] == "completed"
+    assert await manager.result(following["run_id"]) == "finished"
+    assert [messages[-1].content for messages in received] == ["malformed", "next"]
+    assert all(
+        not message.invalid_tool_calls
+        for messages in received
+        for message in messages
+        if isinstance(message, AIMessage)
+    )
+
+    snapshot = await manager.agent.aget_state(thread)
+    by_id = {message.id: message for message in snapshot.values["messages"]}
+    assert "rejected" not in by_id
+    if legacy_history:
+        assert by_id["old-rejected"].invalid_tool_calls
+        assert by_id["old-empty"].invalid_tool_calls
+        model_view = {message.id: message for message in received[-1]}
+        assert model_view["old-rejected"].content == "Earlier assistant text"
+        assert "tool_calls" not in model_view["old-rejected"].additional_kwargs
+        assert "old-empty" not in model_view
+
+
+@pytest.mark.parametrize("legacy_version", ["responses/v1", "v0"])
+async def test_legacy_responses_tool_call_is_filtered_from_two_followup_requests(
+    manager: ChatRunManager, monkeypatch: pytest.MonkeyPatch, legacy_version: str
+) -> None:
+    selection = ModelSelection(
+        provider=ModelProvider(
+            name="responses",
+            provider="OpenAI",
+            api_key="test-key",
+            base_url="https://responses.invalid/v1",
+        ),
+        model_name="responses-fixture",
+        api_mode="responses",
+    )
+
+    def output_text(item_id: str, text: str) -> dict:
+        return {
+            "type": "message",
+            "id": item_id,
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": text, "annotations": []}],
+        }
+
+    def function_call(item_id: str, call_id: str, arguments: str) -> dict:
+        return {
+            "type": "function_call",
+            "id": item_id,
+            "call_id": call_id,
+            "name": "lookup",
+            "arguments": arguments,
+            "status": "completed",
+        }
+
+    requests: list[dict] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url == "https://responses.invalid/v1/responses"
+        requests.append(json.loads(request.content))
+        number = len(requests) - 1
+        output = (
+            [
+                {
+                    "type": "reasoning",
+                    "id": "rs_legacy",
+                    "summary": [{"type": "summary_text", "text": "Earlier analysis"}],
+                },
+                output_text("msg_legacy", "Earlier assistant text"),
+                function_call("fc_rejected", "call_rejected", '{"query":}'),
+                function_call("fc_saved", "call_saved", '{"query":"cached"}'),
+            ]
+            if number == 0
+            else [output_text(f"msg_answer_{number}", f"Answer {number}")]
+        )
+        return httpx.Response(
+            200,
+            json={
+                "id": f"resp_fixture_{number}",
+                "object": "response",
+                "created_at": 1_800_000_000,
+                "model": selection.model_name,
+                "status": "completed",
+                "output": output,
+                "error": None,
+                "usage": None,
+            },
+        )
+
+    async def selected(_):
+        return selection
+
+    tool_invocations: list[str] = []
+
+    @tool
+    def lookup(query: str) -> str:
+        """Look up existing evidence."""
+        tool_invocations.append(query)
+        return query
+
+    monkeypatch.setattr(manager, "_selection", selected)
+    config = Config()
+    inner = ModelCallGraph(
+        tools=[lookup], config=config, compactor=build_supervisor_compactor(config)
+    ).get_compiled_graph()
+    manager.agent = (
+        StateGraph(BaseAgentState)
+        .add_node("model_call", inner)
+        .add_edge(START, "model_call")
+        .add_edge("model_call", END)
+        .compile(checkpointer=InMemorySaver())
+    )
+    thread: RunnableConfig = {"configurable": {"thread_id": "thread"}}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+
+        def load(selected, *, output_version="responses/v1"):
+            return load_chat_model(
+                selected,
+                disable_streaming=True,
+                output_version=output_version,
+                http_async_client=http,
+            )
+
+        monkeypatch.setattr("agent.graphs.model_call.load_chat_model", load)
+        try:
+            prompt = HumanMessage(content="Earlier prompt", id="earlier-prompt")
+            legacy = await load(selection, output_version=legacy_version).ainvoke(
+                [prompt]
+            )
+            assert isinstance(legacy.content, list) and legacy.content
+            assert [call["id"] for call in legacy.invalid_tool_calls] == [
+                "call_rejected"
+            ]
+            assert [call["id"] for call in legacy.tool_calls] == ["call_saved"]
+            if legacy_version == "responses/v1":
+                assert any(
+                    isinstance(block, dict) and block.get("call_id") == "call_rejected"
+                    for block in legacy.content
+                )
+            result = ToolMessage(
+                content="Already saved",
+                name="lookup",
+                id="saved-result",
+                tool_call_id="call_saved",
+            )
+            raw_history = [prompt, legacy, result]
+            await manager.agent.aupdate_state(
+                thread, {"messages": raw_history}, as_node="model_call"
+            )
+
+            for number in (1, 2):
+                run = await submit(manager, f"Follow-up {number}", interactive=False)
+                await asyncio.wait_for(manager.runs[run["run_id"]].done.wait(), 5)
+                row = await manager.get(run["run_id"])
+                assert row["status"] == "completed", row
+                assert await manager.result(run["run_id"]) == [
+                    {
+                        "type": "text",
+                        "id": f"msg_answer_{number}",
+                        "text": f"Answer {number}",
+                        "annotations": [],
+                    }
+                ]
+
+                snapshot = await manager.agent.aget_state(thread)
+                assert snapshot.values["messages"][:3] == raw_history
+
+            assert len(requests) == 3 and not tool_invocations
+            assert any(
+                item.get("id") == "msg_answer_1" for item in requests[2]["input"]
+            )
+            for request in requests[1:]:
+                sent = request["input"]
+                assert "call_rejected" not in json.dumps(sent)
+                assert "fc_rejected" not in json.dumps(sent)
+                assert any(item.get("id") == "rs_legacy" for item in sent)
+                previous = next(item for item in sent if item.get("id") == "msg_legacy")
+                assert previous["content"][0]["text"] == "Earlier assistant text"
+                (call,) = [item for item in sent if item["type"] == "function_call"]
+                assert call["id"] == "fc_saved" and call["call_id"] == "call_saved"
+                assert json.loads(call["arguments"]) == {"query": "cached"}
+                assert sent[sent.index(call) + 1] == {
+                    "type": "function_call_output",
+                    "call_id": "call_saved",
+                    "output": "Already saved",
+                }
+        finally:
+            await manager.shutdown()
+            load_chat_model.cache_clear()
+
+
 async def test_slow_subscriber_is_detached_and_reconnects_with_snapshot(manager):
     manager.limits = manager.limits.model_copy(update={"subscriber_events": 1})
     run = await submit(manager)
@@ -752,6 +1015,143 @@ async def test_legacy_interrupt_checkpoint_is_closed_without_replay(manager):
     assert executions == ["old"]
     assert snapshot.values["messages"][-1].status == "error"
     assert snapshot.values["messages"][-1].content != "[INTERRUPT_TOOL_CALLED]"
+
+
+@pytest.mark.parametrize("status", ["complete", "pending_auto_compact"])
+async def test_closing_child_checkpoint_preserves_compatible_compaction_sidecar(
+    manager, status
+):
+    from langgraph.types import interrupt
+
+    user = HumanMessage(content="  current user text\n", id="user")
+    sidecar = {
+        "messages": [user],
+        "source_message_count": 1,
+        "source_message_ids": ["user"],
+        "status": status,
+        "auto_compacted": status == "complete",
+    }
+
+    def wait_for_user(state):
+        interrupt({"type": "error"})
+        return state
+
+    child = (
+        StateGraph(BaseAgentState)
+        .add_node("compact", lambda state: {"context_compaction": sidecar})
+        .add_node("model", wait_for_user)
+        .add_edge(START, "compact")
+        .add_edge("compact", "model")
+        .add_edge("model", END)
+        .compile()
+    )
+    manager.agent = (
+        StateGraph(BaseAgentState)
+        .add_node("model_call", child)
+        .add_edge(START, "model_call")
+        .add_edge("model_call", END)
+        .compile(checkpointer=InMemorySaver())
+    )
+    config: RunnableConfig = {"configurable": {"thread_id": "preserved-sidecar"}}
+    await manager.agent.ainvoke({"messages": [user]}, config)
+
+    await manager._close_checkpoint("preserved-sidecar")
+    saved = await manager.agent.aget_state(config)
+    assert not saved.next
+    assert saved.values["messages"] == [user]
+    assert saved.values["context_compaction"] == sidecar
+
+
+async def test_cancel_after_history_invalidation_keeps_committed_empty_memory(
+    manager, temporary_async_database_manager, monkeypatch
+):
+    from agent.agents.supervisor.agent import SupervisorAgent
+    from agent.checkpointers import DatabaseCheckpointer
+    from agent.compaction.durable import valid_empty_memory
+    from tests.unit.test_context_compaction_integration import (
+        SummaryResolver,
+        selection,
+    )
+    from tests.unit.test_context_lifecycle import Summary, settings
+
+    summary = Summary()
+    started = asyncio.Event()
+
+    class Model:
+        def bind_tools(self, tools):
+            return self
+
+        async def ainvoke(self, messages):
+            if messages[-1].content == "cancel":
+                started.set()
+                await asyncio.Event().wait()
+            return AIMessage(content="ok")
+
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", lambda _: Model())
+    monkeypatch.setattr(
+        "agent.compaction.layers.auto.load_chat_model", lambda *a, **k: summary
+    )
+    manager.agent = SupervisorAgent(
+        checkpointer=DatabaseCheckpointer(
+            manager.database, temporary_async_database_manager
+        ),
+        config=Config(context_compaction=settings()),
+        context_database=manager.database,
+        compaction_model_resolver=SummaryResolver(selection("summary")),
+    ).get_agent()
+    tid = "empty-recovery"
+    config = {"configurable": {"thread_id": tid}}
+    first = await manager.agent.ainvoke(
+        {
+            "model": selection("small"),
+            "messages": [
+                HumanMessage(content="first"),
+                AIMessage(content="x" * 20000, id="edit"),
+                HumanMessage(content="next"),
+            ],
+        },
+        config,
+        durability="sync",
+    )
+    original = first["context_compaction"]
+    assert original["revision"] == 1 and original["source_message_count"] > 0
+    run = asyncio.create_task(
+        manager.agent.ainvoke(
+            {
+                "messages": [
+                    AIMessage(content="short", id="edit"),
+                    HumanMessage(content="cancel"),
+                ]
+            },
+            config,
+            durability="sync",
+        )
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 10)
+    finally:
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+    interrupted = await manager.agent.aget_state(config, subgraphs=True)
+    assert interrupted.values["context_compaction"] == original
+    empty = interrupted.tasks[0].state.values["context_compaction"]
+    assert empty["status"] == "complete" and empty["revision"] == 1
+    assert valid_empty_memory(empty, tid)
+    assert not valid_empty_memory(empty, "other")
+    for change in (
+        {"auto_compacted": True},
+        {"revision": -1},
+        {"summary": original["summary"]},
+        {"deleted_indexes": [0]},
+        {"memory_digest": "bad"},
+    ):
+        assert not valid_empty_memory({**empty, **change}, tid)
+    await manager._close_checkpoint(tid)
+    restored = await manager.agent.aget_state(config)
+    assert not restored.next and restored.values["context_compaction"] == empty
+    assert restored.values["messages"][1].content == "short"
+    assert summary.calls == 1
 
 
 async def test_limits_queue_removal_and_delete_before_checkpoint(manager):
@@ -1061,3 +1461,33 @@ async def test_delete_failure_after_history_cleanup_keeps_admission_closed(
     assert await manager.delete_thread("thread", lambda: False)
     assert "thread" not in manager.deleting
     await manager.shutdown()
+
+
+async def test_manual_compaction_conflicts_with_admitted_queued_waiting_and_deletion(
+    manager,
+):
+    from schemas.ai import CompactChatRequest
+
+    body = CompactChatRequest(selection_id=1)
+
+    async def conflict():
+        with pytest.raises(InteractionError, match="busy") as failure:
+            await manager.compact("thread", body)
+        assert failure.value.status_code == 409
+
+    first = await submit(manager)
+    for _ in range(200):
+        if manager.broker.list_pending(first["run_id"]):
+            break
+        await asyncio.sleep(0.01)
+    assert manager.broker.list_pending(first["run_id"])
+    await conflict()
+    second = await submit(manager, "next")
+    await conflict()
+    await manager.cancel(second["run_id"])
+    await manager.cancel(first["run_id"])
+    manager.deleting.add("thread")
+    await conflict()
+    manager.deleting.clear()
+    manager.thread_admissions["thread"] = {asyncio.current_task()}
+    await conflict()

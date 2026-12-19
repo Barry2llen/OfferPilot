@@ -1,4 +1,4 @@
-from sqlalchemy import CheckConstraint, ForeignKey, Integer
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Integer
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base
@@ -19,6 +19,12 @@ class ContextCompactionSettingsORM(Base):
         ForeignKey("tb_model_selection.id", ondelete="SET NULL"),
         nullable=True,
     )
+
+    historical_tool_results: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    historical_attachments: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    current_turn: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    auto_compact: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    summary_repair: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     model_selection: Mapped[ModelSelectionORM | None] = relationship(
         lazy="joined",

@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 
-from sqlalchemy import Select, delete, func, select, tuple_
+from sqlalchemy import Select, Update, delete, func, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -9,6 +9,20 @@ from db.models import (
     GraphCheckpointORM,
     GraphCheckpointWriteORM,
 )
+
+
+def _lock_parent(row: GraphCheckpointORM) -> Update:
+    # A write obtains SQLite's writer lock and serializes PostgreSQL sibling
+    # commits on the same parent. Read the head only after acquiring that lock.
+    return (
+        update(GraphCheckpointORM)
+        .where(
+            GraphCheckpointORM.thread_id == row.thread_id,
+            GraphCheckpointORM.checkpoint_ns == row.checkpoint_ns,
+            GraphCheckpointORM.checkpoint_id == row.parent_checkpoint_id,
+        )
+        .values(step=GraphCheckpointORM.step)
+    )
 
 
 class CheckpointRepository:
@@ -176,7 +190,14 @@ class CheckpointRepository:
         )
         return list(self._session.scalars(statement))
 
-    def save_checkpoint(self, checkpoint: GraphCheckpointORM) -> None:
+    def save_checkpoint(
+        self, checkpoint: GraphCheckpointORM, *, require_head: bool = False
+    ) -> None:
+        if require_head:
+            self._session.execute(_lock_parent(checkpoint))
+            latest = self.get_checkpoint(checkpoint.thread_id, checkpoint.checkpoint_ns)
+            if not latest or latest.checkpoint_id != checkpoint.parent_checkpoint_id:
+                raise RuntimeError("Stale context memory checkpoint.")
         self._session.merge(checkpoint)
         self._session.flush()
 
@@ -394,7 +415,16 @@ class AsyncCheckpointRepository:
         )
         return list(await self._session.scalars(statement))
 
-    async def save_checkpoint(self, checkpoint: GraphCheckpointORM) -> None:
+    async def save_checkpoint(
+        self, checkpoint: GraphCheckpointORM, *, require_head: bool = False
+    ) -> None:
+        if require_head:
+            await self._session.execute(_lock_parent(checkpoint))
+            latest = await self.get_checkpoint(
+                checkpoint.thread_id, checkpoint.checkpoint_ns
+            )
+            if not latest or latest.checkpoint_id != checkpoint.parent_checkpoint_id:
+                raise RuntimeError("Stale context memory checkpoint.")
         await self._session.merge(checkpoint)
         await self._session.flush()
 

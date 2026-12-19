@@ -1,19 +1,28 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from langchain_core.messages import ToolMessage
 
-from utils.logger import logger
-
 from ..models import CompactedMessage, CompactionAction, CompactionContext
+from ..sources import RETRIEVAL_NAMES
+
+_TOOL_TRUNCATED_KEY = "_offerpilot_tool_result_truncated"
+
+
+def is_truncated_tool_result(message: ToolMessage) -> bool:
+    return (
+        message.additional_kwargs.get(_TOOL_TRUNCATED_KEY) is True
+        or isinstance(message.content, str)
+        and message.content.startswith("[Historical tool result compacted]")
+    )
 
 
 class ToolResultCompactor:
     name = "historical_tool_results"
-    _PREFERRED_KEYS = (
+    _PREFERRED_KEYS = {
         "query",
         "url",
         "title",
@@ -22,7 +31,13 @@ class ToolResultCompactor:
         "error",
         "message",
         "key findings",
-        "key_findings",
+    }
+    _SOURCE_KEYS = (
+        "file_id",
+        "resource_type",
+        "resource_id",
+        "job_id",
+        "artifact_id",
     )
 
     def __init__(self, *, max_characters: int = 6_000) -> None:
@@ -31,61 +46,60 @@ class ToolResultCompactor:
         self.max_characters = max_characters
 
     async def apply(self, context: CompactionContext) -> CompactionContext:
+        if not context.request.stages.historical_tool_results:
+            return context
         actions: list[CompactionAction] = []
-        rewritten_entries: list[CompactedMessage] = []
-        tool_entries = 0
-        protected_skips = 0
-        already_compacted_skips = 0
-        within_limit_skips = 0
-        no_reduction_skips = 0
-
-        logger.debug(
-            lambda: (
-                "Tool result compaction started: "
-                f"entries={len(context.entries)}, max_characters={self.max_characters}."
-            )
+        rewritten: list[CompactedMessage] = []
+        too_small = 0
+        limit = (
+            min(self.max_characters, 1200) if context.registry else self.max_characters
         )
-
         for entry in context.entries:
             message = entry.rendered
-            if not isinstance(message, ToolMessage):
-                rewritten_entries.append(entry)
-                continue
-            tool_entries += 1
-            if entry.protected:
-                protected_skips += 1
-                rewritten_entries.append(entry)
-                continue
-
-            content = self._content_as_text(message.content)
-            if content.startswith("[Historical tool result compacted]"):
-                already_compacted_skips += 1
-                rewritten_entries.append(entry)
-                continue
-            if len(content) <= self.max_characters:
-                within_limit_skips += 1
-                rewritten_entries.append(entry)
+            if (
+                not isinstance(message, ToolMessage)
+                or message.name == "query"
+                or message.name in RETRIEVAL_NAMES
+                or not isinstance(message.content, str)
+                or is_truncated_tool_result(message)
+                or len(message.content) <= limit
+            ):
+                rewritten.append(entry)
                 continue
 
-            compacted_json = self._compact_json_content(content, self.max_characters)
-            compacted_mode = "json" if compacted_json is not None else "text"
-            compacted = compacted_json or self._compact_text_content(
-                content,
-                tool_name=str(message.name or "unknown"),
-                max_characters=self.max_characters,
+            refs = (
+                context.registry.refs(entry.sources[0].index)
+                if context.registry and entry.sources
+                else []
             )
-            if len(compacted) >= len(content):
-                no_reduction_skips += 1
-                rewritten_entries.append(entry)
+            if context.registry and not any(ref.startswith("result_") for ref in refs):
+                rewritten.append(entry)
+                continue
+            content = self._compact_content(
+                message,
+                message.content,
+                limit,
+                refs,
+            )
+            if content is None:
+                too_small += 1
+                rewritten.append(entry)
                 continue
 
-            rewritten_entries.append(
-                CompactedMessage(
-                    rendered=message.model_copy(update={"content": compacted}),
-                    sources=entry.sources,
+            rewritten.append(
+                replace(
+                    entry,
+                    rendered=message.model_copy(
+                        update={
+                            "content": content,
+                            "additional_kwargs": {
+                                **message.additional_kwargs,
+                                _TOOL_TRUNCATED_KEY: True,
+                            },
+                        }
+                    ),
                     kind="rewrite",
                     layer=self.name,
-                    protected=entry.protected,
                 )
             )
             actions.append(
@@ -93,186 +107,109 @@ class ToolResultCompactor:
                     layer=self.name,
                     kind="rewrite",
                     sources=entry.sources,
-                    reason=(
-                        "Compacted an old tool result without changing its tool-call identity."
-                    ),
-                )
-            )
-            logger.debug(
-                lambda: (
-                    "Tool result compacted: "
-                    f"source_indexes={[source.index for source in entry.sources]}, "
-                    f"mode={compacted_mode}, original_characters={len(content)}, "
-                    f"compacted_characters={len(compacted)}."
+                    reason="Shortened a completed tool result with an explicit omission notice.",
                 )
             )
 
-        logger.debug(
-            lambda: (
-                "Tool result compaction finished: "
-                f"tool_entries={tool_entries}, rewritten={len(actions)}, "
-                f"protected_skips={protected_skips}, "
-                f"already_compacted_skips={already_compacted_skips}, "
-                f"within_limit_skips={within_limit_skips}, "
-                f"no_reduction_skips={no_reduction_skips}."
+        result = context.with_entries(tuple(rewritten)).add_actions(*actions)
+        if too_small:
+            result = result.add_warnings(
+                f"tool_result_limit_too_small: {too_small} results left intact."
             )
-        )
-        return context.with_entries(tuple(rewritten_entries)).add_actions(*actions)
+        return result
 
     @staticmethod
-    def _shorten_text(value: str, limit: int) -> str:
-        if len(value) <= limit:
-            return value
-        if limit <= 12:
-            return value[: max(1, limit)]
-        omitted = len(value) - limit
-        marker = f"...[omitted {omitted} characters]..."
-        if len(marker) >= limit:
-            return value[:limit]
-        remaining = limit - len(marker)
-        head = max(1, round(remaining * 0.62))
-        tail = max(1, remaining - head)
-        return f"{value[:head]}{marker}{value[-tail:]}"
-
-    @staticmethod
-    def _compact_json_value(
-        value: Any,
-        *,
-        string_limit: int = 320,
-        array_limit: int = 5,
-    ) -> Any:
+    def _preview(value: Any, string_limit: int, item_limit: int, depth: int = 0) -> Any:
         if isinstance(value, str):
-            return ToolResultCompactor._shorten_text(value, string_limit)
-        if isinstance(value, list):
-            compacted = [
-                ToolResultCompactor._compact_json_value(
-                    item, string_limit=string_limit, array_limit=array_limit
-                )
-                for item in value[:array_limit]
-            ]
-            omitted = len(value) - len(compacted)
-            if omitted > 0:
-                compacted.append({"_omitted_items": omitted})
-            return compacted
+            return value if len(value) <= string_limit else value[:string_limit] + "…"
         if isinstance(value, dict):
-            preferred: list[tuple[str, Any]] = []
-            remaining: list[tuple[str, Any]] = []
-            normalized_preferred = {
-                key.lower().replace("_", " ")
-                for key in ToolResultCompactor._PREFERRED_KEYS
-            }
-            for key, item in value.items():
-                target = (
-                    preferred
-                    if str(key).lower().replace("_", " ") in normalized_preferred
-                    else remaining
-                )
-                target.append((str(key), item))
-
-            selected = [*preferred, *remaining[:4]]
-            result = {
-                key: ToolResultCompactor._compact_json_value(
-                    item,
-                    string_limit=string_limit,
-                    array_limit=array_limit,
-                )
-                for key, item in selected
-            }
-            omitted = len(value) - len(selected)
-            if omitted > 0:
-                result["_omitted_keys"] = omitted
-            return result
-        if isinstance(value, tuple):
-            return ToolResultCompactor._compact_json_value(
-                list(value),
-                string_limit=string_limit,
-                array_limit=array_limit,
+            if depth >= 4:
+                return "[nested fields omitted]"
+            keys = sorted(
+                value,
+                key=lambda key: (
+                    key.lower().replace("_", " ")
+                    not in ToolResultCompactor._PREFERRED_KEYS
+                ),
             )
+            return {
+                key: ToolResultCompactor._preview(
+                    value[key], string_limit, item_limit, depth + 1
+                )
+                for key in keys[:item_limit]
+            }
+        if isinstance(value, list):
+            if depth >= 4:
+                return "[nested items omitted]"
+            return [
+                ToolResultCompactor._preview(item, string_limit, item_limit, depth + 1)
+                for item in value[:item_limit]
+            ]
         return value
 
     @staticmethod
-    def _compact_json_content(content: str, max_characters: int) -> str | None:
+    def _compact_content(
+        message: ToolMessage, content: str, limit: int, refs: list[str] | None = None
+    ) -> str | None:
+        def render_json(value: Any) -> str:
+            return json.dumps(
+                value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+            )
+
+        def reject_non_json_constant(value: str) -> None:
+            raise ValueError("Invalid JSON constant.")
+
+        source_ref = refs or message.additional_kwargs.get("source_ref")
         try:
-            parsed = json.loads(content)
-        except json.JSONDecodeError:
+            parsed = json.loads(content, parse_constant=reject_non_json_constant)
+        except (ValueError, RecursionError):
+            marker = f"[Tool result truncated, status={message.status}]"
+            if source_ref is not None:
+                marker += f"\nSource: {render_json(source_ref)}"
+            if len(marker) > limit:
+                return None
+            preview_length = limit - len(marker) - 1
+            return (
+                f"{marker}\n{content[:preview_length]}"
+                if preview_length > 0
+                else marker
+            )
+
+        if isinstance(parsed, dict):
+            source_ref = refs or parsed.get("source_ref", source_ref)
+        envelope: dict[str, Any] = {"truncated": True, "tool_status": message.status}
+        if source_ref is not None:
+            envelope["source_ref"] = source_ref
+        if isinstance(parsed, dict):
+            for key in (*ToolResultCompactor._SOURCE_KEYS, "status"):
+                if key in parsed:
+                    envelope[key] = parsed[key]
+        if len(render_json(envelope)) > limit:
             return None
-
-        for string_limit, array_limit in (
-            (320, 5),
-            (160, 3),
-            (80, 2),
-            (32, 1),
-        ):
-            compacted = ToolResultCompactor._compact_json_value(
-                parsed,
-                string_limit=string_limit,
-                array_limit=array_limit,
-            )
-            rendered = json.dumps(
-                compacted,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-            if len(rendered) < len(content) and len(rendered) <= max_characters:
-                return rendered
-
-        for fallback in ("0", "null", "false", "{}", "[]"):
-            if len(fallback) < len(content) and len(fallback) <= max_characters:
-                return fallback
-        return None
-
-    @staticmethod
-    def _content_as_text(content: object) -> str:
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            text_blocks = [
-                str(block.get("text"))
-                for block in content
-                if isinstance(block, dict) and isinstance(block.get("text"), str)
-            ]
-            if text_blocks:
-                return "\n".join(text_blocks)
-        if isinstance(content, Mapping):
-            return json.dumps(content, ensure_ascii=False, sort_keys=True, default=str)
-        return str(content)
-
-    @staticmethod
-    def _compact_text_content(
-        content: str, *, tool_name: str, max_characters: int
-    ) -> str:
-        header = (
-            "[Historical tool result compacted]\n"
-            f"Tool: {tool_name}\n"
-            f"Original characters: {len(content)}\n\n"
-        )
-        footer_template = "\n\n...[omitted {omitted} characters]...\n\n"
-        available = (
-            max_characters - len(header) - len(footer_template.format(omitted=0))
-        )
-        if available > 2:
-            head_limit = max(1, round(available * 0.62))
-            tail_limit = max(1, available - head_limit)
-            for _ in range(3):
-                omitted = max(0, len(content) - head_limit - tail_limit)
-                suffix = footer_template.format(omitted=omitted)
-                content_budget = max_characters - len(header) - len(suffix)
-                if content_budget <= 2:
-                    break
-                head_limit = max(1, round(content_budget * 0.62))
-                tail_limit = max(1, content_budget - head_limit)
-            omitted = max(0, len(content) - head_limit - tail_limit)
-            suffix = footer_template.format(omitted=omitted)
-            candidate = f"{header}{content[:head_limit]}{suffix}{content[-tail_limit:]}"
-            if len(candidate) > max_characters:
-                candidate = candidate[:max_characters]
-        else:
-            candidate = "[Historical tool result compacted]"[:max_characters]
-
-        if len(candidate) < len(content):
-            return candidate
-        return "[Historical tool result compacted]"[:max_characters]
+        if isinstance(parsed, dict):
+            if (
+                "error" in parsed
+                and len(render_json({**envelope, "error": parsed["error"]})) <= limit
+            ):
+                envelope["error"] = parsed["error"]
+            parsed = {
+                key: value for key, value in parsed.items() if key not in envelope
+            }
+        for string_limit, item_limit in ((320, 8), (160, 5), (80, 3), (24, 1)):
+            try:
+                candidate = render_json(
+                    {
+                        **envelope,
+                        "preview": ToolResultCompactor._preview(
+                            parsed, string_limit, item_limit
+                        ),
+                    }
+                )
+            except ValueError:
+                break
+            if len(candidate) <= limit:
+                return candidate
+        return render_json(envelope)
 
 
-__all__ = ["ToolResultCompactor"]
+__all__ = ["ToolResultCompactor", "is_truncated_tool_result"]

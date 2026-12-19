@@ -1,9 +1,29 @@
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
-from .model_provider import ModelProvider, ModelProviderResponse
+from .model_capacity import (
+    CapacityDiscovery,
+    ModelCapacityOverrides,
+    ModelCapacityResponse,
+)
+from .model_provider import (
+    OPENAI_COMPATIBLE_PROVIDERS,
+    ModelConnection,
+    ModelProvider,
+    ModelProviderResponse,
+)
+
+CHAT_COMPLETIONS_OUTPUT_LIMIT_FIELD = "chat_completions_output_limit_field"
+_EXTRA_PARAMS_DESCRIPTION = (
+    "Advanced model options and additional provider request body parameters. "
+    "For OpenAI Compatible models, chat_completions_output_limit_field selects "
+    "max_tokens or max_completion_tokens for Chat Completions. Omit it or set "
+    "it to null for automatic selection. Credential aliases (including camelCase "
+    "token, password, and API key fields) at any nesting level and "
+    "application-managed request fields are rejected."
+)
 
 
 class ThinkingSettings(BaseModel):
@@ -29,10 +49,7 @@ def validate_model_options(
     extra: dict[str, Any],
 ) -> None:
     provider = provider.lower()
-    if (
-        provider not in {"openai", "openai compatible", "openai-compatible"}
-        and api_mode != "auto"
-    ):
+    if provider not in {"openai", *OPENAI_COMPATIBLE_PROVIDERS} and api_mode != "auto":
         raise ValueError(
             "API mode is only supported by OpenAI and OpenAI Compatible providers"
         )
@@ -70,6 +87,19 @@ def validate_model_options(
                 )
         elif value is not None and value not in values[thinking.type]:
             raise ValueError("Invalid thinking value")
+    if CHAT_COMPLETIONS_OUTPUT_LIMIT_FIELD in extra:
+        if provider not in OPENAI_COMPATIBLE_PROVIDERS:
+            raise ValueError(
+                "chat_completions_output_limit_field is only supported for OpenAI Compatible models"
+            )
+        if extra[CHAT_COMPLETIONS_OUTPUT_LIMIT_FIELD] not in (
+            None,
+            "max_tokens",
+            "max_completion_tokens",
+        ):
+            raise ValueError(
+                "chat_completions_output_limit_field must be max_tokens or max_completion_tokens"
+            )
     forbidden = {
         "model",
         "api_key",
@@ -104,6 +134,8 @@ def validate_model_options(
         "callbacks",
         "max_retries",
         "timeout",
+        "context_window_tokens_override",
+        "max_input_tokens_override",
         "google_api_key",
         "openai_api_key",
     }
@@ -191,7 +223,9 @@ def google_extra_params(extra: dict[str, Any]) -> dict[str, Any]:
     return {name: getattr(validated, name) for name in validated.model_fields_set}
 
 
-class ModelSelection(BaseModel):
+class ModelSelection(ModelCapacityOverrides):
+    _prepared_connection: ModelConnection | None = PrivateAttr(default=None)
+
     id: int | None = None
     provider: ModelProvider
     model_name: str
@@ -199,6 +233,9 @@ class ModelSelection(BaseModel):
     api_mode: Literal["auto", "responses", "chat_completions"] = "auto"
     thinking: ThinkingSettings | None = None
     extra_params: dict[str, Any] = Field(default_factory=dict)
+    capacity_discovery: CapacityDiscovery | None = Field(
+        default=None, exclude=True, repr=False
+    )
 
     @model_validator(mode="after")
     def validate_options(self) -> "ModelSelection":
@@ -208,7 +245,7 @@ class ModelSelection(BaseModel):
         return self
 
 
-class ModelSelectionCreate(BaseModel):
+class ModelSelectionCreate(ModelCapacityOverrides):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -243,16 +280,12 @@ class ModelSelectionCreate(BaseModel):
     )
     extra_params: dict[str, Any] = Field(
         default_factory=dict,
-        description=(
-            "Additional provider request body parameters, including OpenAI-compatible "
-            "extensions. Credential aliases (including camelCase token, password, "
-            "and API key fields) at any nesting level and application-managed "
-            "fields are rejected."
-        ),
+        description=_EXTRA_PARAMS_DESCRIPTION,
+        examples=[{"chat_completions_output_limit_field": "max_tokens"}],
     )
 
 
-class ModelSelectionUpdate(BaseModel):
+class ModelSelectionUpdate(ModelCapacityOverrides):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -292,16 +325,12 @@ class ModelSelectionUpdate(BaseModel):
     )
     extra_params: dict[str, Any] | None = Field(
         default=None,
-        description=(
-            "Additional provider request body parameters, including OpenAI-compatible "
-            "extensions. Credential aliases (including camelCase token, password, "
-            "and API key fields) at any nesting level and application-managed "
-            "fields are rejected."
-        ),
+        description=_EXTRA_PARAMS_DESCRIPTION,
+        examples=[{"chat_completions_output_limit_field": "max_tokens"}],
     )
 
 
-class ModelSelectionResponse(BaseModel):
+class ModelSelectionResponse(ModelCapacityOverrides):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -316,6 +345,21 @@ class ModelSelectionResponse(BaseModel):
                     "model_name": "gpt-4o-mini",
                     "supports_image_input": True,
                     "context_window_tokens": 128000,
+                    "context_window_tokens_override": None,
+                    "max_input_tokens_override": None,
+                    "capacity": {
+                        "context_window_tokens": 128000,
+                        "max_input_tokens": None,
+                        "max_output_tokens": 16384,
+                        "budget_semantics": "shared",
+                        "sources": {"context_window_tokens": {"kind": "catalog"}},
+                        "discovery_status": "unsupported",
+                        "last_checked_at": None,
+                        "uses_stale_cache": False,
+                        "fallback_context_window_tokens": None,
+                        "available_input_tokens": 98000,
+                        "budget_error": None,
+                    },
                 }
             ]
         }
@@ -331,8 +375,12 @@ class ModelSelectionResponse(BaseModel):
         examples=[True],
     )
     context_window_tokens: int = Field(
-        description="Resolved maximum context window for this model in tokens.",
+        description="Legacy numeric projection of the shared window or global default. Use capacity for the actual constraints and input budget.",
         examples=[128000],
+        deprecated=True,
+    )
+    capacity: ModelCapacityResponse = Field(
+        description="Resolved capacity and Supervisor budget."
     )
     api_mode: Literal["auto", "responses", "chat_completions"] = Field(
         default="auto", description="OpenAI API protocol."
@@ -343,11 +391,13 @@ class ModelSelectionResponse(BaseModel):
     )
     extra_params: dict[str, Any] = Field(
         default_factory=dict,
-        description="Saved provider request body parameters, including OpenAI-compatible extensions.",
+        description="Saved advanced options and provider request body parameters.",
+        examples=[{"chat_completions_output_limit_field": "max_tokens"}],
     )
 
 
 __all__ = [
+    "CHAT_COMPLETIONS_OUTPUT_LIMIT_FIELD",
     "ModelSelection",
     "ModelSelectionCreate",
     "ModelSelectionResponse",

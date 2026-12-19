@@ -7,12 +7,22 @@ from collections import deque
 from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import dataclass, field
 from time import monotonic
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
-from langchain_core.messages import ToolMessage, messages_from_dict
+from langchain_core.messages import BaseMessage, ToolMessage, messages_from_dict
 from langgraph.graph.message import add_messages
+from langgraph.graph.state import CompiledStateGraph
 
+from agent.base import BaseAgentState
+from agent.compaction.durable import (
+    FORMAT_VERSION,
+    normalized_revision,
+    read_snapshot,
+    valid_empty_memory,
+)
+from agent.compaction.sources import SourceRegistry
+from agent.graphs.model_call import ModelCallGraph
 from agent.interactions import (
     InteractionBroker,
     InteractionContext,
@@ -26,6 +36,7 @@ from db.repositories import (
     ModelSelectionRepository,
 )
 from db.repositories.chat_run_repository import ChatRunRecord, ChatRunRepository
+from schemas.ai import CompactChatRequest, CompactChatResponse
 from schemas.config import Config
 from schemas.model_selection import ModelSelection, ThinkingSettings
 from services.chat_events import (
@@ -35,6 +46,7 @@ from services.chat_events import (
     extract_event_output,
 )
 from services.chat_file_service import ChatFileService
+from services.model_capacity_service import ModelCapacityService
 from services.model_selection_service import ModelSelectionService
 from utils.i18n import localize_error, public_run_error
 from utils.logger import logger
@@ -66,7 +78,11 @@ def apply_thinking_override(
     )
     updated = thinking.model_copy(update={"value": override.get("value")})
     return ModelSelection.model_validate(
-        {**selection.model_dump(), "thinking": updated.model_dump()}
+        {
+            **selection.model_dump(),
+            "thinking": updated.model_dump(),
+            "capacity_discovery": ModelCapacityService.matching_discovery(selection),
+        }
     )
 
 
@@ -90,12 +106,19 @@ class ChatRun:
 
 class ChatRunManager:
     def __init__(
-        self, *, config: Config, database: DatabaseManager, agent: Any
+        self,
+        *,
+        config: Config,
+        database: DatabaseManager,
+        agent: Any,
+        model_call: ModelCallGraph | None = None,
     ) -> None:
         self.config = config
         self.limits = config.chat_runs
         self.database = database
         self.agent = agent
+        self.model_call = model_call
+        self.compacting: dict[str, asyncio.Task] = {}
         self.repository = ChatRunRepository(database)
         self.repository.recover()
         self.runs: dict[str, ChatRun] = {}
@@ -144,6 +167,7 @@ class ChatRunManager:
             else:
                 if (
                     self.closing
+                    or thread_id in self.compacting
                     or thread_id in self.deleting
                     or thread_id in self.blocked
                 ):
@@ -469,6 +493,87 @@ class ChatRunManager:
                 raise ValueError(f"Model selection not found: {selection_id}")
             return selection
 
+    async def compact(
+        self, tid: str, request: CompactChatRequest, *, estimate_only: bool = False
+    ) -> CompactChatResponse:
+        """Reserve the conversation before reading the committed state. Never submit a run."""
+        task = asyncio.current_task()
+        assert task is not None
+        async with self.admission_lock:
+            if (
+                self.closing
+                or tid in self.deleting
+                or tid in self.blocked
+                or tid in self.compacting
+                or tid in self.active
+                or self.queues.get(tid)
+                or self.thread_admissions.get(tid)
+            ):
+                raise InteractionError("Conversation is busy. Try again later.")
+            if not estimate_only:
+                self.compacting[tid] = task
+        try:
+            if self.model_call is None or self.model_call.compactor is None:
+                raise InteractionError("Context compaction is disabled.", 409)
+            try:
+                selection = await self._selection(request.selection_id)
+            except ValueError as exc:
+                raise InteractionError(str(exc), 404) from exc
+            if request.thinking_override:
+                try:
+                    selection = apply_thinking_override(
+                        selection, request.thinking_override.model_dump()
+                    )
+                except ValueError as exc:
+                    raise InteractionError("Invalid thinking override.", 422) from exc
+            config = {"configurable": {"thread_id": tid}}
+            snapshot = await self.agent.aget_state(config)
+            if not snapshot.values:
+                raise InteractionError("Chat history not found.", 404)
+            if snapshot.next and not estimate_only:
+                # Complete abandoned child exchanges after a process restart, without replay.
+                await self._close_checkpoint(tid)
+                snapshot = await self.agent.aget_state(config)
+            state = cast(BaseAgentState, dict(snapshot.values))
+            state["model"] = selection
+            prepared, result = await self.model_call.prepare_request(
+                state, thread_id=tid, manual=True, estimate_only=estimate_only
+            )
+            current = state.get("context_compaction")
+            revision = (
+                normalized_revision(current.get("revision"))
+                if isinstance(current, dict)
+                else 0
+            )
+            if task.cancelling():
+                raise asyncio.CancelledError
+            if result.auto_compacted_this_run:
+                # Pin the exact parent, including the transaction-time head comparison.
+                saved = result.build_snapshot()
+                await self.agent.aupdate_state(
+                    snapshot.config, {"context_compaction": saved}, as_node="model_call"
+                )
+                revision = saved.get("revision", revision)
+            return CompactChatResponse(
+                thread_id=tid,
+                changed=result.auto_compacted_this_run,
+                available_input_tokens=prepared.budget.available_input_tokens,
+                trigger_input_tokens=prepared.budget.trigger_input_tokens,
+                auto_compact_enabled=result.auto_compact_enabled,
+                before_tokens=result.original_tokens,
+                after_tokens=result.compacted_tokens,
+                revision=revision,
+            )
+        except RuntimeError as exc:
+            if str(exc) == "Stale context memory checkpoint.":
+                raise InteractionError(
+                    "Conversation is busy. Try again later."
+                ) from exc
+            raise
+        finally:
+            if not estimate_only:
+                self.compacting.pop(tid, None)
+
     async def _close_checkpoint(self, tid: str, messages: Sequence = ()) -> None:
         config = {"configurable": {"thread_id": tid}}
         snapshot = await self.agent.aget_state(config, subgraphs=True)
@@ -477,11 +582,13 @@ class ChatRunManager:
         if not snapshot.values and not messages:
             return
         collected = list(snapshot.values.get("messages", []))
+        checkpoint_states = [snapshot.values]
         # Supervisor has one nested model_call graph; its state may not yet be committed to the parent.
         for task in snapshot.tasks:
             child = getattr(task, "state", None)
             if child is not None and hasattr(child, "values"):
                 collected = add_messages(collected, child.values.get("messages", []))
+                checkpoint_states.append(child.values)
         collected = add_messages(collected, list(messages))
         answered = {
             msg.tool_call_id
@@ -510,14 +617,44 @@ class ChatRunManager:
                             content="Execution ended. The result is unknown; do not automatically repeat this operation.",
                         )
                     )
+        collected = cast(list[BaseMessage], add_messages(collected, repairs))
+        sidecar = None
+        for state in reversed(checkpoint_states):
+            candidate = state.get("context_compaction")
+            if not isinstance(candidate, dict):
+                continue
+            count = candidate.get("source_message_count")
+            origin = state.get("messages", [])
+            if (
+                type(count) is int
+                and isinstance(origin, list)
+                and (count > 0 or valid_empty_memory(candidate, tid))
+                and count <= min(len(origin), len(collected))
+                and origin[:count] == collected[:count]
+            ):
+                # Legacy sidecars remain opaque until a successful raw-history migration.
+                if count and candidate.get("format_version") == FORMAT_VERSION:
+                    registry = await asyncio.to_thread(
+                        SourceRegistry, self.database, tid, collected
+                    )
+                    if registry.missing_file_grant:
+                        continue
+                    if registry.resources:
+                        registry = await asyncio.to_thread(registry.for_request)
+                    if read_snapshot(state, collected, registry, tid) is None:
+                        continue
+                sidecar = candidate
+                break
         values = {
-            "messages": add_messages(collected, repairs),
-            "context_compaction": None,
+            "messages": collected,
+            "context_compaction": sidecar,
             "context_compaction_error": None,
             "context_compaction_event_pending": False,
         }
         # Completing the parent node discards the interrupted child continuation.
-        await self.agent.aupdate_state(config, values, as_node="model_call")
+        await self.agent.aupdate_state(
+            snapshot.config if snapshot.values else config, values, as_node="model_call"
+        )
 
     async def _execute(self, run: ChatRun) -> None:
         rid, tid = run.row["run_id"], run.row["thread_id"]
@@ -565,7 +702,15 @@ class ChatRunManager:
                     "recursion_limit": self.config.graph_recursion_limit,
                 },
                 version="v2",
+                # The completion node must see a committed child checkpoint.
+                **(
+                    {"durability": "sync"}
+                    if isinstance(self.agent, CompiledStateGraph)
+                    else {}
+                ),
             ):
+                if "context_handoff" in (event.get("tags") or ()):
+                    continue
                 name, kind = event.get("name"), event.get("event")
                 data = event.get("data") or {}
                 if kind == "on_custom_event":
@@ -777,6 +922,8 @@ class ChatRunManager:
         self, tid: str, cleanup: Callable[[], bool] | None = None
     ) -> bool:
         async with self.admission_lock:
+            if tid in self.compacting:
+                raise InteractionError("Conversation is busy. Try again later.")
             task = self.deletions.get(tid)
             if task is None:
                 self.deleting.add(tid)
@@ -862,6 +1009,11 @@ class ChatRunManager:
     async def shutdown(self) -> None:
         async with self.admission_lock:
             self.closing = True
+        pending = tuple(self.compacting.values())
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         if self.admissions:
             await asyncio.gather(*tuple(self.admissions), return_exceptions=True)
         if self.deletions:

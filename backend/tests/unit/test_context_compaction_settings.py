@@ -104,3 +104,30 @@ async def test_database_compaction_model_resolver_uses_dynamic_setting_or_curren
 
     fallback = await resolver.aresolve(runtime)
     assert fallback == current_model
+
+
+def test_upgrade_keeps_legacy_settings_and_yaml_default(temporary_database_manager):
+    from schemas.config.base import ContextCompactionConfig
+    from schemas.context_compaction import ContextCompactionSettingsUpdate
+
+    db = temporary_database_manager
+    with db.get_engine().begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE tb_context_compaction_settings (id INTEGER PRIMARY KEY, model_selection_id INTEGER)"
+            )
+        )
+        conn.execute(
+            text("INSERT INTO tb_context_compaction_settings VALUES (1, NULL)")
+        )
+    db.initialize_tables()
+    db.initialize_tables()
+    with db.session_scope() as session:
+        service = ContextCompactionSettingsService(
+            ContextCompactionSettingsRepository(session),
+            config=ContextCompactionConfig(compact_historical_attachments=False),
+        )
+        assert not service.get().historical_attachments
+        assert service.patch(
+            ContextCompactionSettingsUpdate(historical_attachments=True)
+        ).historical_attachments

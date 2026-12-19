@@ -13,6 +13,25 @@ import i18n from "@/app/lib/i18n";
 
 afterEach(cleanup);
 
+it.each(["en-US", "zh-CN"])("announces a model capacity warning without a context indicator in %s", async (locale) => {
+  await i18n.changeLanguage(locale);
+  const warning = i18n.t("chat.modelContextWindowWarning");
+  const composer = (warningMessage?: string) => (
+    <ToastProvider>
+      <ChatInput
+        onSend={() => {}}
+        onStop={() => {}}
+        isStreaming={false}
+        disabled={false}
+        warningMessage={warningMessage}
+      />
+    </ToastProvider>
+  );
+  const { rerender } = render(composer());
+  rerender(composer(warning));
+  expect(screen.getByText(warning).closest('[role="status"]')).toBeTruthy();
+});
+
 it("keeps the new draft editable and preserves it after the previous submission is accepted", async () => {
   await i18n.changeLanguage("en-US");
   let accept = () => {};
@@ -31,8 +50,10 @@ it("keeps the new draft editable and preserves it after the previous submission 
   );
   const input = screen.getByRole("textbox");
   const placeholder = input.getAttribute("placeholder");
-  fireEvent.change(input, { target: { value: "first" } });
+  const original = "  First line\n  `a & b`\n ";
+  fireEvent.change(input, { target: { value: original } });
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(onSend.mock.calls[0]?.[0]).toMatchObject({ prompt: original });
   rerender(
     <ToastProvider>
       <ChatInput
@@ -224,4 +245,25 @@ it("clears the draft and attachments and focuses the input when the reset signal
   expect(input.value).toBe("");
   expect(screen.queryByText("notes.txt")).toBeNull();
   expect(document.activeElement).toBe(input);
+});
+
+it("intercepts only /compact, retaining pending files and longer prompts", async () => {
+  await i18n.changeLanguage("en-US");
+  const onCompact = vi.fn(() => true);
+  const onSend = vi.fn();
+  const { container } = render(
+    <ToastProvider><ChatInput onCompact={onCompact} onSend={onSend} onStop={() => {}} isStreaming={false} disabled={false} /></ToastProvider>,
+  );
+  const file = new File(["content"], "pending.txt", { type: "text/plain" });
+  fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: " /compact  " } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(onCompact).toHaveBeenCalledTimes(1);
+  expect(onSend).not.toHaveBeenCalled();
+  expect(input.value).toBe("");
+  expect(screen.getByText("pending.txt")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "/compact please explain" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(onSend.mock.calls[0][0]).toMatchObject({ prompt: "/compact please explain", localFiles: [file] });
 });

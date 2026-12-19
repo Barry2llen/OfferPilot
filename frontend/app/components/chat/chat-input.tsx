@@ -1,4 +1,4 @@
-import { ArrowUp, FolderOpen, Plus, Square, Upload } from "lucide-react";
+import { ArrowUp, FolderOpen, Plus, Square, TriangleAlert, Upload } from "lucide-react";
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import FormDrawer from "@/app/components/ui/form-drawer";
@@ -36,11 +36,14 @@ export interface ChatComposerPayload {
 interface ChatInputProps {
   onSend: (payload: ChatComposerPayload, onAccepted: () => void) => void;
   onStop: () => void;
+  onCompact?: () => boolean;
+  contextIndicator?: ReactNode;
   isStreaming: boolean;
   disabled: boolean;
   disabledMessage?: string;
   submitting?: boolean;
   noticeMessage?: string | null;
+  warningMessage?: string | null;
   /** Controls rendered before the send button, e.g. the thinking intensity picker. */
   trailing?: ReactNode;
   /** Changing this value clears the draft and attachments and focuses the input (new chat). */
@@ -54,11 +57,14 @@ const TEXTAREA_MAX_HEIGHT = 200;
 export default function ChatInput({
   onSend,
   onStop,
+  onCompact,
+  contextIndicator,
   isStreaming,
   disabled,
   disabledMessage,
   submitting = false,
   noticeMessage = null,
+  warningMessage = null,
   trailing,
   resetSignal = 0,
 }: ChatInputProps) {
@@ -164,9 +170,13 @@ export default function ChatInput({
     ) {
       return;
     }
+    if (trimmed === "/compact") {
+      if (onCompact?.()) setInput("");
+      return;
+    }
     onSend(
       {
-        prompt: trimmed,
+        prompt: input,
         localFiles: localUploads.map((item) => item.file),
         fileIds: selectedLibraryFiles.map((file) => file.id),
         draftAttachments: buildDraftAttachments(),
@@ -300,7 +310,15 @@ export default function ChatInput({
       />
 
       <div className="mx-auto w-full max-w-3xl">
-        <div className={`composer-surface ${multiline ? "is-multiline" : ""}`}>
+        <div role="status">
+          {warningMessage && (
+            <div className="mb-2 flex items-start gap-2 rounded-xl bg-warning-bg px-3 py-2 text-xs leading-relaxed text-text-primary">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning-text" aria-hidden="true" />
+              <p className="min-w-0 wrap-anywhere">{warningMessage}</p>
+            </div>
+          )}
+        </div>
+        <div className={`composer-surface relative ${multiline ? "is-multiline" : ""}`}>
           {hasDraftAttachments && (
             <div className="composer-attachments">
               {selectedLibraryFiles.map((file) => (
@@ -390,7 +408,8 @@ export default function ChatInput({
               className="composer-text disabled:opacity-60"
             />
 
-            <div className="composer-trailing">
+            <div className="composer-trailing relative pointer-coarse:static">
+              {contextIndicator}
               {trailing}
               {isStreaming && (
                 <button
