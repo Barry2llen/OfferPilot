@@ -226,7 +226,11 @@ async def shrink_turn(
                 low = n + 1
         if best.current_tokens < trigger:
             break
-    if best.current_tokens >= trigger and plan.history_entries:
+    if (
+        context.request.stages.auto_compact
+        and best.current_tokens >= trigger
+        and plan.history_entries
+    ):
         reserve = context.request.budget.summary_base_tokens
         if await count(context, plan.render("")) + reserve < trigger:
             return context, plan

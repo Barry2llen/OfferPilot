@@ -22,6 +22,7 @@ class HistoricalAttachmentCompactor:
         self.enabled = enabled
 
     async def apply(self, context: CompactionContext) -> CompactionContext:
+        enabled = self.enabled and context.request.stages.historical_attachments
         vision = bool(
             getattr(
                 context.request.runtime.state.get("model"),
@@ -29,7 +30,7 @@ class HistoricalAttachmentCompactor:
                 False,
             )
         )
-        if not self.enabled and (vision or not context.registry):
+        if not enabled and (vision or not context.registry):
             return context
 
         # Preserve first use on capable models. Previous injections have stable read handles.
@@ -57,7 +58,7 @@ class HistoricalAttachmentCompactor:
                 rewritten.append(entry)
                 continue
             image = any(span["injection_mode"] == "image" for span in layout.spans)
-            if not self.enabled and not image:
+            if not enabled and not image:
                 rewritten.append(entry)
                 continue
             if (

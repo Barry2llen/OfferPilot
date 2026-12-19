@@ -1215,3 +1215,28 @@ async def test_attachment_constraints_follow_their_message_into_an_accepted_summ
         "complete evidence" in str(layout.payload(span)) for span in layout.spans
     )
     assert raw == saved_history == outcome["messages"][:-1]
+
+
+async def test_disabled_auto_summary_uses_hard_limit_for_final_recount():
+    from schemas.context_compaction import CompactionStages
+
+    model = selection("main")
+    config = Config(
+        context_compaction=ContextCompactionConfig(
+            model_context_windows={"main": 40_000}
+        )
+    )
+    graph = ModelCallGraph(
+        config=config,
+        compactor=build_supervisor_compactor(
+            config, load_stages=lambda: CompactionStages(auto_compact=False)
+        ),
+    )
+    for size in (9000, 10001):
+        state = {"model": model, "messages": [HumanMessage(content="x" * (size * 3))]}
+        if size == 9000:
+            _, result = await graph.prepare_request(state, thread_id="no-auto")
+            assert not result.auto_compacted_this_run
+        else:
+            with pytest.raises(ContextCompactionError, match="hard limit"):
+                await graph.prepare_request(state, thread_id="no-auto")

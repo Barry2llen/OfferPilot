@@ -212,12 +212,18 @@ export interface ModelSelectionUpdate extends ModelCapacityOverrides {
 
 // ─── Context Compaction Settings ───
 export interface ContextCompactionSettingsResponse {
+  enabled: boolean;
+  historical_tool_results: boolean;
+  historical_attachments: boolean;
+  current_turn: boolean;
+  auto_compact: boolean;
+  summary_repair: boolean;
   model_selection_id: number | null;
 }
 
-export interface ContextCompactionSettingsUpdate {
-  model_selection_id: number | null;
-}
+export type ContextCompactionSettingsUpdate = Partial<
+  Omit<ContextCompactionSettingsResponse, "enabled">
+>;
 
 // ─── Chat Files ───
 export interface ChatAttachmentRef {
@@ -334,6 +340,7 @@ export interface ChatContextResult {
   changed: boolean;
   available_input_tokens: number;
   trigger_input_tokens: number;
+  auto_compact_enabled?: boolean;
   before_tokens: number;
   after_tokens: number;
   revision: number;

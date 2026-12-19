@@ -486,3 +486,21 @@ async def test_legacy_sidecar_placeholders_are_rebuilt_from_the_raw_tool_result(
         model_messages_for_state({"messages": raw, "context_compaction": snapshot})
         == raw
     )
+
+
+async def test_local_stages_can_change_between_calls_without_rebuilding_pipeline():
+    from schemas.context_compaction import CompactionStages
+
+    stages = CompactionStages(
+        auto_compact=False, historical_tool_results=False, current_turn=False
+    )
+    pipeline = build_supervisor_compactor(
+        Config(), token_counter=CharacterTokenCounter(), load_stages=lambda: stages
+    )
+    assert pipeline is not None
+    req = make_request([HumanMessage(content="work"), *exchange("call", "a" * 12000)])
+    assert not (await pipeline.acompact(req)).applied_layers
+    stages = CompactionStages(auto_compact=False, current_turn=False)
+    assert "historical_tool_results" in (await pipeline.acompact(req)).applied_layers
+    stages = CompactionStages(auto_compact=False, historical_tool_results=False)
+    assert "current_turn" in (await pipeline.acompact(req)).applied_layers

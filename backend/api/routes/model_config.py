@@ -241,17 +241,19 @@ async def list_model_providers(
     response_model=ContextCompactionSettingsResponse,
     summary="Get context compaction settings",
     description=(
-        "Return the optional auto-compaction model selection. A null selection "
+        "Return effective pipeline switches and the optional auto-compaction model selection. A null selection "
         "follows the model selected for the current conversation."
     ),
     response_description="Returns the current context compaction setting.",
 )
 async def get_context_compaction_settings(
+    request: Request,
     session: Session = Depends(_get_request_db_session),
 ) -> ContextCompactionSettingsResponse:
     service = ContextCompactionSettingsService(
         ContextCompactionSettingsRepository(session),
         ModelSelectionRepository(session),
+        request.app.state.config.context_compaction,
     )
     return service.get()
 
@@ -261,7 +263,7 @@ async def get_context_compaction_settings(
     response_model=ContextCompactionSettingsResponse,
     summary="Update context compaction settings",
     description=(
-        "Set the optional auto-compaction model selection, or pass null to "
+        "Patch individual pipeline switches without changing omitted fields. Set the optional auto-compaction model selection, or pass null to "
         "follow the model selected for the current conversation."
     ),
     response_description="Returns the updated context compaction setting.",
@@ -273,15 +275,17 @@ async def get_context_compaction_settings(
     },
 )
 async def update_context_compaction_settings(
+    request: Request,
     payload: ContextCompactionSettingsUpdate,
     session: Session = Depends(_get_request_db_session),
 ) -> ContextCompactionSettingsResponse:
     service = ContextCompactionSettingsService(
         ContextCompactionSettingsRepository(session),
         ModelSelectionRepository(session),
+        request.app.state.config.context_compaction,
     )
     try:
-        updated = service.update(payload.model_selection_id)
+        updated = service.patch(payload)
         _commit_or_rollback(session)
         return updated
     except ModelSelectionNotFoundError as error:

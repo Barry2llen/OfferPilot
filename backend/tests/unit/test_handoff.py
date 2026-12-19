@@ -12,6 +12,7 @@ from agent.compaction import (
     build_supervisor_compactor,
 )
 from schemas.config import Config, ContextCompactionConfig
+from schemas.context_compaction import CompactionStages
 from tests.handoff_fixture import records as native_records
 from tests.handoff_fixture import xml_reply
 from tests.unit.test_context_compaction_integration import (
@@ -88,6 +89,24 @@ def handoff(monkeypatch, *outputs):
     )
     assert pipeline is not None
     return model, pipeline, req
+
+
+async def test_manual_summary_still_works_without_automatic_stages(monkeypatch):
+    model, pipeline, req = handoff(monkeypatch, "short")
+    req = replace(req, stages=CompactionStages(auto_compact=False, current_turn=False))
+    result = await pipeline.acompact(req)
+    assert not model.inputs and not result.auto_compact_enabled
+    assert (await pipeline.acompact(replace(req, manual=True))).auto_compacted_this_run
+    assert len(model.inputs) == 1
+
+
+async def test_disable_summary_repair(monkeypatch):
+    model, pipeline, req = handoff(monkeypatch, " ", "short")
+    with pytest.raises(ContextCompactionError, match="one attempt"):
+        await pipeline.acompact(
+            replace(req, stages=CompactionStages(summary_repair=False))
+        )
+    assert len(model.inputs) == 1
 
 
 async def test_latest_user_message_is_excluded(monkeypatch):

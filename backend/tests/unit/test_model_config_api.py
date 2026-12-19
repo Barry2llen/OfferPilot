@@ -185,6 +185,23 @@ def test_context_compaction_settings_follow_current_or_use_selected_model(
             "/context-compaction-settings",
             json={"model_selection_id": selection.json()["id"]},
         )
+        toggled = client.patch(
+            "/context-compaction-settings",
+            json={"auto_compact": False, "current_turn": False},
+        )
+        assert toggled.json() == {
+            **updated.json(),
+            "auto_compact": False,
+            "current_turn": False,
+        }
+        for invalid_switch in (None, 0, "false"):
+            assert (
+                client.patch(
+                    "/context-compaction-settings",
+                    json={"auto_compact": invalid_switch},
+                ).status_code
+                == 422
+            )
         cleared = client.patch(
             "/context-compaction-settings",
             json={"model_selection_id": None},
@@ -195,11 +212,23 @@ def test_context_compaction_settings_follow_current_or_use_selected_model(
         )
 
     assert initial.status_code == 200
-    assert initial.json() == {"model_selection_id": None}
+    assert initial.json() == {
+        "model_selection_id": None,
+        "enabled": True,
+        "auto_compact": True,
+        "historical_attachments": True,
+        "historical_tool_results": True,
+        "current_turn": True,
+        "summary_repair": True,
+    }
     assert updated.status_code == 200
     assert updated.json()["model_selection_id"] == selection.json()["id"]
     assert cleared.status_code == 200
-    assert cleared.json() == {"model_selection_id": None}
+    assert cleared.json() == {
+        **initial.json(),
+        "auto_compact": False,
+        "current_turn": False,
+    }
     assert invalid.status_code == 404
 
 

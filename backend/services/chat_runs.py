@@ -559,6 +559,7 @@ class ChatRunManager:
                 changed=result.auto_compacted_this_run,
                 available_input_tokens=prepared.budget.available_input_tokens,
                 trigger_input_tokens=prepared.budget.trigger_input_tokens,
+                auto_compact_enabled=result.auto_compact_enabled,
                 before_tokens=result.original_tokens,
                 after_tokens=result.compacted_tokens,
                 revision=revision,

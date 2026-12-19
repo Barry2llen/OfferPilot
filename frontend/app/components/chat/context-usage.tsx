@@ -111,7 +111,7 @@ export default function ContextUsage({
               </div>
             )}
             <p className="mt-1 tabular-nums">{estimate}</p>
-            <p className="text-text-muted">{t("chat.contextTrigger", { value: formatLocaleNumber(threshold) })}</p>
+            <p className="text-text-muted">{result?.auto_compact_enabled === false ? t("chat.autoSummaryOff") : t("chat.contextTrigger", { value: formatLocaleNumber(threshold) })}</p>
             <div role="status" aria-live="polite" className={`mt-2 wrap-anywhere empty:hidden ${danger ? "text-error-text" : "text-text-primary"}`}>
               {status}
             </div>

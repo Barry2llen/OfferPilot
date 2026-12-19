@@ -33,6 +33,11 @@ class CompactChatResponse(BaseModel):
         description="Hard input budget for this selection including any thinking override.",
         examples=[98000],
     )
+    auto_compact_enabled: bool = Field(
+        default=True,
+        description="Whether automatic history summarization is enabled.",
+        examples=[True, False],
+    )
     trigger_input_tokens: int = Field(
         description="Input threshold for automatic compaction.", examples=[88200]
     )

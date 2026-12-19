@@ -18,7 +18,12 @@ from agent.compaction.sources import RETRIEVAL_NAMES
 from agent.graphs.model_call import ModelCallGraph
 from agent.tools.base import normalize_tools, resolve_tools
 from db.engine import DatabaseManager
+from db.repositories import ContextCompactionSettingsRepository
 from schemas.config import Config
+from schemas.context_compaction import CompactionStages
+from services.context_compaction_settings_service import (
+    ContextCompactionSettingsService,
+)
 
 from ...base import BaseAgent, GraphRuntime
 from ...prompts import PromptComposer, PromptFragment
@@ -83,12 +88,22 @@ class SupervisorAgent(BaseAgent[State]):
         context_budget_policy = context_budget_policy or DefaultContextBudgetPolicy(
             self.config.context_compaction
         )
+
+        def load_stages() -> CompactionStages:
+            assert context_database is not None
+            with context_database.session_scope() as session:
+                return ContextCompactionSettingsService(
+                    ContextCompactionSettingsRepository(session),
+                    config=self.config.context_compaction,
+                ).get()
+
         resolved_compactor = (
             compactor
             if compactor is not None
             else build_supervisor_compactor(
                 self.config,
                 model_resolver=compaction_model_resolver,
+                load_stages=load_stages if context_database is not None else None,
                 budget_policy=context_budget_policy
                 if isinstance(context_budget_policy, DefaultContextBudgetPolicy)
                 else None,

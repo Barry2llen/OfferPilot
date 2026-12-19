@@ -4,7 +4,12 @@ from db.repositories import (
     ModelSelectionRepository,
 )
 from exceptions import ModelSelectionNotFoundError
-from schemas.context_compaction import ContextCompactionSettingsResponse
+from schemas.config.base import ContextCompactionConfig
+from schemas.context_compaction import (
+    CompactionStages,
+    ContextCompactionSettingsResponse,
+    ContextCompactionSettingsUpdate,
+)
 
 
 class ContextCompactionSettingsService:
@@ -14,7 +19,9 @@ class ContextCompactionSettingsService:
         self,
         settings_repository: ContextCompactionSettingsRepository,
         model_selection_repository: ModelSelectionRepository | None = None,
+        config: ContextCompactionConfig | None = None,
     ) -> None:
+        self._config = config or ContextCompactionConfig()
         self._settings_repository = settings_repository
         self._model_selection_repository = model_selection_repository
 
@@ -25,6 +32,14 @@ class ContextCompactionSettingsService:
     def update(
         self, model_selection_id: int | None
     ) -> ContextCompactionSettingsResponse:
+        return self.patch(
+            ContextCompactionSettingsUpdate(model_selection_id=model_selection_id)
+        )
+
+    def patch(
+        self, payload: ContextCompactionSettingsUpdate
+    ) -> ContextCompactionSettingsResponse:
+        model_selection_id = payload.model_selection_id
         if model_selection_id is not None:
             if self._model_selection_repository is None:
                 raise RuntimeError(
@@ -35,18 +50,19 @@ class ContextCompactionSettingsService:
                     f"Model selection not found: {model_selection_id}"
                 )
 
-        settings = self._settings_repository.set_model_selection_id(model_selection_id)
-        return self._to_schema(settings)
-
-    @staticmethod
-    def _to_schema(
-        settings: ContextCompactionSettingsORM | None,
-    ) -> ContextCompactionSettingsResponse:
-        return ContextCompactionSettingsResponse(
-            model_selection_id=(
-                settings.model_selection_id if settings is not None else None
-            )
+        return self._to_schema(
+            self._settings_repository.patch(payload.model_dump(exclude_unset=True))
         )
 
-
-__all__ = ["ContextCompactionSettingsService"]
+    def _to_schema(
+        self, settings: ContextCompactionSettingsORM | None
+    ) -> ContextCompactionSettingsResponse:
+        values = {"historical_attachments": self._config.compact_historical_attachments}
+        for key in CompactionStages.model_fields:
+            if (value := getattr(settings, key, None)) is not None:
+                values[key] = value
+        return ContextCompactionSettingsResponse(
+            enabled=self._config.enabled,
+            model_selection_id=settings.model_selection_id if settings else None,
+            **values,
+        )

@@ -269,6 +269,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             not manual
             and not estimate_only
             and isinstance(self.compactor, PipelineCompactor)
+            and result.auto_compact_enabled
             and tokens >= budget.trigger_input_tokens
         ):
             raise ContextCompactionError("Summary rejected at final request recount.")

@@ -109,10 +109,17 @@ class AutoCompactLayer:
         if not request.manual and context.current_tokens < budget.trigger_input_tokens:
             return context
         plan = plan_history(context)
-        if not self.full_history and not request.manual and plan.retained_entries:
+        if (
+            request.stages.current_turn
+            and not self.full_history
+            and not request.manual
+            and plan.retained_entries
+        ):
             context, plan = await shrink_turn(context, plan, self._count)
             if context.current_tokens < budget.trigger_input_tokens:
                 return context
+        if not request.manual and not request.stages.auto_compact:
+            return context
         fixed = await self._count(context, plan.render(""))
         target = budget.target(context.current_tokens, fixed)
         context = replace(context, target=target)
@@ -222,7 +229,7 @@ class AutoCompactLayer:
         prior = context.snapshot.get("summary") if context.snapshot else None
         visible_room = target.maximum - target.fixed
         repair = ""
-        for attempt in range(2):
+        for attempt in range(2 if request.stages.summary_repair else 1):
             messages, limit, estimate = await self._preflight(
                 model,
                 capacity,
@@ -329,7 +336,8 @@ class AutoCompactLayer:
                 reason = "over_target"
                 repair = f"\nPrevious response was too long ({after} total vs {target.maximum} allowed). Select fewer ordinary inputs and shorten the prose."
             metric["rejection"] = reason
-        raise ContextCompactionError(f"Summary rejected after two attempts ({reason}).")
+        attempts = "two attempts" if request.stages.summary_repair else "one attempt"
+        raise ContextCompactionError(f"Summary rejected after {attempts} ({reason}).")
 
     async def _preflight(
         self,

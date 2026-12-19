@@ -8,6 +8,7 @@ from langchain_core.tools import BaseTool
 from langgraph._internal._typing import StateLike
 
 from schemas.config.base import input_trigger
+from schemas.context_compaction import CompactionStages
 from schemas.model_provider import ModelConnection
 from services.model_capacity_service import ResolvedModelCapacity
 
@@ -142,6 +143,7 @@ class CompactionRequest[State: StateLike = BaseAgentState]:
     estimate_only: bool = False
     thread_id: str = ""
     trace: dict[str, Any] | None = None
+    stages: CompactionStages = field(default_factory=CompactionStages)
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +209,7 @@ class CompactionResult:
     warnings: tuple[str, ...] = ()
     auto_compacted_this_run: bool = False
     should_persist_snapshot: bool = False
+    auto_compact_enabled: bool = True
     target: CompactionTarget | None = None
     deleted_indexes: frozenset[int] | None = None
 

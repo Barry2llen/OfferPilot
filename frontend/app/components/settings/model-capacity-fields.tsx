@@ -71,7 +71,7 @@ export default function ModelCapacityFields({
               </dl>
               {capacity.trigger_input_tokens != null && (
                 <p className="text-xs text-text-secondary">
-                  {t("chat.contextTrigger", { value: formatLocaleNumber(capacity.trigger_input_tokens) })}
+                  {t("chat.contextThreshold", { value: formatLocaleNumber(capacity.trigger_input_tokens) })}
                 </p>
               )}
               {fallback != null && (

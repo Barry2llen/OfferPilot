@@ -242,3 +242,11 @@ traffic lights and title bar overlay. The frontend light/dark/system preference
 updates its theme-color metadata; Electron handles did-change-theme-color to
 synchronize the window background.
 See [the shared UI specification](../frontend/DESIGN.md).
+
+
+### Context compaction preferences
+
+Settings → Advanced stores the five [compaction switches](../backend/docs/context-compaction.md#advanced-settings)
+and summary model in the backend database for the active runtime directory.
+Changes apply to the next request without restarting Electron. The backend
+adds missing preference columns at startup and respects the YAML master switch.

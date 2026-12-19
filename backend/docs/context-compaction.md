@@ -5,6 +5,31 @@ always reads the full conversation. Only the input prepared for inference change
 See [evaluation and regression evidence](context-evaluation.md) for the original
 Flash/Luna observations and the separate offline handoff results.
 
+## Advanced settings
+
+Settings → Advanced saves each switch immediately for all conversations. Each
+request (including an estimate) reads a fresh set of switches. Changes preserve
+raw messages, prior handoffs and the selected summary model.
+
+| GET / PATCH `/context-compaction-settings` field | When enabled |
+| --- | --- |
+| `historical_tool_results` | Shorten large tool outputs before counting the final input. |
+| `historical_attachments` | Replace eligible historical attachments with references or deduplicate them. |
+| `current_turn` | At the trigger, reduce completed tool groups in the current turn, even if automatic summaries are off. |
+| `auto_compact` | Generate a history handoff if input still reaches the trigger. |
+| `summary_repair` | Retry once for empty or truncated output, attempted tool calls, or context over the target budget. Manual compaction skips the budget retry when it saves no tokens. Summary format is not checked. |
+
+PATCH accepts strict booleans and an optional `model_selection_id` (null follows
+the chat model). Omitted fields are retained. The read-only `enabled` flag
+reflects the server's YAML master switch. On startup SQLite and PostgreSQL add
+nullable columns. Unset switches default to on except that historical attachments
+inherit `compact_historical_attachments` until explicitly changed.
+
+With automatic summaries off, the trigger alone does not block inference.
+Manual compaction remains available. Context estimates and manual responses
+report `auto_compact_enabled`. Input limits, tool pairing, file access checks,
+image compatibility and summary validation always apply.
+
 ## Using manual compaction
 
 Hover over the ring beside thinking intensity, use Tab to focus it, or tap on touch

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import override
 
 from langchain_core.messages import (
@@ -9,6 +10,7 @@ from langchain_core.messages import (
 )
 
 from schemas.config.base import Config, ContextCompactionConfig
+from schemas.context_compaction import CompactionStages
 
 from ..base import ContextCompactionStatus
 from .budget import DefaultContextBudgetPolicy
@@ -49,12 +51,17 @@ class PipelineCompactor(Compactor):
         *,
         token_counter: TokenCounter,
         layers: Sequence[CompactionLayer],
+        load_stages: Callable[[], CompactionStages] | None = None,
     ) -> None:
         self.token_counter = token_counter
         self.layers = tuple(layers)
+        self.load_stages = load_stages
 
     @override
     async def acompact(self, request: CompactionRequest) -> CompactionResult:
+        if self.load_stages:
+            request = replace(request, stages=await asyncio.to_thread(self.load_stages))
+        stages = request.stages
         raw_messages = tuple(
             message
             for message in request.runtime.state.get("messages", ())
@@ -103,6 +110,7 @@ class PipelineCompactor(Compactor):
             try:
                 if (
                     layer.name == AutoCompactLayer.name
+                    and (stages.auto_compact or stages.current_turn)
                     and not request.manual
                     and context.current_tokens >= request.budget.trigger_input_tokens
                 ):
@@ -147,6 +155,7 @@ class PipelineCompactor(Compactor):
             )
         if (
             not request.manual
+            and stages.auto_compact
             and context.current_tokens >= request.budget.trigger_input_tokens
         ):
             raise ContextCompactionError(
@@ -185,6 +194,7 @@ class PipelineCompactor(Compactor):
             applied_layers=context.applied_layers,
             warnings=context.warnings,
             auto_compacted_this_run=accepted,
+            auto_compact_enabled=context.request.stages.auto_compact,
             deleted_indexes=context.registry.deleted if context.registry else None,
             durable=durable,
             target=context.target,
@@ -205,6 +215,7 @@ def build_supervisor_compactor(
     model_resolver: CompactionModelResolver | None = None,
     token_counter: TokenCounter | None = None,
     budget_policy: DefaultContextBudgetPolicy | None = None,
+    load_stages: Callable[[], CompactionStages] | None = None,
 ) -> Compactor | None:
     settings: ContextCompactionConfig = config.context_compaction
     if not settings.enabled:
@@ -214,12 +225,14 @@ def build_supervisor_compactor(
     budget_policy = budget_policy or DefaultContextBudgetPolicy(settings)
     return PipelineCompactor(
         token_counter=counter,
+        load_stages=load_stages,
         layers=(
             ToolResultCompactor(
                 max_characters=settings.tool_result_max_characters,
             ),
             HistoricalAttachmentCompactor(
-                enabled=settings.compact_historical_attachments,
+                enabled=load_stages is not None
+                or settings.compact_historical_attachments,
             ),
             AutoCompactLayer(
                 model_resolver=model_resolver,

@@ -46,6 +46,8 @@ class ToolResultCompactor:
         self.max_characters = max_characters
 
     async def apply(self, context: CompactionContext) -> CompactionContext:
+        if not context.request.stages.historical_tool_results:
+            return context
         actions: list[CompactionAction] = []
         rewritten: list[CompactedMessage] = []
         too_small = 0
