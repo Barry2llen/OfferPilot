@@ -233,8 +233,9 @@ def load_config(config_path: str = "config.yaml") -> Config:
     with path.open("r", encoding="utf-8") as file:
         config_data = yaml.load(file)
 
+    normalized = _normalize_config_data(config_data)
     try:
-        return Config(**_normalize_config_data(config_data))
+        return Config(**normalized)
     except ValidationError as error:
         if any(
             item["loc"][:1] in {("context_compaction",), ("model_catalog",)}
@@ -242,7 +243,12 @@ def load_config(config_path: str = "config.yaml") -> Config:
         ):
             raise
         logger.error(f"Error loading config: {error}")
-        return Config()
+        # The normal fallback must not opt an offline installation into updates.
+        return Config(
+            model_catalog=ModelCatalogConfig.model_validate(
+                normalized.get("model_catalog", {})
+            )
+        )
 
 
 def reload_config(config_path: str = "config.yaml") -> Config:

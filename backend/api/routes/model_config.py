@@ -29,6 +29,7 @@ from schemas.model_capacity import CapacityDiscovery, ModelCapacityResponse
 from schemas.model_catalog import ModelCatalogResponse
 from schemas.model_provider import (
     CatalogProviderId,
+    ModelConnection,
     ModelProvider,
     ModelProviderCreate,
     ModelProviderResponse,
@@ -46,9 +47,13 @@ from services import (
     ModelSelectionService,
 )
 from services.model_capacity_service import ModelCapacityService
-from services.model_catalog import CatalogRefreshError, ModelCatalogService
+from services.model_catalog import (
+    CatalogRefreshError,
+    ModelCatalogService,
+    builtin_provider_id,
+)
 from utils.i18n import localize_error, request_locale, translate
-from utils.model_connection import resolve_model_connection
+from utils.model_connection import resolve_model_connection, resolve_provider_connection
 
 router = APIRouter(tags=["model-config"])
 
@@ -80,13 +85,12 @@ def _error_response(description: str, *, example: str) -> dict:
     "/model-catalog",
     response_model=ModelCatalogResponse,
     summary="Read the local model catalog",
-    description="Read application presets and Models.dev reference data without a network request. If no snapshot is readable, presets remain available with empty model lists.",
+    description=(
+        "Read application presets and Models.dev reference data without a network request. "
+        "If no snapshot is readable, presets remain available with empty model lists. "
+        "An unknown provider_id returns HTTP 422 with query validation errors."
+    ),
     response_description="Local version, provenance, price units and searchable models with release dates by provider.",
-    responses={
-        422: _error_response(
-            "Unknown catalog provider ID.", example="Invalid provider."
-        )
-    },
 )
 async def read_model_catalog(
     request: Request,
@@ -131,12 +135,17 @@ def _get_request_db_session(request: Request) -> Generator[Session, None, None]:
         session.close()
 
 
-def _provider_response(provider: ModelProvider) -> ModelProviderResponse:
+def _provider_response(
+    provider: ModelProvider, connection: ModelConnection | None = None
+) -> ModelProviderResponse:
     return ModelProviderResponse(
         provider=provider.provider,
         name=provider.name,
         base_url=provider.base_url,
         has_api_key=provider.api_key is not None,
+        builtin_provider_id=builtin_provider_id(
+            provider.provider, connection or resolve_provider_connection(provider)
+        ),
         catalog_provider_id=provider.catalog_provider_id,
     )
 
@@ -166,7 +175,7 @@ def _selection_response(
 
     return ModelSelectionResponse(
         id=selection.id,
-        provider=_provider_response(selection.provider),
+        provider=_provider_response(selection.provider, connection),
         model_name=selection.model_name,
         display_name=selection.display_name,
         supports_image_input=selection.supports_image_input,

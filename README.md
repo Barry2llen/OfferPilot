@@ -251,6 +251,7 @@ Backend configuration is documented in `backend/config.example.yaml`:
   only. Use **Settings → Advanced → Update catalog** for a manual check.
   `model_catalog.cache_dir` defaults to `./data/model-catalog`. A failed
   download or invalid snapshot leaves the last working catalog available.
+  Valid catalog settings survive fallback for unrelated configuration errors.
 - `exa_api_key`: omit it or set it to `null` to use Exa MCP. Startup and
   ordinary chat do not contact Exa. The first web search or URL read discovers
   the remote tools. If a request fails, the next call can reconnect without
@@ -319,9 +320,13 @@ The Electron GUI starts visibly; hidden startup is reserved for background helpe
 - `/resumes`: resume upload/parsing, list, detail, replacement, deletion,
   and preview.
 - `GET /model-catalog` reads local presets and models. Optionally filter by
-  `provider_id`. `POST /model-catalog/refresh` checks Models.dev on demand.
+  `provider_id`. Unknown IDs return HTTP 422 with a validation error array.
+  `POST /model-catalog/refresh` checks Models.dev on demand and returns
+  HTTP 503 if proxy setup or the update fails.
 - `/model-providers` manages connections and an optional `catalog_provider_id`
   for each connection. Existing databases gain this nullable column at startup.
+  The read-only `builtin_provider_id` identifies the preset matching the
+  effective route. A custom gateway returns `null` even with a saved catalog.
 - `/model-selections` keeps the provider model ID in `model_name`. An optional
   `display_name` is stored with the selection. Omit it on update to keep the
   label or pass `null` to clear it. Existing databases gain the nullable

@@ -8,7 +8,7 @@ import { useAsyncData } from "@/app/hooks/use-async-data";
 import { useToast } from "@/app/components/ui/toast";
 import ProviderForm from "@/app/components/settings/provider-form";
 import ProviderIcon from "@/app/components/settings/provider-icon";
-import { findProviderPreset } from "@/app/lib/provider-preset";
+import { providerIconId } from "@/app/lib/provider-preset";
 import SelectionForm from "@/app/components/settings/selection-form";
 import FormDrawer from "@/app/components/ui/form-drawer";
 import ConfirmDialog from "@/app/components/ui/confirm-dialog";
@@ -288,7 +288,7 @@ export default function ProvidersPage() {
                 <ProviderListItem
                   key={provider.name}
                   provider={provider}
-                  iconId={findProviderPreset(provider, catalog)?.id ?? provider.provider}
+                  iconId={providerIconId(provider, catalog)}
                   modelCount={
                     selectionsByProvider.get(provider.name)?.length ?? 0
                   }
@@ -303,7 +303,7 @@ export default function ProvidersPage() {
           {selectedProvider ? (
             <ProviderModelsPanel
               provider={selectedProvider}
-              iconId={findProviderPreset(selectedProvider, catalog)?.id ?? selectedProvider.provider}
+              iconId={providerIconId(selectedProvider, catalog)}
               selections={selectedProviderSelections}
               deletingSelection={deletingSelection}
               onAddModel={() => handleSelectionCreate(selectedProvider.name)}

@@ -123,6 +123,57 @@ it("never forwards the saved credential to a newly selected service", () => {
   });
 });
 
+it.each(["dropdown", "dialog"])("applies an explicit preset over a gateway's saved catalog via the %s", async (via) => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const save = vi.fn();
+  render(<ProviderForm catalog={catalog} initial={{ ...provider, builtin_provider_id: null }}
+    onSubmit={save} onCancel={vi.fn()} submitting={false} />);
+  const picker = screen.getByRole("combobox", { name: "Provider" });
+  const url = screen.getByRole<HTMLInputElement>("textbox", { name: "Base URL" });
+  const key = screen.getByLabelText("API Key") as HTMLInputElement;
+  const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Save changes" });
+  expect(picker.textContent).toBe("Custom · OpenAI Compatible");
+  expect(url.value).toBe(provider.base_url);
+  fireEvent.change(key, { target: { value: "gateway-only" } });
+  if (via === "dialog") {
+    const dialog = document.querySelector("dialog")!;
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+    fireEvent.click(screen.getByRole("button", { name: "Expand provider list" }));
+    const option = within(dialog).getByRole("option", { name: "OpenRouter" });
+    expect(option.getAttribute("aria-selected")).toBe("false");
+    fireEvent.click(option);
+    await waitFor(() => expect(dialog.open).toBe(false));
+  } else {
+    choose("Provider", /^OpenRouter$/);
+  }
+  expect(picker.textContent).toBe("OpenRouter");
+  expect(url.value).toBe(catalog.providers[0].base_url);
+  expect(key.value).toBe("");
+  expect(submit.disabled).toBe(true);
+  fireEvent.submit(key.form!);
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.change(key, { target: { value: "new-preset-key" } });
+  fireEvent.click(submit);
+  expect(save).toHaveBeenCalledWith({
+    provider: provider.provider, base_url: catalog.providers[0].base_url, api_key: "new-preset-key",
+  });
+});
+
+it("lets a preset restore its URL after a manual change in the same form", () => {
+  const save = vi.fn();
+  render(<ProviderForm catalog={catalog} onSubmit={save} onCancel={vi.fn()} submitting={false} />);
+  choose("Provider", /^OpenRouter$/);
+  const url = screen.getByRole<HTMLInputElement>("textbox", { name: "Base URL" });
+  const key = screen.getByLabelText("API Key") as HTMLInputElement;
+  fireEvent.change(key, { target: { value: "official-key" } });
+  fireEvent.change(url, { target: { value: provider.base_url } });
+  expect(key.value).toBe("");
+  expect(screen.getByRole("combobox", { name: "Provider" }).textContent).toBe("Custom · OpenAI Compatible");
+  choose("Provider", /^OpenRouter$/);
+  expect(url.value).toBe(catalog.providers[0].base_url);
+});
+
 it("keeps a hand-written name and removes the preset endpoint when switching to a custom protocol", () => {
   const save = vi.fn();
   render(<ProviderForm catalog={catalog} onSubmit={save} onCancel={vi.fn()} submitting={false} />);
@@ -157,8 +208,27 @@ it("locks a built-in endpoint to its own catalog and allows changing it after en
   fireEvent.click(screen.getByText("Default model catalog"));
   expect(screen.getByRole("combobox", { name: "Default model catalog" }).textContent).toBe("OpenRouter");
   choose("Default model catalog", /DeepSeek/);
-  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-  expect(save.mock.calls[0][0]).toMatchObject({ base_url: provider.base_url, catalog_provider_id: "deepseek" });
+  const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Save changes" });
+  expect(submit.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(submit);
+  expect(save.mock.calls[0][0]).toMatchObject({ base_url: provider.base_url, catalog_provider_id: "deepseek", api_key: null });
+});
+
+it("uses the backend route for empty addresses and recognizes the DeepSeek root URL", () => {
+  const deepseek = { ...provider, provider: "DeepSeek", base_url: "https://api.deepseek.com" };
+  const gateway = { ...deepseek, base_url: null, builtin_provider_id: null };
+  const props = { id: "selection", catalog, defaultProviderName: provider.name, submitting: false, onSubmit: vi.fn() };
+  const form = render(<SelectionForm {...props} providers={[deepseek]} />);
+  expect(screen.queryByText("Search catalog")).toBeNull();
+  fireEvent.click(screen.getByRole("combobox", { name: "Model ID" }));
+  expect(screen.getByRole("option").textContent).toContain("Different");
+  form.rerender(<SelectionForm {...props} providers={[gateway]} />);
+  expect(screen.getByRole("combobox", { name: "Search catalog" }).textContent).toBe("OpenRouter");
+  choose("Search catalog", /Manual entry/);
+  expect(screen.queryByRole("button", { name: "Expand model list" })).toBeNull();
+  form.rerender(<SelectionForm {...props} providers={[{ ...gateway, builtin_provider_id: "deepseek" }]} />);
+  expect(screen.queryByText("Search catalog")).toBeNull();
 });
 
 it.each(["zh-CN", "en-US"])("limits both model pickers to the active built-in provider and keeps manual IDs (%s)", async (lang) => {
@@ -166,7 +236,7 @@ it.each(["zh-CN", "en-US"])("limits both model pickers to the active built-in pr
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
   const save = vi.fn();
   const builtIn = { ...provider, base_url: catalog.providers[0].base_url + "/", catalog_provider_id: "deepseek" };
-  const native = { name: "Native", provider: "DeepSeek", base_url: null, has_api_key: false };
+  const native = { name: "Native", provider: "DeepSeek", base_url: null, has_api_key: false, builtin_provider_id: "deepseek" };
   const legacy = { ...model, id: "Legacy", name: "Older model", cost: null, status: "deprecated" };
   const directory = { ...catalog, providers: [
     { ...catalog.providers[0], models: [legacy, model] }, catalog.providers[1],

@@ -109,6 +109,11 @@ Built-in endpoints use their own catalog for the **Model ID** dropdown
 and searchable comparison dialog. Both show newer releases first. For older
 caches the backend looks up release dates in the bundled snapshot until the
 next full catalog refresh. Custom gateways can switch catalogs.
+The backend resolves `builtin_provider_id` using the same endpoint rules
+as generation, including environment overrides. Changing the address or
+protocol in the editor requires replacing or clearing a saved key. Changing
+only the search catalog preserves the key. Proxy initialization failures
+leave the local catalog available and background updates retry in one hour.
 Startup adds the nullable `tb_model_selection.display_name` column to existing
 databases. Model pickers fall back to the saved ID for blank labels.
 Provider requests and capacity lookup always use the original ID.

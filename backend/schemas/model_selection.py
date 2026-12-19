@@ -366,6 +366,7 @@ class ModelSelectionResponse(_ModelSelectionFields):
                         "provider": "OpenAI",
                         "name": "default-openai",
                         "base_url": None,
+                        "builtin_provider_id": "openai",
                         "has_api_key": True,
                     },
                     "model_name": "gpt-4o-mini",

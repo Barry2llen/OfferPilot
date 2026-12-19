@@ -3,21 +3,50 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 import httpx
 
 from schemas.model_catalog import CatalogProvider, ModelCatalogResponse
-from schemas.model_provider import CatalogProviderId
+from schemas.model_provider import CatalogProviderId, ModelConnection
 from services.catalog_snapshot import BUNDLED, PRESETS, SOURCE, CatalogSnapshot
 from utils.logger import logger
 
 type Origin = Literal["bundled", "cache", "previous", "unavailable"]
 _CHECK_INTERVAL = timedelta(days=1)
+_RETRY_SECONDS = 3600
 _MAX_DOWNLOAD = 32 * 1024 * 1024
 
 
 class CatalogRefreshError(Exception):
     """An update failed before a new snapshot could be activated."""
+
+
+def builtin_provider_id(
+    protocol: str, connection: ModelConnection
+) -> CatalogProviderId | None:
+    """Identify the resolved route independently of the user's search catalog."""
+    api = connection.official_api
+    if api is not None:
+        return "google" if api == "gemini" else api
+    if protocol != "OpenAI Compatible" or not connection.base_url:
+        return None
+    try:
+        parts = urlsplit(connection.base_url)
+    except ValueError:
+        return None
+    if parts.scheme != "https" or parts.query or parts.fragment:
+        return None
+    origin = parts.netloc.lower().removesuffix(":443")
+    endpoint = f"https://{origin}{parts.path.rstrip('/')}"
+    return next(
+        (
+            key
+            for key, (kind, url) in PRESETS.items()
+            if kind == protocol and url == endpoint
+        ),
+        None,
+    )
 
 
 @lru_cache(maxsize=1)
@@ -105,7 +134,7 @@ class ModelCatalogService:
             try:
                 await self.refresh()
             except CatalogRefreshError:
-                await asyncio.sleep(3600)
+                await asyncio.sleep(_RETRY_SECONDS)
 
     def _save(self, candidate: CatalogSnapshot) -> None:
         # Never rotate a damaged current file over a working fallback.
@@ -121,7 +150,14 @@ class ModelCatalogService:
         try:
             candidate = await fetch_catalog(self._snapshot)
             await asyncio.to_thread(self._save, candidate)
-        except (httpx.HTTPError, OSError, ValueError, RecursionError) as error:
+        except (
+            httpx.HTTPError,
+            httpx.InvalidURL,
+            ImportError,  # HTTPX can fail to initialize an optional SOCKS transport.
+            OSError,
+            ValueError,
+            RecursionError,
+        ) as error:
             logger.warning("Catalog refresh failed ({})", type(error).__name__)
             raise CatalogRefreshError from error
         self._snapshot = candidate
@@ -156,4 +192,9 @@ class ModelCatalogService:
         )
 
 
-__all__ = ["CatalogRefreshError", "ModelCatalogService", "fetch_catalog"]
+__all__ = [
+    "CatalogRefreshError",
+    "ModelCatalogService",
+    "builtin_provider_id",
+    "fetch_catalog",
+]

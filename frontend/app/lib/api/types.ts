@@ -128,6 +128,7 @@ export interface JobDescriptionFact {
 
 // ─── Model Providers ───
 export interface ModelProviderResponse {
+  builtin_provider_id?: string | null;
   catalog_provider_id?: string | null;
   provider: Provider | string;
   name: string;

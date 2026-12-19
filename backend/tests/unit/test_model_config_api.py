@@ -7,6 +7,13 @@ from main import create_app
 from schemas.config import Config, ContextCompactionConfig
 
 
+@pytest.fixture(autouse=True)
+def isolate_provider_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("utils.model_connection.load_dotenv", lambda **_: None)
+    for name in ("OPENAI_API_BASE", "OPENAI_BASE_URL", "DEEPSEEK_API_BASE"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def test_model_provider_api_crud_and_api_key_masking(
     temporary_app_config: Config,
 ) -> None:
@@ -47,6 +54,7 @@ def test_model_provider_api_crud_and_api_key_masking(
     assert created.status_code == 200
     assert created.json() == {
         "provider": "OpenAI",
+        "builtin_provider_id": "openai",
         "name": "default-openai",
         "base_url": None,
         "has_api_key": True,
@@ -112,6 +120,7 @@ def test_catalog_preferences_leave_connection_and_models_intact(
         result = client.put(path, json={"catalog_provider_id": None})
         assert result.json() == {
             "provider": "OpenAI Compatible",
+            "builtin_provider_id": None,
             "name": "gateway",
             "has_api_key": True,
             "base_url": url,
@@ -127,6 +136,76 @@ def test_catalog_preferences_leave_connection_and_models_intact(
             assert selection and selection.model_name == "Team/Chat:test"
             connection = resolve_model_connection(selection)
             assert (connection.base_url, connection.api_key) == (url, "dummy-token")
+
+
+def test_provider_route_uses_effective_endpoint_without_exposing_environment(
+    temporary_app_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://private-gateway.invalid/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "not-for-the-client")
+    with TestClient(create_app(temporary_app_config)) as client:
+        created = client.post(
+            "/model-providers",
+            json={
+                "name": "gateway",
+                "provider": "OpenAI",
+                "catalog_provider_id": "openai",
+            },
+        ).json()
+        assert created["base_url"] is None
+        assert created["builtin_provider_id"] is None
+        assert created["catalog_provider_id"] == "openai"
+        assert created["has_api_key"] is False
+        assert client.get("/model-providers").json() == [created]
+        nested = client.post(
+            "/model-selections", json={"provider_name": "gateway", "model_name": "test"}
+        ).json()["provider"]
+        assert nested == created
+        assert "private-gateway" not in json.dumps(nested)
+        assert "not-for-the-client" not in json.dumps(nested)
+        monkeypatch.delenv("OPENAI_BASE_URL")
+        assert (
+            client.get("/model-providers/gateway").json()["builtin_provider_id"]
+            == "openai"
+        )
+        assert (
+            client.get("/model-selections").json()[0]["provider"]["builtin_provider_id"]
+            == "openai"
+        )
+
+
+@pytest.mark.parametrize(
+    ("provider", "url", "expected"),
+    [
+        ("DeepSeek", "https://api.deepseek.com", "deepseek"),
+        ("DeepSeek", "https://API.DEEPSEEK.COM:443/v1/", "deepseek"),
+        ("DeepSeek", "https://api.deepseek.com/proxy", None),
+        ("OpenAI Compatible", "https://openrouter.ai:443/api/v1/", "openrouter"),
+        ("OpenAI Compatible", "https://openrouter.ai@private.invalid/api/v1", None),
+        ("OpenAI Compatible", "https://gateway.example/v1", None),
+    ],
+)
+def test_provider_preset_is_not_the_catalog_preference(
+    temporary_app_config: Config, provider: str, url: str, expected: str | None
+) -> None:
+    with TestClient(create_app(temporary_app_config)) as client:
+        created = client.post(
+            "/model-providers",
+            json={
+                "name": "test",
+                "provider": provider,
+                "base_url": url,
+                "catalog_provider_id": "openrouter",
+            },
+        ).json()
+        assert created["builtin_provider_id"] == expected
+        assert created["catalog_provider_id"] == "openrouter"
+        updated = client.put(
+            "/model-providers/test", json={"catalog_provider_id": None}
+        ).json()
+        assert updated["builtin_provider_id"] == expected
+        assert updated["base_url"] == url
+        assert "catalog_provider_id" not in updated
 
 
 def test_model_selection_api_crud_and_provider_reference_conflict(
@@ -344,6 +423,7 @@ def test_model_provider_api_accepts_deepseek(
     assert created.status_code == 200
     assert created.json() == {
         "provider": "DeepSeek",
+        "builtin_provider_id": "deepseek",
         "name": "default-deepseek",
         "base_url": None,
         "has_api_key": True,
@@ -378,6 +458,11 @@ def test_model_config_openapi_metadata(temporary_app_config: Config) -> None:
     assert selection_properties["capacity"]["$ref"].endswith("/ModelCapacityResponse")
     assert "/model-selections/{selection_id}/capacity/refresh" in payload["paths"]
     assert "ModelProviderResponse" in payload["components"]["schemas"]
+    provider_schema = payload["components"]["schemas"]["ModelProviderResponse"]
+    assert (
+        "effective provider route"
+        in provider_schema["properties"]["builtin_provider_id"]["description"]
+    )
     assert (
         "incompatible"
         in payload["paths"]["/model-providers/{provider_name}"]["put"]["responses"][

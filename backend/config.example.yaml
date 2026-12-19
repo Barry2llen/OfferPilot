@@ -12,6 +12,7 @@ chat_file_upload_dir: "./data/chat_files"
 graph_recursion_limit: 100
 
 # Local presets work offline. Disable background checks to refresh only on demand.
+# A valid model_catalog section survives fallback for unrelated validation errors.
 model_catalog:
   auto_update: true
   cache_dir: "./data/model-catalog"

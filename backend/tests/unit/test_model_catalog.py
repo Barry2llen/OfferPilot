@@ -172,7 +172,12 @@ def test_local_read_refresh_and_failure(
         local = client.get("/model-catalog?provider_id=google").json()
         assert local["origin"] == "bundled" and not local["auto_update"]
         assert [p["id"] for p in local["providers"]] == ["google"]
-        assert client.get("/model-catalog?provider_id=invalid").status_code == 422
+        invalid = client.get("/model-catalog?provider_id=invalid")
+        assert invalid.status_code == 422
+        details = invalid.json()["detail"]
+        assert isinstance(details, list) and len(details) == 1
+        assert details[0]["loc"] == ["query", "provider_id"]
+        assert set(details[0]) == {"loc", "type", "msg"}
         assert not requests
         result = client.post("/model-catalog/refresh")
         assert result.status_code == 200
@@ -203,6 +208,15 @@ def test_local_read_refresh_and_failure(
             assert failed.headers["content-language"] == locale
             assert client.get("/model-catalog").json() == data
         spec = client.get("/openapi.json").json()
+        validation = spec["paths"]["/model-catalog"]["get"]["responses"]["422"]
+        error_schema = validation["content"]["application/json"]["schema"]
+        schemas = spec["components"]["schemas"]
+        detail_schema = schemas[error_schema["$ref"].split("/")[-1]]["properties"][
+            "detail"
+        ]
+        assert detail_schema["type"] == "array"
+        item_schema = schemas[detail_schema["items"]["$ref"].split("/")[-1]]
+        assert set(item_schema["required"]) == set(details[0])
         assert (
             "release_date"
             in spec["components"]["schemas"]["CatalogModel"]["properties"]
@@ -212,6 +226,61 @@ def test_local_read_refresh_and_failure(
             "catalog_provider_id"
             in spec["components"]["schemas"]["ModelProviderUpdate"]["properties"]
         )
+
+
+@pytest.mark.parametrize("error_type", [ImportError, httpx.InvalidURL])
+def test_proxy_initialization_failure_keeps_local_catalog(
+    temporary_app_config: Config, monkeypatch, error_type
+) -> None:
+    def fail(**_):
+        raise error_type("private proxy configuration")
+
+    with TestClient(create_app(temporary_app_config)) as client:
+        original = client.get("/model-catalog").json()
+        monkeypatch.setattr(httpx, "AsyncClient", fail)
+        for locale, word in [("zh-CN", "失败"), ("en-US", "failed")]:
+            response = client.post(
+                "/model-catalog/refresh", headers={"Accept-Language": locale}
+            )
+            assert response.status_code == 503
+            assert response.headers["content-language"] == locale
+            assert word in response.json()["detail"]
+            assert "private proxy" not in response.text
+        assert client.get("/model-catalog").json() == original
+
+
+async def test_automatic_check_retries_after_proxy_initialization_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    previous = snapshot("old")
+    previous.checked_at -= timedelta(days=2)
+    previous.write(tmp_path / "current.json")
+    real_client = httpx.AsyncClient
+    attempts = 0
+
+    def client(**kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ImportError("missing optional SOCKS transport")
+        transport = httpx.MockTransport(
+            lambda _: httpx.Response(200, json=upstream("new"))
+        )
+        return real_client(transport=transport, **kwargs)
+
+    assert model_catalog._RETRY_SECONDS == 3600
+    monkeypatch.setattr(model_catalog, "_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    service = ModelCatalogService(tmp_path, auto_update=True)
+    await service.start()
+    try:
+        async with asyncio.timeout(3):
+            while service.view().version == previous.version:
+                await asyncio.sleep(0.01)
+        assert attempts == 2
+        assert service.view("openai").providers[0].models[0].id == "new"
+    finally:
+        await service.shutdown()
 
 
 async def test_conditional_check_and_size_limit(monkeypatch) -> None:

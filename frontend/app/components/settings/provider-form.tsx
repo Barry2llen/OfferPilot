@@ -2,7 +2,7 @@ import { ChevronDown } from "lucide-react";
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Button from "@/app/components/ui/button";
-import { customProtocols, findBuiltInProvider, findProviderPreset } from "@/app/lib/provider-preset";
+import { customProtocols, findBuiltInProvider } from "@/app/lib/provider-preset";
 import { CatalogSelect } from "./model-catalog";
 import ProviderPicker from "./provider-picker";
 import type {
@@ -29,13 +29,15 @@ export default function ProviderForm({
 }: ProviderFormProps) {
   const { t } = useTranslation();
   const [choice, setChoice] = useState<string>();
-  const original = initial && findProviderPreset(initial, catalog);
-  const selected = choice ?? original?.id ?? initial?.provider ?? "";
-  const preset = catalog?.providers.find((entry) => entry.id === selected);
-  const provider = preset?.provider ?? customProtocols.find((protocol) => protocol === selected);
+  const preset = catalog?.providers.find((entry) => entry.id === choice);
+  const provider = preset?.provider ?? customProtocols.find((protocol) => protocol === (choice ?? initial?.provider));
   const [name, setName] = useState(initial?.name || "");
   const [baseUrl, setBaseUrl] = useState(initial?.base_url || "");
-  const builtIn = provider && findBuiltInProvider({ provider, base_url: baseUrl }, catalog);
+  const sameRoute = initial && provider === initial.provider && baseUrl === (initial.base_url ?? "");
+  const builtIn = provider && findBuiltInProvider(
+    sameRoute && !choice ? initial : { provider, base_url: baseUrl }, catalog
+  );
+  const selected = builtIn?.id ?? provider ?? "";
   const [apiKey, setApiKey] = useState("");
   const [clearKey, setClearKey] = useState(false);
   const [catalogId, setCatalogId] = useState(initial?.catalog_provider_id ?? "");
@@ -44,8 +46,7 @@ export default function ProviderForm({
   const showOpenAIKeyHint = provider === "OpenAI" || provider === "OpenAI Compatible";
 
   const isEdit = !!initial;
-  const switchingService = Boolean(initial?.has_api_key && choice &&
-    (provider !== initial.provider || baseUrl !== (initial.base_url ?? "")));
+  const switchingService = initial?.has_api_key && !sameRoute;
   const needsKeyDecision = switchingService && !apiKey && !clearKey;
 
   const chooseProvider = (value: string) => {
@@ -56,7 +57,7 @@ export default function ProviderForm({
     setClearKey(false);
     if (!isEdit && (!name || name === preset?.id)) setName(next?.id ?? "");
     if (next) setBaseUrl(next.base_url);
-    else if (baseUrl === preset?.base_url) setBaseUrl("");
+    else if (builtIn) setBaseUrl("");
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -73,7 +74,7 @@ export default function ProviderForm({
           name,
         };
 
-    const preferredCatalog = builtIn?.id ?? catalogId;
+    const preferredCatalog = sameRoute && !choice ? catalogId : builtIn?.id ?? catalogId;
     if (preferredCatalog !== (initial?.catalog_provider_id ?? "")) {
       data.catalog_provider_id = preferredCatalog || null;
     }
@@ -108,8 +109,8 @@ export default function ProviderForm({
           value={selected}
           onChange={chooseProvider}
         />
-        {preset && (
-          <p className="mt-1.5 text-xs text-text-muted">{t("catalog.presetHelp", { protocol: preset.provider })}</p>
+        {builtIn && (
+          <p className="mt-1.5 text-xs text-text-muted">{t("catalog.presetHelp", { protocol: builtIn.provider })}</p>
         )}
         {initial && provider !== initial.provider && (
           <p className="mt-1.5 text-xs text-text-muted">{t("settings.providerTypeCompatibility")}</p>
@@ -145,7 +146,11 @@ export default function ProviderForm({
           aria-label={t("settings.baseUrl")}
           disabled={submitting}
           value={baseUrl}
-          onChange={(e) => setBaseUrl(e.target.value)}
+          onChange={(e) => {
+            if (builtIn) setCatalogId(builtIn.id);
+            setBaseUrl(e.target.value);
+            setApiKey("");
+          }}
           placeholder="https://api.example.com/v1"
           className="w-full rounded-xl border border-border-default px-3.5 py-2.5 text-sm bg-surface-primary"
         />

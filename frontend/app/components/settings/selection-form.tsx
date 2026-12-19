@@ -7,7 +7,7 @@ import ModelCapacityFields from "./model-capacity-fields";
 import ModelIdField, { ModelReference } from "./model-id-field";
 import { CatalogSelect } from "./model-catalog";
 import ProviderIcon from "./provider-icon";
-import { findBuiltInProvider, findProviderPreset } from "@/app/lib/provider-preset";
+import { findBuiltInProvider, providerIconId } from "@/app/lib/provider-preset";
 import { defaultThinkingType } from "@/app/lib/thinking";
 import { modelProvidersApi } from "@/app/lib/api/model-providers";
 import { capacityOverrideKeys, maxCapacityOverride } from "@/app/lib/api/model-selections";
@@ -72,7 +72,9 @@ export default function SelectionForm({
   >([]);
 
   const providers = providedProviders ?? fetchedProviders;
-  const connection = providers.find((provider) => provider.name === providerName) ?? initial?.provider;
+  const connection = initial?.provider.name === providerName
+    ? initial.provider
+    : providers.find((provider) => provider.name === providerName);
   const selectedProvider = connection?.provider ?? "";
   const builtIn = connection && findBuiltInProvider(connection, catalog);
   const catalogId = builtIn?.id ?? browseId ?? connection?.catalog_provider_id ?? "";
@@ -197,7 +199,7 @@ export default function SelectionForm({
             options={providers.map((provider) => ({
               value: provider.name,
               label: provider.name,
-              icon: <ProviderIcon id={findProviderPreset(provider, catalog)?.id ?? provider.provider} size={16} />,
+              icon: <ProviderIcon id={providerIconId(provider, catalog)} size={16} />,
               description: `${provider.provider} · ${provider.has_api_key ? t("settings.providerConfigured") : t("settings.providerNotConfigured")}`,
             }))}
           />

@@ -146,11 +146,20 @@ class ModelProviderResponse(BaseModel):
                     "name": "default-deepseek",
                     "base_url": None,
                     "has_api_key": True,
+                    "builtin_provider_id": "deepseek",
                 }
             ]
         }
     )
 
+    builtin_provider_id: CatalogProviderId | None = Field(
+        description=(
+            "Built-in preset matching the effective provider route, or null for a custom "
+            "route. Independent of the saved catalog preference. Environment URLs and "
+            "credentials are not exposed."
+        ),
+        examples=["deepseek", None],
+    )
     catalog_provider_id: CatalogProviderId | None = Field(
         default=None,
         exclude_if=lambda value: value is None,

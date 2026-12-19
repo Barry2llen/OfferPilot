@@ -26,7 +26,9 @@
 
 双入口平台依次列出中国区、国际区。两地的账号、密钥和模型列表可能不同。预设地址由应用维护，支持改为专属域名或自定义网关。下载的目录不能更改连接地址或密钥。
 
-内置地址和原生协议的默认地址只提供对应供应商的模型，手动输入的 ID 不受目录限制。编辑已有连接时，如果在「供应商」列表中切换到其他地址或协议，需输入新密钥或主动勾选清空已保存的密钥。自定义网关可以展开「默认模型目录」更换搜索范围，原地址、协议和密钥都会保留。
+后端按请求实际使用的地址识别内置供应商。例如，DeepSeek 的官方根地址和 `/v1` 都对应 DeepSeek。若 OpenAI 连接未填地址，环境变量 `OPENAI_API_BASE` 或 `OPENAI_BASE_URL` 指向公司网关，应用会将它显示为自定义连接。内置地址只提供对应供应商的模型，手动输入的 ID 不受目录限制。
+
+自定义网关可以展开「默认模型目录」更换搜索范围，原地址、协议和密钥都会保留。例如，网关使用 OpenRouter 目录时，在「供应商」列表中选择 OpenRouter 仍会填入官方地址。手动修改地址或切换供应商会清空表单中已输入的密钥。若已保存密钥，换地址或协议后需输入新密钥或勾选清空原密钥才能保存。
 
 内置供应商的图标来自 [Lobe Icons](https://github.com/lobehub/lobe-icons) 的 `@lobehub/icons-static-svg` 1.107.0，随前端离线分发并保留[许可文件](../../frontend/public/provider-icons/LICENSE.txt)。
 
@@ -44,7 +46,7 @@
 
 后端启动时依次读取运行目录的 `current.json`、`previous.json` 和随版本提供的只读快照。全都不可读时，预设地址和手填流程仍可使用。在「设置 → 高级 → Models.dev 模型目录」中可以查看最近检查日期并点击「更新目录」立即重试。
 
-默认配置如下。只希望手动更新时，将 `auto_update` 改成 `false` 并重启后端。
+只希望手动更新时，将下方默认配置中的 `auto_update` 改成 `false` 并重启后端。其他配置项校验失败并回退到默认值时，仍保留有效的 `model_catalog` 设置。目录配置本身无效时，启动会报告校验错误。
 
 ```yaml
 model_catalog:
@@ -58,8 +60,9 @@ model_catalog:
 
 ## 接口与升级
 
-- `GET /model-catalog` 从本地返回来源、计价单位、规范化数据的 SHA-256 版本、获取和检查时间、预设及模型。用 `?provider_id=alibaba-cn` 限定目录。没有有效快照时 `version` 为 `null`，模型列表为空。
-- `POST /model-catalog/refresh` 成功时返回当前目录。下载、格式或写入失败时返回本地化的 HTTP 503，继续提供原目录。
+- `GET /model-catalog` 从本地返回来源、计价单位、规范化数据的 SHA-256 版本、获取和检查时间、预设及模型。用 `?provider_id=alibaba-cn` 限定目录。无效的 `provider_id` 返回 HTTP 422，`detail` 为包含 `type`、`loc` 和 `msg` 的错误数组。没有有效快照时 `version` 为 `null`，模型列表为空。
+- `POST /model-catalog/refresh` 成功时返回当前目录。代理初始化、下载、格式或写入失败时返回本地化的 HTTP 503，继续提供原目录。自动检查遇到这些错误会在一小时后重试。
+- 供应商摘要的只读字段 `builtin_provider_id` 表示实际连接匹配的预设，自定义连接返回 `null`。模型选择中内嵌的供应商摘要还会考虑该模型的请求参数。环境变量中的地址和密钥不会通过该字段返回。
 - 本地快照格式 v2 保留 `release_date`，支持 `YYYY-MM-DD` 和 `YYYY-MM`。读取 v1 缓存时按供应商和模型 ID 从内置快照补齐日期，并在下次检查时重新下载完整目录。
 - SQLite 和 PostgreSQL 在启动时为 `tb_model_provider` 补上可空的 `catalog_provider_id`。已有连接默认留空。对 `PUT /model-providers/{provider_name}` 发送 `{"catalog_provider_id":"alibaba-cn"}` 保存偏好，发送 `{"catalog_provider_id":null}` 清除。省略该字段保留原值。未选择目录时响应省略此字段，旧客户端可以继续使用。单独切换目录保留容量缓存。
 - 启动时也会为 `tb_model_selection` 添加可空的 `display_name` 列。创建模型可发送 `{"provider_name":"gateway","model_name":"Team/Chat:pilot","display_name":"简历助手"}`。显示名称最多 255 个字符，保存时去除首尾空白。`PUT /model-selections/{selection_id}` 省略该字段时保留原值，发送 `null` 或空白字符串可清除。模型唯一性、容量匹配和实际请求仍使用连接与原始模型 ID。
