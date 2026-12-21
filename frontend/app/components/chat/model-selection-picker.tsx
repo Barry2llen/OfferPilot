@@ -1,4 +1,4 @@
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, CircleHelp, Image, ImageOff } from "lucide-react";
 import { useMediaQuery } from "@/app/hooks/use-media-query";
 import { shouldOpenUpward, useDismiss } from "@/app/hooks/use-dismiss";
 import FormDrawer from "@/app/components/ui/form-drawer";
@@ -150,6 +150,11 @@ function SelectionList({
           <div className="space-y-1">
             {group.items.map((model) => {
               const selected = model.id === selectedId;
+              const imageInput = model.metadata?.image_input;
+              const ImageIcon = imageInput == null ? CircleHelp : imageInput ? Image : ImageOff;
+              const imageLabel = imageInput == null
+                ? t("chat.imageInputUnknown")
+                : t(imageInput ? "chat.imageInput" : "chat.imageInputUnsupported");
               return (
                 <button
                   key={model.id}
@@ -175,13 +180,18 @@ function SelectionList({
                       {model.display_name || model.model_name}
                     </span>
                     <span
-                      className={`block truncate text-xs ${
+                      className={`mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs ${
                         selected ? "text-on-accent/65" : "text-text-muted"
                       }`}
                     >
-                      {model.provider.name}
-                      {model.display_name && model.display_name !== model.model_name && ` · ${model.model_name}`}
-                      {model.supports_image_input ? ` · ${t("chat.imageInput")}` : ""}
+                      <span className="max-w-full truncate">
+                        {model.provider.name}
+                        {model.display_name && model.display_name !== model.model_name && ` · ${model.model_name}`}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <ImageIcon aria-hidden="true" size={13} />
+                        {imageLabel}
+                      </span>
                     </span>
                   </span>
                   {selected && (

@@ -1,3 +1,4 @@
+import InputCapabilities from "./input-capabilities";
 import Card from "@/app/components/ui/card";
 import Badge from "@/app/components/ui/badge";
 import Button from "@/app/components/ui/button";
@@ -37,12 +38,7 @@ export default function SelectionCard({
             {t("settings.provider")}: {selection.provider.name} ({selection.provider.provider})
           </p>
           <div className="flex items-center gap-2 mt-1.5">
-            <Badge
-              variant={selection.supports_image_input ? "success" : "neutral"}
-              size="sm"
-            >
-              {selection.supports_image_input ? t("settings.imageSupported") : t("settings.textOnly")}
-            </Badge>
+            <InputCapabilities metadata={selection.metadata} compact />
             {selection.provider.has_api_key ? null : (
               <Badge variant="warning" size="sm">
                 {t("settings.missingKey")}

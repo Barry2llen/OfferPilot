@@ -367,8 +367,8 @@ def _load_chat_model_cached(
         options_kwargs.pop("openai_organization", None)
         if connection.organization:
             options_kwargs["organization"] = connection.organization
-        if connection.output_version:
-            options_kwargs["output_version"] = connection.output_version
+        # Keep SDK environment changes from rerouting an already prepared request.
+        options_kwargs["output_version"] = connection.output_version
         if connection.default_stream_usage:
             options_kwargs["stream_usage"] = True
     elif model_provider == "anthropic":

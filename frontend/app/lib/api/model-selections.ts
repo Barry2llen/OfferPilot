@@ -5,7 +5,7 @@ import type {
   ModelSelectionUpdate,
 } from "./types";
 
-export const capacityOverrideKeys = ["context_window_tokens_override", "max_input_tokens_override"] as const;
+export const capacityOverrideKeys = ["context_window_tokens_override", "max_input_tokens_override", "max_output_tokens_override"] as const;
 export const maxCapacityOverride = 2_147_483_647;
 
 export const modelSelectionsApi = {

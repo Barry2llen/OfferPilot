@@ -14,7 +14,9 @@ from .model_capacity import (
     CapacityDiscovery,
     ModelCapacityOverrides,
     ModelCapacityResponse,
+    ModelMetadataResponse,
 )
+from .model_metadata import CatalogLink
 from .model_provider import (
     OPENAI_COMPATIBLE_PROVIDERS,
     ModelConnection,
@@ -143,6 +145,8 @@ def validate_model_options(
         "timeout",
         "context_window_tokens_override",
         "max_input_tokens_override",
+        "max_output_tokens_override",
+        "catalog_model",
         "google_api_key",
         "openai_api_key",
     }
@@ -231,6 +235,11 @@ def google_extra_params(extra: dict[str, Any]) -> dict[str, Any]:
 
 
 class _ModelSelectionFields(ModelCapacityOverrides):
+    catalog_model: CatalogLink | None = Field(
+        default=None,
+        description="Confirmed metadata source. Omit to preserve for the same model, null to unlink. Does not change routing.",
+        examples=[{"provider_id": "openai", "model_id": "gpt-4.1-mini"}, None],
+    )
     display_name: str | None = Field(
         default=None,
         max_length=255,
@@ -293,7 +302,7 @@ class ModelSelectionCreate(_ModelSelectionFields):
     )
     supports_image_input: bool = Field(
         default=False,
-        description="Whether this model supports image input.",
+        description="Legacy image sending preference, independent of detected capabilities.",
         examples=[True],
     )
     api_mode: Literal["auto", "responses", "chat_completions"] = Field(
@@ -336,7 +345,7 @@ class ModelSelectionUpdate(_ModelSelectionFields):
     )
     supports_image_input: bool | None = Field(
         default=None,
-        description="Whether image input is supported. The current value is kept when omitted.",
+        description="Legacy image sending preference. Omit to keep the saved preference.",
         examples=[False],
     )
     api_mode: Literal["auto", "responses", "chat_completions"] | None = Field(
@@ -375,6 +384,10 @@ class ModelSelectionResponse(_ModelSelectionFields):
                     "context_window_tokens": 128000,
                     "context_window_tokens_override": None,
                     "max_input_tokens_override": None,
+                    "metadata": {
+                        "image_input": True,
+                        "sources": {"image_input": {"kind": "catalog"}},
+                    },
                     "capacity": {
                         "context_window_tokens": 128000,
                         "max_input_tokens": None,
@@ -406,7 +419,7 @@ class ModelSelectionResponse(_ModelSelectionFields):
         description="Exact model ID sent to the provider.", examples=["gpt-4o-mini"]
     )
     supports_image_input: bool = Field(
-        description="Whether this model supports image input.",
+        description="Legacy image sending preference, independent of detected capabilities.",
         examples=[True],
     )
     context_window_tokens: int = Field(
@@ -414,10 +427,21 @@ class ModelSelectionResponse(_ModelSelectionFields):
         examples=[128000],
         deprecated=True,
     )
+    metadata: ModelMetadataResponse = Field(
+        description="Effective input modalities, reasoning, tool support and price sources for this connection.",
+        examples=[
+            {
+                "image_input": True,
+                "audio_input": None,
+                "video_input": False,
+                "sources": {},
+            }
+        ],
+    )
     capacity: ModelCapacityResponse = Field(
         description=(
             "Resolved capacity and Supervisor budget. Missing limits can come from "
-            "Models.dev for an exact built-in endpoint and model ID match. Custom "
+            "Models.dev via a confirmed link or exact built-in match. Custom "
             "gateway search preferences and display names do not affect capacity."
         )
     )

@@ -83,6 +83,8 @@ class ModelSelectionRepository:
             selection.context_window_tokens_override
         )
         orm_selection.max_input_tokens_override = selection.max_input_tokens_override
+        orm_selection.max_output_tokens_override = selection.max_output_tokens_override
+        orm_selection.catalog_model = selection.catalog_model
         orm_selection.capacity_discovery = selection.capacity_discovery
         self._session.flush()
         self._session.refresh(orm_selection)

@@ -192,9 +192,39 @@ export interface ThinkingSettings {
   max_tokens?: number | null;
 }
 export type ApiMode = "auto" | "responses" | "chat_completions";
+export interface CatalogLink {
+  provider_id: string;
+  model_id: string;
+}
+
+export interface DiscoveryRequest {
+  extra_params: Record<string, unknown>;
+}
+
+export interface DiscoveryResult {
+  status: "complete" | "partial" | "unsupported" | "unavailable";
+  models: {
+    id: string;
+    name: string | null;
+    context_window_tokens?: number;
+    features?: Omit<ModelMetadata, "sources">;
+  }[];
+}
+
+export interface ModelMetadata {
+  image_input: boolean | null;
+  audio_input: boolean | null;
+  video_input: boolean | null;
+  reasoning: boolean | null;
+  tool_call: boolean | null;
+  prices: Record<string, { value: unknown; unit: string }>;
+  sources: Record<string, { kind: "provider" | "catalog"; updated_at: string | null }>;
+}
+
 export interface ModelCapacityOverrides {
   context_window_tokens_override?: number | null;
   max_input_tokens_override?: number | null;
+  max_output_tokens_override?: number | null;
 }
 export type CapacityOverrideKey = keyof ModelCapacityOverrides;
 
@@ -208,7 +238,7 @@ export interface ModelCapacity {
     kind: "override" | "legacy" | "provider" | "catalog";
     updated_at: string | null;
   }>>;
-  discovery_status: "not_checked" | "unsupported" | "available" | "unavailable";
+  discovery_status: "not_checked" | "unsupported" | "available" | "id_only" | "unavailable";
   last_checked_at: string | null;
   uses_stale_cache: boolean;
   fallback_context_window_tokens: number | null;
@@ -218,6 +248,7 @@ export interface ModelCapacity {
 }
 
 export interface ModelSelectionResponse extends ModelCapacityOverrides {
+  catalog_model?: CatalogLink | null;
   id: number;
   provider: ModelProviderResponse;
   model_name: string;
@@ -225,12 +256,14 @@ export interface ModelSelectionResponse extends ModelCapacityOverrides {
   supports_image_input: boolean;
   context_window_tokens: number;
   capacity?: ModelCapacity;
+  metadata?: ModelMetadata;
   api_mode?: ApiMode;
   thinking?: ThinkingSettings | null;
   extra_params?: Record<string, unknown>;
 }
 
 export interface ModelSelectionCreate extends ModelCapacityOverrides {
+  catalog_model?: CatalogLink | null;
   provider_name: string;
   model_name: string;
   display_name?: string | null;
@@ -241,6 +274,7 @@ export interface ModelSelectionCreate extends ModelCapacityOverrides {
 }
 
 export interface ModelSelectionUpdate extends ModelCapacityOverrides {
+  catalog_model?: CatalogLink | null;
   provider_name?: string | null;
   model_name?: string | null;
   display_name?: string | null;

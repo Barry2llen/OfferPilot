@@ -1,5 +1,8 @@
 import { apiRequest } from "./client";
 import type {
+  ApiMode,
+  DiscoveryRequest,
+  DiscoveryResult,
   ModelProviderResponse,
   ModelProviderCreate,
   ModelProviderUpdate,
@@ -7,6 +10,15 @@ import type {
 
 export const modelProvidersApi = {
   list: () => apiRequest<ModelProviderResponse[]>("/model-providers"),
+
+  discover: (name: string, mode: ApiMode, signal: AbortSignal, data: DiscoveryRequest) => {
+    const query = new URLSearchParams({ provider_name: name, api_mode: mode });
+    return apiRequest<DiscoveryResult>(`/model-providers/discover?${query}`, {
+      method: "POST",
+      signal,
+      body: JSON.stringify(data),
+    });
+  },
 
   get: (name: string) =>
     apiRequest<ModelProviderResponse>(`/model-providers/${name}`),

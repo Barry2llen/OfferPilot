@@ -26,6 +26,27 @@ afterAll(() => {
 describe.each(["en-US", "zh-CN"])("model picker Escape in %s", (locale) => {
   beforeEach(async () => { await i18n.changeLanguage(locale); });
 
+  it("reports image capability independently of the sending preference", () => {
+    const metadata = {
+      image_input: true, audio_input: null, video_input: null, prices: {}, sources: {},
+      reasoning: null, tool_call: null,
+    };
+    const choices = [
+      { ...model, model_name: "enabled-model", supports_image_input: false, metadata },
+      { ...model, id: 2, model_name: "unsupported-model", supports_image_input: true, metadata: { ...metadata, image_input: false } },
+      { ...model, id: 3, model_name: "unknown-model", supports_image_input: true, metadata: { ...metadata, image_input: null } },
+      { ...model, id: 4, model_name: "legacy-model", supports_image_input: true },
+    ];
+    render(<ModelSelectionPicker models={choices} value={1} loading={false} onChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.chooseModel") }));
+    const list = within(screen.getByRole("dialog", { name: i18n.t("chat.chooseModel") }));
+    const option = (name: string) => within(list.getByText(name).closest("button")!);
+    expect(option("enabled-model").getByText(i18n.t("chat.imageInput"))).toBeTruthy();
+    expect(option("unsupported-model").getByText(i18n.t("chat.imageInputUnsupported"))).toBeTruthy();
+    expect(option("unknown-model").getByText(i18n.t("chat.imageInputUnknown"))).toBeTruthy();
+    expect(option("legacy-model").getByText(i18n.t("chat.imageInputUnknown"))).toBeTruthy();
+  });
+
   it("shows the display name and finds a selection by its label or original ID", () => {
     const onChange = vi.fn();
     const named = { ...model, display_name: "My writer", model_name: "Team/GPT:Free" };

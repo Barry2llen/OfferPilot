@@ -7,11 +7,10 @@ from langchain_anthropic.chat_models import (
     _FALLBACK_MAX_OUTPUT_TOKENS,
     _get_default_model_profile,
 )
-from langchain_openai.chat_models.base import _model_prefers_responses_api
 
 from schemas.model_provider import ModelConnection
 from schemas.model_selection import ModelSelection, google_extra_params
-from utils.model_connection import OPENAI_PROVIDERS
+from utils.model_connection import OPENAI_PROVIDERS, request_protocol
 
 _OPENAI_LIMITS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 _ANTHROPIC_LIMITS = ("max_tokens", "max_tokens_to_sample")
@@ -69,27 +68,7 @@ def configured_output_limit(selection: ModelSelection) -> int | None:
 
 
 def minimum_output_limit(selection: ModelSelection, connection: ModelConnection) -> int:
-    if selection.provider.provider.lower() not in OPENAI_PROVIDERS:
-        return 1
-    if selection.api_mode == "responses" or (
-        selection.api_mode == "auto"
-        and (
-            connection.output_version == "responses/v1"
-            or _model_prefers_responses_api(selection.model_name)
-            or any(
-                selection.extra_params.get(key) is not None
-                for key in (
-                    "context_management",
-                    "include",
-                    "reasoning",
-                    "text",
-                    "truncation",
-                )
-            )
-        )
-    ):
-        return 16
-    return 1
+    return 16 if request_protocol(selection, connection) == "responses" else 1
 
 
 def main_output_limit(
@@ -143,6 +122,42 @@ def provider_extra_params(selection: ModelSelection) -> dict[str, Any]:
     return params
 
 
+def summary_request_options(selection: ModelSelection) -> ModelSelection:
+    """Resolve the protocol after removing response-format options for summaries."""
+    params = deepcopy(selection.extra_params)
+    # Never inherit JSON mode, schema overrides, tool choices or streaming from chat.
+    for container in (
+        params,
+        params.get("extra_body"),
+        params.get("generationConfig"),
+        params.get("generation_config"),
+        params.get("model_kwargs"),
+    ):
+        if isinstance(container, dict):
+            for key in (
+                "response_format",
+                "response_schema",
+                "responseSchema",
+                "response_mime_type",
+                "responseMimeType",
+                "response_json_schema",
+                "responseJsonSchema",
+                "tools",
+                "tool_choice",
+                "functions",
+                "function_call",
+                "stream",
+                "streaming",
+            ):
+                container.pop(key, None)
+            for key in ("text", "output_config"):
+                if isinstance(container.get(key), dict):
+                    container[key].pop("format", None)
+                    if not container[key]:
+                        container.pop(key)
+    return selection.model_copy(update={"extra_params": params})
+
+
 def _with_output_limit(
     selection: ModelSelection, limit: int, *, summary: bool
 ) -> ModelSelection:
@@ -150,37 +165,6 @@ def _with_output_limit(
     provider = selection.provider.provider.lower()
     params = deepcopy(selection.extra_params)
     thinking = selection.thinking
-    if summary:
-        # Never inherit JSON mode, schema overrides, tool choices or streaming from chat.
-        for container in (
-            params,
-            params.get("extra_body"),
-            params.get("generationConfig"),
-            params.get("generation_config"),
-            params.get("model_kwargs"),
-        ):
-            if isinstance(container, dict):
-                for key in (
-                    "response_format",
-                    "response_schema",
-                    "responseSchema",
-                    "response_mime_type",
-                    "responseMimeType",
-                    "response_json_schema",
-                    "responseJsonSchema",
-                    "tools",
-                    "tool_choice",
-                    "functions",
-                    "function_call",
-                    "stream",
-                    "streaming",
-                ):
-                    container.pop(key, None)
-                for key in ("text", "output_config"):
-                    if isinstance(container.get(key), dict):
-                        container[key].pop("format", None)
-                        if not container[key]:
-                            container.pop(key)
     if provider == "google":
         fields = (
             (*_GOOGLE_LIMITS, "candidate_count", "candidateCount")
@@ -230,7 +214,7 @@ def main_output_selection(
 
 def summary_output_selection(selection: ModelSelection, limit: int) -> ModelSelection:
     """Apply the ceiling to the same native fields used in chat requests."""
-    return _with_output_limit(selection, limit, summary=True)
+    return _with_output_limit(summary_request_options(selection), limit, summary=True)
 
 
 def summary_thinking_reserve(selection: ModelSelection) -> int:

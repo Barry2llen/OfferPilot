@@ -311,10 +311,13 @@ export default function ChatInput({
 
       <div className="mx-auto w-full max-w-3xl">
         <div role="status">
-          {warningMessage && (
+          {(noticeMessage || warningMessage) && (
             <div className="mb-2 flex items-start gap-2 rounded-xl bg-warning-bg px-3 py-2 text-xs leading-relaxed text-text-primary">
               <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning-text" aria-hidden="true" />
-              <p className="min-w-0 wrap-anywhere">{warningMessage}</p>
+              <div className="min-w-0 space-y-1 wrap-anywhere">
+                {noticeMessage && <p>{noticeMessage}</p>}
+                {warningMessage && <p>{warningMessage}</p>}
+              </div>
             </div>
           )}
         </div>
@@ -436,7 +439,7 @@ export default function ChatInput({
           </div>
         </div>
         <p className="composer-hint">
-          {noticeMessage ?? t(touchShortcuts ? "appearance.mobileKeyboard" : "appearance.keyboard")}
+          {t(touchShortcuts ? "appearance.mobileKeyboard" : "appearance.keyboard")}
         </p>
       </div>
 

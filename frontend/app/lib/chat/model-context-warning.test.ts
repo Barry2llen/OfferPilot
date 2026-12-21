@@ -1,5 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { shouldWarnForSmallerContextWindow } from "./model-context-warning";
+import { shouldWarnForSmallerContextWindow, threadImageWarningKey } from "./model-context-warning";
+
+describe("threadImageWarningKey", () => {
+  const metadata = {
+    image_input: true, audio_input: null, video_input: null, prices: {}, sources: {},
+    reasoning: null, tool_call: null,
+  };
+
+  it("only reports unsupported input when the metadata rules it out", () => {
+    for (const enabled of [true, false]) {
+      const selected = { supports_image_input: enabled, metadata: { ...metadata, image_input: false } };
+      expect(threadImageWarningKey(true, selected)).toBe("chat.threadImageUnsupported");
+      expect(threadImageWarningKey(false, selected)).toBeNull();
+    }
+    expect(threadImageWarningKey(true, undefined)).toBeNull();
+  });
+
+  it("distinguishes disabled sending from unknown or supported image input", () => {
+    for (const features of [metadata, { ...metadata, image_input: null }, undefined]) {
+      const selected = { supports_image_input: false, metadata: features };
+      expect(threadImageWarningKey(true, selected)).toBe("chat.threadImageSendingDisabled");
+      expect(threadImageWarningKey(false, selected)).toBeNull();
+      expect(threadImageWarningKey(true, { ...selected, supports_image_input: true })).toBeNull();
+    }
+  });
+});
 
 function model(context_window_tokens: number) {
   return { context_window_tokens };

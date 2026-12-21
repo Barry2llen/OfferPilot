@@ -1,4 +1,5 @@
 from collections.abc import Generator
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import ValidationError
@@ -27,6 +28,7 @@ from schemas.context_compaction import (
 )
 from schemas.model_capacity import CapacityDiscovery, ModelCapacityResponse
 from schemas.model_catalog import ModelCatalogResponse
+from schemas.model_metadata import DiscoveryRequest, DiscoveryResponse
 from schemas.model_provider import (
     CatalogProviderId,
     ModelConnection,
@@ -88,7 +90,7 @@ def _error_response(description: str, *, example: str) -> dict:
     description=(
         "Read application presets and Models.dev reference data without a network request. "
         "The active snapshot also supplies missing capacity limits for exact matches "
-        "on built-in endpoints. "
+        "on built-in endpoints and confirmed directory links. "
         "If no snapshot is readable, presets remain available with empty model lists. "
         "An unknown provider_id returns HTTP 422 with query validation errors."
     ),
@@ -194,6 +196,9 @@ def _selection_response(
         ),
         context_window_tokens_override=selection.context_window_tokens_override,
         max_input_tokens_override=selection.max_input_tokens_override,
+        max_output_tokens_override=selection.max_output_tokens_override,
+        catalog_model=selection.catalog_model,
+        metadata=capacity.metadata,
         capacity=ModelCapacityResponse(
             **capacity.limits.model_dump(),
             budget_semantics=capacity.budget_semantics,
@@ -262,7 +267,10 @@ def _apply_selection_update(
     values = existing.model_dump(exclude={"provider", "model_name"})
     if not same_model:
         values.update(
-            context_window_tokens_override=None, max_input_tokens_override=None
+            context_window_tokens_override=None,
+            max_input_tokens_override=None,
+            max_output_tokens_override=None,
+            catalog_model=None,
         )
     values.update(options)
     return ModelSelection(
@@ -389,6 +397,55 @@ async def get_model_provider(
             detail=f"Model provider not found: {provider_name}",
         )
     return _provider_response(provider)
+
+
+@router.post(
+    "/model-providers/discover",
+    response_model=DiscoveryResponse,
+    summary="Discover models on a saved connection",
+    description=(
+        "Query the saved provider via its native model list and cache matching observations "
+        "for selection. The optional request body applies draft protocol options in automatic "
+        "mode. No generation or catalog binding is performed. Unsupported, partial or "
+        "unavailable discovery never restricts manual model IDs."
+    ),
+    response_description="Request IDs, names, provider-reported windows and capabilities, and list status. No credentials.",
+    responses={
+        404: _error_response(
+            "Connection not found.", example="Model provider not found: gateway"
+        ),
+        422: _error_response(
+            "Incompatible API mode or invalid protocol options.",
+            example="API mode is only supported by OpenAI and OpenAI Compatible providers",
+        ),
+    },
+)
+async def discover_provider_models(
+    request: Request,
+    payload: DiscoveryRequest | None = None,
+    provider_name: str = Query(
+        ..., description="Saved connection name.", examples=["gateway"]
+    ),
+    api_mode: Literal["auto", "responses", "chat_completions"] = Query(
+        "auto", description="Protocol of the selection being edited.", examples=["auto"]
+    ),
+    session: Session = Depends(_get_request_db_session),
+) -> DiscoveryResponse:
+    provider = ModelProviderService(ModelProviderRepository(session)).get_by_name(
+        provider_name
+    )
+    if provider is None:
+        raise HTTPException(
+            status_code=404, detail=f"Model provider not found: {provider_name}"
+        )
+    session.rollback()
+    policy: DefaultContextBudgetPolicy = request.app.state.context_budget_policy
+    try:
+        return await policy.capacity_service.list_models(
+            provider, api_mode, extra_params=payload.extra_params if payload else None
+        )
+    except ValidationError as error:
+        raise HTTPException(status_code=422, detail=error.errors()[0]["msg"]) from error
 
 
 @router.post(
@@ -607,6 +664,7 @@ async def get_model_selection(
     description=(
         "Create a model selection that can be referenced by AI services. "
         "The model_name field is the provider model ID. The optional display_name is for the UI only. "
+        "An optional catalog_model links metadata without changing model_name. "
         "Set thinking or a capacity override to null to use automatic resolution. "
         "Output limits are validated against capacity resolved after provider discovery."
     ),
@@ -678,7 +736,7 @@ async def create_model_selection(
         "Update a model selection. Omitted fields keep their current values. "
         "Set display_name to null to show the model ID again. "
         "Set thinking or a capacity override to null to clear it. Moving to another provider connection "
-        "or model clears overrides omitted from this request. "
+        "or model clears overrides and catalog_model if omitted. Null unlinks the directory reference. "
         "Output limits are validated against capacity resolved after provider discovery."
     ),
     response_description="Returns the updated model selection with its resolved context window capacity.",
@@ -756,7 +814,7 @@ async def update_model_selection(
     response_model=ModelSelectionResponse,
     summary="Refresh model capacity",
     description=(
-        "Refresh the saved model's capacity from supported provider APIs. "
+        "Refresh the saved model's capacity and capabilities from supported provider APIs. "
         "Return resolved capacity and discovery status after the lookup, including fallback on failure. "
         "The lookup uses a two-second deadline and preserves saved overrides."
     ),

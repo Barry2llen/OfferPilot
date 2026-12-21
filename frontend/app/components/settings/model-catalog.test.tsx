@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/app/components/ui/toast";
+import { modelProvidersApi } from "@/app/lib/api/model-providers";
 import { modelCatalogApi } from "@/app/lib/api/model-catalog";
 import type { CatalogModel, ModelCatalog, ModelProviderResponse } from "@/app/lib/api/types";
 import i18n from "@/app/lib/i18n";
@@ -29,6 +30,13 @@ const provider: ModelProviderResponse = {
 
 beforeEach(async () => { await i18n.changeLanguage("en-US"); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+function mockDialog(title: string) {
+  const dialog = screen.getByRole("heading", { name: title, hidden: true }).closest("dialog")!;
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  return dialog;
+}
 
 function choose(label: string, option: RegExp) {
   fireEvent.click(screen.getByRole("combobox", { name: label }));
@@ -243,9 +251,7 @@ it.each(["zh-CN", "en-US"])("limits both model pickers to the active built-in pr
   ] };
   render(<SelectionForm id="selection" catalog={directory} providers={[builtIn, native]}
     defaultProviderName={builtIn.name} onSubmit={save} submitting={false} />);
-  const dialog = document.querySelector("dialog")!;
-  dialog.showModal = () => { dialog.open = true; };
-  dialog.close = () => { dialog.open = false; };
+  const dialog = mockDialog(i18n.t("catalog.modelsTitle"));
   const idField = () => screen.getByRole<HTMLInputElement>("combobox", { name: i18n.t("catalog.modelId") });
   const display = screen.getByRole("textbox", { name: i18n.t("settings.displayName") });
   expect(screen.queryByText(i18n.t("catalog.browse"))).toBeNull();
@@ -312,9 +318,7 @@ it.each(["zh-CN", "en-US"])("orders both model lists and filtered matches by rel
   const source = { ...catalog, providers: [{ ...catalog.providers[0], models }] };
   render(<SelectionForm id="sorted" catalog={source} providers={[provider]} defaultProviderName={provider.name}
     onSubmit={vi.fn()} submitting={false} />);
-  const dialog = document.querySelector("dialog")!;
-  dialog.showModal = () => { dialog.open = true; };
-  dialog.close = () => { dialog.open = false; };
+  const dialog = mockDialog(i18n.t("catalog.modelsTitle"));
   const input = screen.getByRole<HTMLInputElement>("combobox", { name: i18n.t("catalog.modelId") });
   const all = ["Image", "Chat 10", "Chat retiring", "Chat 9", "Chat 100", "Chat preview"];
   function checkOrder(expected: string[]) {
@@ -389,4 +393,108 @@ it("keeps the existing snapshot on a failed refresh and allows a retry", async (
   fireEvent.click(screen.getByRole("button", { name: "Update catalog" }));
   expect(await screen.findByText(i18n.t("catalog.current"))).toBeTruthy();
   expect(update).toHaveBeenCalledWith(catalog);
+});
+
+it.each(["zh-CN", "en-US"])("selects an online ID independently of a confirmed source and output override (%s)", async (lang) => {
+  await i18n.changeLanguage(lang);
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const response = {
+    status: "partial", models: [{ id: "x", name: null }, { id: model.id, name: "Preferred" }],
+  };
+  const list = vi.fn().mockResolvedValue(new Response(JSON.stringify(response)));
+  vi.stubGlobal("fetch", list);
+  const save = vi.fn();
+  render(<SelectionForm id="link" catalog={catalog} providers={[provider]} defaultProviderName={provider.name}
+    onSubmit={save} submitting={false} />);
+  expect(list).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText(i18n.t("settings.advancedRequestSettings")));
+  const extra = screen.getByRole("textbox", { name: i18n.t("settings.advancedParams") });
+  const protocolOptions = { previous_response_id: null, reasoning: { summary: "auto" } };
+  const advancedOptions = { ...protocolOptions, temperature: 0.2 };
+  fireEvent.change(extra, { target: { value: JSON.stringify(advancedOptions) } });
+  const modal = mockDialog(i18n.t("discovery.title"));
+  fireEvent.click(screen.getByRole("button", { name: i18n.t("discovery.fetch") }));
+  expect(list).toHaveBeenCalledWith("/model-providers/discover?provider_name=Custom&api_mode=auto", expect.objectContaining({
+    method: "POST",
+    signal: expect.any(AbortSignal),
+    headers: expect.objectContaining({ "Accept-Language": lang }),
+    body: JSON.stringify({ extra_params: protocolOptions }),
+  }));
+  expect(await within(modal).findByText(i18n.t("discovery.partial"))).toBeTruthy();
+  const search = within(modal).getByRole("combobox");
+  fireEvent.change(search, { target: { value: "preferred" } });
+  fireEvent.keyDown(search, { key: "ArrowDown" });
+  fireEvent.keyDown(search, { key: "Enter" });
+  await waitFor(() => expect(modal.open).toBe(false));
+  const input = screen.getByRole<HTMLInputElement>("combobox", { name: i18n.t("catalog.modelId") });
+  expect(input.value).toBe(model.id);
+  fireEvent.submit(input.form!);
+  expect(save.mock.calls[0][0].catalog_model).toBeUndefined();
+  expect(save.mock.calls[0][0].extra_params).toEqual(advancedOptions);
+  fireEvent.click(screen.getByRole("button", { name: i18n.t("discovery.confirm") }));
+  fireEvent.click(screen.getByText(i18n.t("settings.capacityOverrides")));
+  const output = screen.getByRole("textbox", { name: i18n.t("settings.capacityOutputOverride") });
+  fireEvent.change(output, { target: { value: "4096" } });
+  fireEvent.submit(input.form!);
+  expect(save.mock.calls[1][0]).toMatchObject({
+    model_name: model.id, catalog_model: { provider_id: "openrouter", model_id: model.id },
+    max_output_tokens_override: 4096,
+  });
+  const chooseSource = mockDialog(i18n.t("discovery.choose"));
+  fireEvent.click(screen.getByRole("button", { name: i18n.t("discovery.change") }));
+  fireEvent.click(within(chooseSource).getByText("Different"));
+  await waitFor(() => expect(chooseSource.open).toBe(false));
+  fireEvent.submit(input.form!);
+  expect(save.mock.calls[2][0]).toMatchObject({
+    model_name: model.id, catalog_model: { provider_id: "deepseek", model_id: "alt" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: i18n.t("discovery.unlink") }));
+  fireEvent.change(output, { target: { value: "" } });
+  fireEvent.submit(input.form!);
+  expect(save.mock.calls[3][0]).toMatchObject({ catalog_model: null, model_name: model.id, max_output_tokens_override: null });
+});
+
+it("keeps manual IDs and ignores late results after closing online discovery", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const list = vi.spyOn(modelProvidersApi, "discover")
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockImplementationOnce(() => new Promise(() => {}));
+  const save = vi.fn();
+  render(<SelectionForm id="offline" providers={[provider]} defaultProviderName={provider.name}
+    onSubmit={save} submitting={false} />);
+  const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Model ID" });
+  fireEvent.change(input, { target: { value: "Team/Custom:abc" } });
+  const modal = mockDialog(i18n.t("discovery.title"));
+  fireEvent.click(screen.getByRole("button", { name: i18n.t("discovery.fetch") }));
+  fireEvent.click(await within(modal).findByRole("button", { name: i18n.t("common.retry") }));
+  expect(list.mock.calls[1][2].aborted).toBe(false);
+  fireEvent.click(within(modal).getByRole("button", { name: i18n.t("common.close") }));
+  expect(list.mock.calls[1][2].aborted).toBe(true);
+  expect(input.value).toBe("Team/Custom:abc");
+  fireEvent.submit(input.form!);
+  expect(save.mock.calls[0][0].model_name).toBe("Team/Custom:abc");
+});
+
+it("searches the whole gateway list without mounting all rows", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const models = Array.from({ length: 350 }, (_, i) => ({ id: "model/" + i, name: null }));
+  vi.spyOn(modelProvidersApi, "discover").mockResolvedValue({ status: "complete", models });
+  render(<SelectionForm id="many" providers={[provider]} defaultProviderName={provider.name}
+    onSubmit={vi.fn()} submitting={false} />);
+  const modal = mockDialog(i18n.t("discovery.title"));
+  fireEvent.click(screen.getByRole("button", { name: i18n.t("discovery.fetch") }));
+  const picker = within(modal);
+  expect(await picker.findAllByRole("option")).toHaveLength(100);
+  const search = picker.getByRole("combobox");
+  fireEvent.keyDown(search, { key: "ArrowUp" });
+  expect(picker.getAllByRole("option")).toHaveLength(100);
+  expect(search.getAttribute("aria-activedescendant")).toBe(picker.getByRole("option", { name: "model/99" }).id);
+  fireEvent.keyDown(search, { key: "ArrowDown" });
+  expect(picker.getAllByRole("option")).toHaveLength(200);
+  expect(search.getAttribute("aria-activedescendant")).toBe(picker.getByRole("option", { name: "model/100" }).id);
+  fireEvent.click(picker.getByRole("button", { name: i18n.t("discovery.more", { count: 100 }) }));
+  expect(picker.getAllByRole("option")).toHaveLength(300);
+  fireEvent.change(search, { target: { value: "model/349" } });
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Model ID" }).value).toBe("model/349");
 });

@@ -1,17 +1,20 @@
 import { ChevronDown, Image } from "lucide-react";
-import { useState, useEffect, type FormEvent } from "react";
+import { useState, useEffect, useMemo, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import Select from "@/app/components/ui/select";
 import ThinkingControl from "@/app/components/settings/thinking-control";
 import ModelCapacityFields from "./model-capacity-fields";
 import ModelIdField, { ModelReference } from "./model-id-field";
 import { CatalogSelect } from "./model-catalog";
+import { MetadataLink, OnlineModels } from "./model-discovery";
+import InputCapabilities from "./input-capabilities";
 import ProviderIcon from "./provider-icon";
 import { findBuiltInProvider, providerIconId } from "@/app/lib/provider-preset";
 import { defaultThinkingType } from "@/app/lib/thinking";
 import { modelProvidersApi } from "@/app/lib/api/model-providers";
 import { capacityOverrideKeys, maxCapacityOverride } from "@/app/lib/api/model-selections";
 import type {
+  CatalogLink,
   ModelCatalog,
   ModelSelectionCreate,
   ModelSelectionResponse,
@@ -35,6 +38,18 @@ interface SelectionFormProps {
   submitting: boolean;
 }
 
+const discoveryProtocolKeys = ["previous_response_id", "text", "context_management", "include", "reasoning", "truncation"];
+
+function parseExtraParams(json: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(json);
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+    return value as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 export default function SelectionForm({
   catalog,
   id,
@@ -52,6 +67,7 @@ export default function SelectionForm({
   );
   const [model, setModel] = useState({ id: initial?.model_name ?? "", fromCatalog: false });
   const modelName = model.id;
+  const [linkDraft, setLinkDraft] = useState<CatalogLink | null>();
   const [displayName, setDisplayName] = useState(initial?.display_name ?? "");
   const [browseId, setBrowseId] = useState<string>();
   const [supportsImage, setSupportsImage] = useState(
@@ -76,6 +92,13 @@ export default function SelectionForm({
     ? initial.provider
     : providers.find((provider) => provider.name === providerName);
   const selectedProvider = connection?.provider ?? "";
+  const supportsApiMode = selectedProvider === "OpenAI" || selectedProvider === "OpenAI Compatible";
+  const extraParams = useMemo(() => parseExtraParams(extraJson), [extraJson]);
+  const discoveryOptions = supportsApiMode && apiMode === "auto" && extraParams
+    ? Object.fromEntries(discoveryProtocolKeys
+      .filter((key) => Object.hasOwn(extraParams, key))
+      .map((key) => [key, extraParams[key]]))
+    : {};
   const builtIn = connection && findBuiltInProvider(connection, catalog);
   const catalogId = builtIn?.id ?? browseId ?? connection?.catalog_provider_id ?? "";
   const directory = catalog?.providers.find((item) => item.id === catalogId);
@@ -91,11 +114,22 @@ export default function SelectionForm({
       ? refreshedSelection : savedSelection)
     : undefined;
 
+  const link = linkDraft === undefined ? savedSelection?.catalog_model : linkDraft;
+  const linkChanged = (link?.model_id !== savedSelection?.catalog_model?.model_id
+    || link?.provider_id !== savedSelection?.catalog_model?.provider_id);
+  const showLink = !!modelName.trim() && (!builtIn || !selectedModel || !!link);
+
   const clearCapacityDraft = () => {
+    setLinkDraft(undefined);
     setCapacityOverrides({});
     setInvalidOverride(null);
     setRefreshError(null);
   };
+
+  function chooseId(value: string, source: "manual" | "catalog" | "online") {
+    setModel({ id: value, fromCatalog: source === "catalog" });
+    if (value !== modelName) clearCapacityDraft();
+  }
 
   const refreshCapacity = async (id: number) => {
     if (!onRefreshCapacity) return;
@@ -149,16 +183,12 @@ export default function SelectionForm({
       changedOverrides[key] = value;
     }
     setInvalidOverride(null);
-    let extraParams: unknown;
-    try {
-      extraParams = JSON.parse(extraJson);
-      if (!extraParams || typeof extraParams !== "object" || Array.isArray(extraParams)) throw new Error();
-      setJsonError(false);
-    } catch {
+    if (extraParams === null) {
       setJsonError(true);
       revealField(form, paramsId);
       return;
     }
+    setJsonError(false);
     await onSubmit({
       provider_name: providerName,
       model_name: modelName,
@@ -166,7 +196,8 @@ export default function SelectionForm({
       supports_image_input: supportsImage,
       api_mode: apiMode,
       thinking: thinking === null || thinking.value === null ? null : thinking,
-      extra_params: extraParams as Record<string, unknown>,
+      extra_params: extraParams,
+      ...(linkDraft !== undefined ? { catalog_model: linkDraft } : {}),
       ...changedOverrides,
     });
   };
@@ -223,10 +254,18 @@ export default function SelectionForm({
             id={modelId}
             value={modelName}
             disabled={submitting}
-            onChange={(value, source) => {
-              setModel({ id: value, fromCatalog: source === "catalog" });
-              if (value !== modelName) clearCapacityDraft();
-            }}
+            onChange={chooseId}
+            online={connection && (
+              <OnlineModels
+                key={JSON.stringify([providerName, apiMode, discoveryOptions])}
+                provider={providerName}
+                mode={apiMode}
+                extraParams={discoveryOptions}
+                disabled={submitting}
+                value={modelName}
+                onSelect={(value) => chooseId(value, "online")}
+              />
+            )}
           />
         </div>
         <div className="col-span-full min-w-0">
@@ -247,7 +286,17 @@ export default function SelectionForm({
           />
         </div>
       </div>
-      {selectedModel && <ModelReference model={selectedModel} />}
+      {showLink ? (
+        <MetadataLink catalog={catalog} modelId={modelName} link={link} browseId={catalogId}
+          disabled={submitting} onChange={setLinkDraft} />
+      ) : selectedModel && <ModelReference model={selectedModel} />}
+      {linkChanged && <p role="status" className="text-xs text-text-secondary">{t("discovery.pending")}</p>}
+      {capacitySelection?.metadata && !linkChanged && (
+        <section className="space-y-2">
+          <h3 className="text-sm font-medium">{t("discovery.inputs")}</h3>
+          <InputCapabilities metadata={capacitySelection.metadata} />
+        </section>
+      )}
 
       <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-border-default px-3.5 py-2.5 has-disabled:cursor-default has-disabled:opacity-60">
         <Image aria-hidden="true" size={17} className="shrink-0 text-text-muted" />
@@ -269,14 +318,14 @@ export default function SelectionForm({
       </label>
 
       <ModelCapacityFields
-        capacity={capacitySelection?.capacity}
+        capacity={linkChanged ? undefined : capacitySelection?.capacity}
         saved={savedSelection}
         values={capacityOverrides}
         onChange={(key, value) => {
           setCapacityOverrides((previous) => ({ ...previous, [key]: value }));
           if (invalidOverride === key) setInvalidOverride(null);
         }}
-        onRefresh={capacitySelection && onRefreshCapacity ? () => void refreshCapacity(capacitySelection.id) : undefined}
+        onRefresh={!linkChanged && capacitySelection && onRefreshCapacity ? () => void refreshCapacity(capacitySelection.id) : undefined}
         refreshing={refreshingId !== null}
         disabled={submitting}
         error={capacitySelection && refreshError?.id === capacitySelection.id ? refreshError.message : null}
@@ -295,7 +344,7 @@ export default function SelectionForm({
           <ChevronDown aria-hidden="true" size={16} className="shrink-0 text-text-muted transition-transform group-open:rotate-180" />
         </summary>
         <div className="space-y-4 border-t border-border-default p-3.5">
-          {(selectedProvider === "OpenAI" || selectedProvider === "OpenAI Compatible") && (
+          {supportsApiMode && (
             <div>
               <label htmlFor={apiModeId} className="mb-1.5 block text-sm font-medium">{t("settings.apiMode")}</label>
               <Select<ApiMode> id={apiModeId} className="w-full" triggerClassName="h-10 rounded-lg px-3" value={apiMode} disabled={submitting} onChange={setApiMode}

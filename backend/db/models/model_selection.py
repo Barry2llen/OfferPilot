@@ -33,6 +33,10 @@ class ModelSelectionORM(Base):
             "max_input_tokens_override > 0",
             name="ck_model_selection_max_input_positive",
         ),
+        CheckConstraint(
+            "max_output_tokens_override > 0",
+            name="ck_model_selection_max_output_positive",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -53,6 +57,10 @@ class ModelSelectionORM(Base):
     extra_params: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     context_window_tokens_override: Mapped[int | None] = mapped_column(Integer)
     max_input_tokens_override: Mapped[int | None] = mapped_column(Integer)
+    max_output_tokens_override: Mapped[int | None] = mapped_column(Integer)
+    catalog_model: Mapped[dict[str, str] | None] = mapped_column(
+        JSON(none_as_null=True)
+    )
     capacity_discovery: Mapped[dict[str, Any] | None] = mapped_column(
         JSON(none_as_null=True)
     )

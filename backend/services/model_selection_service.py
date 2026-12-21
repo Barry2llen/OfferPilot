@@ -83,6 +83,8 @@ class ModelSelectionService:
                 "extra_params": selection.extra_params or {},
                 "context_window_tokens_override": selection.context_window_tokens_override,
                 "max_input_tokens_override": selection.max_input_tokens_override,
+                "max_output_tokens_override": selection.max_output_tokens_override,
+                "catalog_model": selection.catalog_model,
                 "capacity_discovery": discovery,
             }
         )
@@ -101,6 +103,10 @@ class ModelSelectionService:
             extra_params=selection.extra_params,
             context_window_tokens_override=selection.context_window_tokens_override,
             max_input_tokens_override=selection.max_input_tokens_override,
+            max_output_tokens_override=selection.max_output_tokens_override,
+            catalog_model=selection.catalog_model.model_dump()
+            if selection.catalog_model
+            else None,
             capacity_discovery=(
                 selection.capacity_discovery.model_dump(mode="json")
                 if selection.capacity_discovery

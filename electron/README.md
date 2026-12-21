@@ -116,9 +116,15 @@ only the search catalog preserves the key. Proxy initialization failures
 leave the local catalog available and background updates retry in one hour.
 Startup adds the nullable `tb_model_selection.display_name` column to existing
 databases. Model pickers fall back to the saved ID for blank labels.
-Provider requests and capacity lookup always use the original ID.
-The active snapshot supplies missing token limits for exact matches on
-built-in endpoints after overrides, YAML windows and provider discovery.
+**Fetch models** asks the local backend to list the saved provider's models.
+In automatic mode the model preview uses the protocol selected by the draft options.
+Only the backend contacts the provider for discovery. Offline entry and local
+catalog search remain available if discovery fails. The desktop database adds
+nullable `catalog_model` and `max_output_tokens_override` fields at startup.
+A confirmed gateway link or an exact built-in match supplies missing metadata
+after overrides, YAML windows and provider discovery. Requests retain the
+original model ID. Changing the API mode isolates provider observations while
+preserving manual capacity settings and confirmed links.
 Changing a gateway's search catalog leaves its budget unchanged. The next
 budget calculation uses any successfully updated snapshot, including offline.
 See the [catalog guide](../backend/docs/model-catalog.md) for offline recovery.

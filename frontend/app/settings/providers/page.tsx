@@ -1,4 +1,4 @@
-import { FileText, Image } from "lucide-react";
+import InputCapabilities from "@/app/components/settings/input-capabilities";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { modelProvidersApi } from "@/app/lib/api/model-providers";
@@ -470,7 +470,7 @@ function ProviderModelsPanel({ provider, iconId, selections, deletingSelection, 
     <div className="mt-6">
       <h3 className="mb-4 text-sm font-semibold">{t("settings.modelSelections")} <span className="ml-2 font-normal text-text-muted">{t("settings.modelCount", { count: selections.length })}</span></h3>
       {selections.length === 0 ? <div className="border-y border-border-default py-8 text-center text-sm text-text-muted">{t("settings.noProviderModels")}</div> : <div className="model-table">
-        <div className="model-table-head" aria-hidden="true"><span>{t("catalog.modelId")}</span><span>{t("settings.imageInput")}</span><span>{t("settings.thinking")}</span><span /></div>
+        <div className="model-table-head" aria-hidden="true"><span>{t("catalog.modelId")}</span><span>{t("discovery.inputs")}</span><span>{t("settings.thinking")}</span><span /></div>
         {selections.map((selection) => {
           const thinking = selection.thinking?.value;
           const thinkingLabel = thinking === null || thinking === undefined ? t("settings.providerDefault") : typeof thinking === "number" ? formatLocaleNumber(thinking) : t(`settings.thinkingValue_${thinking}`);
@@ -484,7 +484,7 @@ function ProviderModelsPanel({ provider, iconId, selections, deletingSelection, 
                 <p className="mt-1 text-xs text-text-secondary">{selection.display_name}</p>
               )}
             </div>
-            <div className="model-capability flex items-center gap-2 text-xs text-text-secondary"><ModelCapabilityIcon supportsImage={selection.supports_image_input} /><span>{t(selection.supports_image_input ? "settings.imageSupported" : "settings.textOnly")}</span></div>
+            <div className="model-capability"><InputCapabilities metadata={selection.metadata} compact /></div>
             <p className="model-thinking text-xs text-text-secondary">{thinkingLabel}</p>
             <div className="model-actions flex items-center gap-1"><Button variant="ghost" size="sm" onClick={() => onEditSelection(selection)}>{t("common.edit")}</Button><Button variant="ghost" size="sm" disabled={deletingSelection === selection.id} onClick={() => onDeleteSelection(selection)} className="text-error-text">{t(deletingSelection === selection.id ? "settings.deleting" : "common.delete")}</Button></div>
           </div>;
@@ -492,25 +492,4 @@ function ProviderModelsPanel({ provider, iconId, selections, deletingSelection, 
       </div>}
     </div>
   </section>;
-}
-
-function ModelCapabilityIcon({ supportsImage }: { supportsImage: boolean }) {
-  const { t } = useTranslation();
-  const label = supportsImage
-    ? t("settings.imageSupported")
-    : t("settings.textOnly");
-  const Icon = supportsImage ? Image : FileText;
-  const className = supportsImage
-    ? "bg-success-bg text-success-text"
-    : "bg-surface-secondary text-text-muted";
-
-  return (
-    <span
-      aria-label={label}
-      title={label}
-      className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${className}`}
-    >
-      <Icon aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={2} />
-    </span>
-  );
 }
