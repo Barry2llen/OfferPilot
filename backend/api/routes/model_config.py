@@ -87,6 +87,8 @@ def _error_response(description: str, *, example: str) -> dict:
     summary="Read the local model catalog",
     description=(
         "Read application presets and Models.dev reference data without a network request. "
+        "The active snapshot also supplies missing capacity limits for exact matches "
+        "on built-in endpoints. "
         "If no snapshot is readable, presets remain available with empty model lists. "
         "An unknown provider_id returns HTTP 422 with query validation errors."
     ),
@@ -106,7 +108,11 @@ async def read_model_catalog(
     "/model-catalog/refresh",
     response_model=ModelCatalogResponse,
     summary="Refresh the model catalog",
-    description="Check Models.dev immediately or join an update in progress. Keep the last readable version if download, validation or storage fails. No model credentials are sent.",
+    description=(
+        "Check Models.dev immediately or join an update in progress. Subsequent "
+        "capacity lookups use the updated snapshot without changing saved models. "
+        "Keep the last readable version on failure. No model credentials are sent."
+    ),
     response_description="The active local catalog after a successful check.",
     responses={
         503: _error_response(

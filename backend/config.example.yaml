@@ -11,7 +11,7 @@ chat_file_upload_dir: "./data/chat_files"
 
 graph_recursion_limit: 100
 
-# Local presets work offline. Disable background checks to refresh only on demand.
+# Local presets and capacity lookup work offline. Disable checks for manual updates.
 # A valid model_catalog section survives fallback for unrelated validation errors.
 model_catalog:
   auto_update: true
@@ -19,7 +19,8 @@ model_catalog:
 
 context_compaction:
   enabled: true
-  # Shared-window fallback when the model or its budget semantics are unknown.
+  # Missing limits use the actual built-in endpoint and exact ID in Models.dev.
+  # This shared window applies when no usable window or separate budget is known.
   default_max_context_tokens: 128000
   # Reserve used for input budgeting. An unknown model keeps its generation default.
   # Model Settings checks explicit output limits after resolving provider capacity.

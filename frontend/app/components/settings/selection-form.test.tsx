@@ -82,6 +82,24 @@ function capacity(values: Partial<ModelCapacity> = {}): ModelCapacity {
 describe.each(["en-US", "zh-CN"])("capacity settings in %s", (locale) => {
   beforeEach(async () => { await i18n.changeLanguage(locale); });
 
+  it("shows Models.dev and provider limits without saving them as overrides", async () => {
+    const { submit } = renderForm("Google", {
+      ...selection("Google"),
+      capacity: capacity({
+        sources: {
+          context_window_tokens: { kind: "catalog", updated_at: "2026-12-19T09:12:59Z" },
+          max_output_tokens: { kind: "provider", updated_at: "2026-12-20T09:00:00Z" },
+        },
+      }),
+    });
+    fireEvent.click(screen.getByText(i18n.t("settings.capacityDetails")));
+    expect(screen.getByText(/Models\.dev/).closest("dd")?.textContent).toContain("80,000");
+    expect(screen.getByText(i18n.t("settings.capacitySource_provider")).closest("dd")?.textContent).toContain("16,384");
+    const saved = await submit();
+    expect(saved.context_window_tokens_override).toBeUndefined();
+    expect(saved.max_input_tokens_override).toBeUndefined();
+  });
+
   it("edits and clears a display name independently of the model ID", async () => {
     const initial = { ...selection("OpenAI"), display_name: "Writer", model_name: "Team/Chat:Free" };
     const { submit } = renderForm("OpenAI", initial);

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from datetime import UTC, datetime
+from functools import cached_property
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Literal, Self
@@ -90,6 +91,19 @@ class CatalogSnapshot(BaseModel):
     etag: str | None = Field(None, max_length=256, pattern=r"^[ -~]+$")
     version: str
     models: Models
+
+    @cached_property
+    def _model_index(self) -> dict[tuple[CatalogProviderId, str], CatalogModel]:
+        return {
+            (provider, model.id): model
+            for provider, entries in self.models.items()
+            for model in entries
+        }
+
+    def find_model(
+        self, provider: CatalogProviderId, model_id: str
+    ) -> CatalogModel | None:
+        return self._model_index.get((provider, model_id))
 
     @model_validator(mode="after")
     def validate_content(self) -> Self:

@@ -456,6 +456,9 @@ def test_model_config_openapi_metadata(temporary_app_config: Config) -> None:
     assert "model ID" in selection_properties["model_name"]["description"]
     assert "UI label" in selection_properties["display_name"]["description"]
     assert selection_properties["capacity"]["$ref"].endswith("/ModelCapacityResponse")
+    source_fields = payload["components"]["schemas"]["CapacitySource"]["properties"]
+    assert "Models.dev" in source_fields["kind"]["description"]
+    assert "fetched_at" in source_fields["updated_at"]["description"]
     assert "/model-selections/{selection_id}/capacity/refresh" in payload["paths"]
     assert "ModelProviderResponse" in payload["components"]["schemas"]
     provider_schema = payload["components"]["schemas"]["ModelProviderResponse"]

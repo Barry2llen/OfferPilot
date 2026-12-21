@@ -117,6 +117,10 @@ leave the local catalog available and background updates retry in one hour.
 Startup adds the nullable `tb_model_selection.display_name` column to existing
 databases. Model pickers fall back to the saved ID for blank labels.
 Provider requests and capacity lookup always use the original ID.
+The active snapshot supplies missing token limits for exact matches on
+built-in endpoints after overrides, YAML windows and provider discovery.
+Changing a gateway's search catalog leaves its budget unchanged. The next
+budget calculation uses any successfully updated snapshot, including offline.
 See the [catalog guide](../backend/docs/model-catalog.md) for offline recovery.
 
 Model API protocol, thinking defaults, and advanced request parameters are saved

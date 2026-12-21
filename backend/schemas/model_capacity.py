@@ -55,11 +55,16 @@ class CapacitySource(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     kind: Literal["override", "legacy", "provider", "catalog"] = Field(
-        description="Source of the resolved field.", examples=["provider"]
+        description=(
+            "Source of this field, in priority order: saved override, legacy YAML "
+            "window, provider discovery, or the active Models.dev catalog matched "
+            "by the effective built-in endpoint and exact model ID."
+        ),
+        examples=["provider", "catalog"],
     )
     updated_at: datetime | None = Field(
         default=None,
-        description="When the fact was fetched or the catalog entry was reviewed, when known.",
+        description="Time of the provider observation or the active Models.dev snapshot's fetched_at, when known.",
         examples=["2026-12-02T00:00:00Z"],
     )
 
@@ -67,7 +72,7 @@ class CapacitySource(BaseModel):
 class ModelCapacityResponse(CapacityLimits):
     budget_semantics: BudgetSemantics = Field(
         description="Budget semantics of the model and generation API.",
-        examples=["separate"],
+        examples=["shared", "unknown"],
     )
     sources: dict[str, CapacitySource] = Field(
         description="Sources keyed by resolved capacity field or budget_semantics.",

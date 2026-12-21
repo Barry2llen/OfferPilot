@@ -273,7 +273,10 @@ Backend configuration is documented in `backend/config.example.yaml`:
   mobile) and choose **Compact now**, or send `/compact` alone. The operation
   preserves the original history, draft attachments and completed work.
   Model Settings shows shared and independent limits, their sources, and the
-  effective budget for each connection and model. The backend adds the nullable
+  effective budget for each connection and model. On built-in endpoints,
+  the active Models.dev snapshot fills missing limits by exact model ID after
+  manual settings, YAML windows and provider discovery. Custom gateway catalog
+  preferences only affect search. The backend adds the nullable
   override and discovery columns to existing SQLite and PostgreSQL databases at startup.
   [Supervisor context compaction](backend/docs/context-compaction.md)
 

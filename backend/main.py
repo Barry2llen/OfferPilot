@@ -35,6 +35,7 @@ from schemas.config import Config, load_config
 from services.analysis_job_events import AnalysisEventHub
 from services.chat_runs import ChatRunManager
 from services.jd_analysis_jobs import JdAnalysisJobManager
+from services.model_capacity_service import ModelCapacityService
 from services.model_catalog import ModelCatalogService
 from services.resume_extraction_jobs import ResumeExtractionJobManager
 from utils.asyncio_windows import install_windows_connection_reset_filter
@@ -64,8 +65,16 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         install_windows_connection_reset_filter()
         app.state.config = target_config
+        catalog = ModelCatalogService(
+            target_config.model_catalog.cache_dir,
+            auto_update=target_config.model_catalog.auto_update,
+        )
+        app.state.model_catalog = catalog
         app.state.context_budget_policy = DefaultContextBudgetPolicy(
-            target_config.context_compaction
+            target_config.context_compaction,
+            ModelCapacityService(
+                target_config.context_compaction, snapshot=catalog.current_snapshot
+            ),
         )
         app.state.database = configure_database_manager(target_config.database)
         app.state.async_database = configure_async_database_manager(
@@ -114,11 +123,6 @@ def create_app(
             agent=app.state.supervisor_agent,
             model_call=supervisor.model_call,
         )
-        catalog = ModelCatalogService(
-            target_config.model_catalog.cache_dir,
-            auto_update=target_config.model_catalog.auto_update,
-        )
-        app.state.model_catalog = catalog
         await catalog.start()
         try:
             yield

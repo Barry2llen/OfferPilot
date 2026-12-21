@@ -54,6 +54,14 @@ def _read_bundle() -> CatalogSnapshot:
     return CatalogSnapshot.read(BUNDLED)
 
 
+def bundled_snapshot() -> CatalogSnapshot | None:
+    """Local fallback for agents running without an application catalog."""
+    try:
+        return _read_bundle()
+    except (OSError, ValueError):
+        return None
+
+
 async def fetch_catalog(current: CatalogSnapshot | None) -> CatalogSnapshot:
     headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
     if current and current.etag:
@@ -168,6 +176,10 @@ class ModelCatalogService:
             self._update = asyncio.create_task(self._refresh())
         await asyncio.shield(self._update)
 
+    def current_snapshot(self) -> CatalogSnapshot | None:
+        """Read the active snapshot without I/O or triggering an update."""
+        return self._snapshot
+
     def view(
         self, provider_id: CatalogProviderId | None = None
     ) -> ModelCatalogResponse:
@@ -196,5 +208,6 @@ __all__ = [
     "CatalogRefreshError",
     "ModelCatalogService",
     "builtin_provider_id",
+    "bundled_snapshot",
     "fetch_catalog",
 ]

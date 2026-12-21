@@ -380,12 +380,17 @@ class ModelSelectionResponse(_ModelSelectionFields):
                         "max_input_tokens": None,
                         "max_output_tokens": 16384,
                         "budget_semantics": "shared",
-                        "sources": {"context_window_tokens": {"kind": "catalog"}},
+                        "sources": {
+                            "context_window_tokens": {"kind": "catalog"},
+                            "max_output_tokens": {"kind": "catalog"},
+                            "budget_semantics": {"kind": "catalog"},
+                        },
                         "discovery_status": "unsupported",
                         "last_checked_at": None,
                         "uses_stale_cache": False,
                         "fallback_context_window_tokens": None,
                         "available_input_tokens": 98000,
+                        "trigger_input_tokens": 83300,
                         "budget_error": None,
                     },
                 }
@@ -410,7 +415,11 @@ class ModelSelectionResponse(_ModelSelectionFields):
         deprecated=True,
     )
     capacity: ModelCapacityResponse = Field(
-        description="Resolved capacity and Supervisor budget."
+        description=(
+            "Resolved capacity and Supervisor budget. Missing limits can come from "
+            "Models.dev for an exact built-in endpoint and model ID match. Custom "
+            "gateway search preferences and display names do not affect capacity."
+        )
     )
     api_mode: Literal["auto", "responses", "chat_completions"] = Field(
         default="auto", description="OpenAI API protocol."
