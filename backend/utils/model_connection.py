@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from google.genai._base_url import get_base_url
 from google.genai.types import HttpOptions
 from langchain_core.utils._gateway import _resolve_gateway_config
+from langchain_openai.chat_models.base import _model_prefers_responses_api
 from pydantic import SecretStr
 
 from schemas.model_provider import (
@@ -36,6 +37,30 @@ def _is_official(url: str | None, host: str, path: str = "") -> bool:
         )
     except ValueError:
         return False
+
+
+def request_protocol(selection: ModelSelection, connection: ModelConnection) -> str:
+    """Mirror ChatOpenAI routing for our supported, normalized model options."""
+    provider = selection.provider.provider.lower()
+    if provider not in OPENAI_PROVIDERS:
+        return provider
+    if selection.api_mode != "auto":
+        return selection.api_mode
+    params = selection.extra_params
+    # These two go into model_kwargs, including an explicit null. Other
+    # Responses-only options are model fields omitted when None.
+    if (
+        connection.output_version == "responses/v1"
+        or _model_prefers_responses_api(selection.model_name)
+        or "previous_response_id" in params
+        or "text" in params
+        or any(
+            params.get(k) is not None
+            for k in ("context_management", "include", "reasoning", "truncation")
+        )
+    ):
+        return "responses"
+    return "chat_completions"
 
 
 def resolve_model_connection(selection: ModelSelection) -> ModelConnection:

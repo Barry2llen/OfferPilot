@@ -169,6 +169,7 @@ def test_openai_compatible_deepseek_url_does_not_use_deepseek_provider(
             "model": "deepseek-reasoner",
             "base_url": "https://api.deepseek.com/v1",
             "api_key": "sk-test",
+            "output_version": None,
         }
     ]
     load_chat_model.cache_clear()

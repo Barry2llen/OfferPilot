@@ -82,6 +82,26 @@ function capacity(values: Partial<ModelCapacity> = {}): ModelCapacity {
 describe.each(["en-US", "zh-CN"])("capacity settings in %s", (locale) => {
   beforeEach(async () => { await i18n.changeLanguage(locale); });
 
+  it("keeps all three capability states independent of the image delivery switch", async () => {
+    const { submit } = renderForm("OpenAI Compatible", {
+      ...selection("OpenAI Compatible"),
+      metadata: {
+        image_input: true, audio_input: false, video_input: null, reasoning: null,
+        tool_call: null, prices: {}, sources: { image_input: { kind: "provider", updated_at: null } },
+      },
+      capacity: capacity({ discovery_status: "id_only" }),
+    });
+    expect(screen.getByText(i18n.t("discovery.idOnly"))).toBeTruthy();
+    expect(screen.queryByText(i18n.t("settings.capacityUnavailable"))).toBeNull();
+    for (const [type, state] of [["image", "catalog.yes"], ["audio", "catalog.no"], ["video", "common.unknown"]]) {
+      expect(screen.getByRole("img", { name: new RegExp(i18n.t(`catalog.types.${type}`) + " · " + i18n.t(state)) })).toBeTruthy();
+    }
+    expect(screen.getByRole<HTMLInputElement>("switch").checked).toBe(false);
+    const payload = await submit();
+    expect(payload.supports_image_input).toBe(false);
+    expect(payload.metadata).toBeUndefined();
+  });
+
   it("shows Models.dev and provider limits without saving them as overrides", async () => {
     const { submit } = renderForm("Google", {
       ...selection("Google"),

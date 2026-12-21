@@ -76,6 +76,10 @@ The three subprojects keep their dependencies and commands independent:
   appears in model pickers and is searchable alongside the ID. The
   [catalog guide](backend/docs/model-catalog.md) covers regional endpoints,
   reference capabilities, custom gateways and offline updates.
+- Choose **Fetch models** to search the IDs published by a saved connection.
+  For a gateway, **Confirm link** or **Link catalog model** adds a source for
+  missing metadata. The request keeps the original ID. Settings distinguish
+  supported, unsupported and unknown image, audio and video inputs.
 - AI conversations: `/ai/chat` for synchronous responses and
   `/ai/chat/stream` for SSE streaming, with text, image, PDF, DOCX, and common
   text-file attachments.
@@ -273,10 +277,11 @@ Backend configuration is documented in `backend/config.example.yaml`:
   mobile) and choose **Compact now**, or send `/compact` alone. The operation
   preserves the original history, draft attachments and completed work.
   Model Settings shows shared and independent limits, their sources, and the
-  effective budget for each connection and model. On built-in endpoints,
-  the active Models.dev snapshot fills missing limits by exact model ID after
-  manual settings, YAML windows and provider discovery. Custom gateway catalog
-  preferences only affect search. The backend adds the nullable
+  effective budget for each connection and model. Override the shared window,
+  independent input limit or output ceiling separately. After manual settings,
+  YAML windows and provider discovery, the active Models.dev snapshot fills
+  missing fields from a confirmed link or an exact built-in match. A gateway's
+  default catalog only affects search. The backend adds the nullable
   override and discovery columns to existing SQLite and PostgreSQL databases at startup.
   [Supervisor context compaction](backend/docs/context-compaction.md)
 
@@ -330,6 +335,12 @@ The Electron GUI starts visibly; hidden startup is reserved for background helpe
   for each connection. Existing databases gain this nullable column at startup.
   The read-only `builtin_provider_id` identifies the preset matching the
   effective route. A custom gateway returns `null` even with a saved catalog.
+- `POST /model-providers/discover?provider_name=team&api_mode=auto` lists models
+  on a saved connection. A partial response still contains usable IDs.
+- `/model-selections` accepts an optional `catalog_model` reference and
+  `max_output_tokens_override`. Responses include `metadata` with per-field
+  sources alongside the existing `capacity` and effective input budget.
+  `POST /model-selections/{id}/capacity/refresh` refreshes both.
 - `/model-selections` keeps the provider model ID in `model_name`. An optional
   `display_name` is stored with the selection. Omit it on update to keep the
   label or pass `null` to clear it. Existing databases gain the nullable

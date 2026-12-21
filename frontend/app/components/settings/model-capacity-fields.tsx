@@ -11,6 +11,7 @@ const capacityFields: ModelCapacityField[] = ["context_window_tokens", "max_inpu
 const overrideLabels = {
   context_window_tokens_override: "settings.capacityWindowOverride",
   max_input_tokens_override: "settings.capacityInputOverride",
+  max_output_tokens_override: "settings.capacityOutputOverride",
 };
 
 interface ModelCapacityFieldsProps {
@@ -34,7 +35,7 @@ export default function ModelCapacityFields({
   const fallback = capacity?.fallback_context_window_tokens;
   const fields = capacityFields.filter((field) => capacity?.[field] != null);
   const overrideKeys = capacity?.budget_semantics === "separate"
-    ? [capacityOverrideKeys[1], capacityOverrideKeys[0]]
+    ? [capacityOverrideKeys[1], capacityOverrideKeys[0], capacityOverrideKeys[2]]
     : capacityOverrideKeys;
   const hasChanges = overrideKeys.some((key) => values[key] !== undefined && values[key] !== String(saved?.[key] ?? ""));
   const hasSavedOverride = overrideKeys.some((key) => saved?.[key] != null);
@@ -76,6 +77,9 @@ export default function ModelCapacityFields({
               )}
               {fallback != null && (
                 <p className="text-xs leading-relaxed text-text-muted">{t("settings.capacityFallback", { value: formatLocaleNumber(fallback) })}</p>
+              )}
+              {capacity.discovery_status === "id_only" && (
+                <p className="text-xs leading-relaxed text-text-muted">{t("discovery.idOnly")}</p>
               )}
               {(capacity.uses_stale_cache || capacity.discovery_status === "unavailable") && (
                 <p className="text-xs leading-relaxed text-warning-text">
@@ -132,7 +136,7 @@ export default function ModelCapacityFields({
         </summary>
         <div className="space-y-3 px-3.5 pt-0.5 pb-3.5">
           <p className="text-xs leading-relaxed text-text-muted">{t("settings.capacityOverrideHelp")}</p>
-          <div className="grid gap-3 @min-[26rem]:grid-cols-2">
+          <div className="grid gap-3 @min-[28rem]:grid-cols-3">
             {overrideKeys.map((key) => {
               const fieldId = `${id}-${key}`;
               const label = t(overrideLabels[key]);

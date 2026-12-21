@@ -20,6 +20,7 @@ from db.repositories import ModelSelectionRepository
 from exceptions import DatabaseConfigurationError
 from schemas.config import PostgreSQLDatabaseConfig, SQLiteDatabaseConfig
 from schemas.model_capacity import CapacityDiscovery, CapacityLimits
+from schemas.model_metadata import CatalogLink
 from services.model_selection_service import ModelSelectionService
 from tests.context_trace import stage, trace_checkpoint
 
@@ -424,8 +425,10 @@ def test_legacy_sqlite_model_configuration_upgrade(
             text("SELECT name, catalog_provider_id FROM tb_model_provider")
         ).one() == ("legacy", None)
         assert connection.execute(
-            text("SELECT model_name, display_name FROM tb_model_selection")
-        ).one() == ("model", None)
+            text(
+                "SELECT model_name, display_name, catalog_model, max_output_tokens_override FROM tb_model_selection"
+            )
+        ).one() == ("model", None, None, None)
 
 
 def test_postgresql_upgrades_populated_model_selections_and_refreshes_cache() -> None:
@@ -463,10 +466,16 @@ def test_postgresql_upgrades_populated_model_selections_and_refreshes_cache() ->
             assert saved.context_window_tokens_override is None
             assert saved.max_input_tokens_override is None
             assert saved.capacity_discovery is None
+            assert (
+                saved.catalog_model is None and saved.max_output_tokens_override is None
+            )
+            link = CatalogLink(provider_id="anthropic", model_id="example")
             service.update(
                 saved.model_copy(
                     update={
                         "context_window_tokens_override": 144_000,
+                        "max_output_tokens_override": 8192,
+                        "catalog_model": link,
                         "display_name": "Writer",
                     }
                 )
@@ -491,6 +500,10 @@ def test_postgresql_upgrades_populated_model_selections_and_refreshes_cache() ->
                 ModelSelectionRepository(session)
             ).get_by_id(1)
             assert updated and updated.context_window_tokens_override == 144_000
+            assert (
+                updated.catalog_model == link
+                and updated.max_output_tokens_override == 8192
+            )
             assert updated.display_name == "Writer"
             assert updated.max_input_tokens_override is None
             assert updated.capacity_discovery

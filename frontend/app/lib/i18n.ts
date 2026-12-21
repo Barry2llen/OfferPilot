@@ -7,6 +7,20 @@ export type Locale = (typeof SUPPORTED_LOCALES)[number];
 const LOCALE_STORAGE_KEY = "offerpilot.locale";
 
 const zhCN = {
+  discovery: {
+    more: "再显示 {{count, number}} 个模型",
+    idOnly: "供应商仅返回了模型 ID，容量按其他可用信息计算。",
+    fetch: "获取在线模型", title: "选择供应商模型", refresh: "重新获取", loading: "正在获取模型列表…",
+    partial: "只获取到部分模型", empty: "此连接没有返回模型", unsupported: "此连接暂不支持在线列表",
+    failed: "无法获取模型列表，请检查连接和密钥。", manual: "可返回手动输入 ID，或从离线目录选择。",
+    inputs: "输入能力", source: "模型信息来源", linked: "已关联目录模型", suggested: "推荐关联",
+    choose: "关联目录模型", change: "更换", unlink: "解除关联", confirm: "确认关联",
+    missing: "当前目录中找不到 {{id}}，已保留关联。",
+    linkHelp: "只补充模型信息，调用仍使用 {{id}}。", preview: "查看参考信息，确认关联后生效",
+    pending: "保存后会按新的关联重新计算容量和输入能力。",
+    multiple: "多个目录中存在同名模型，请选择对应的供应商和版本。",
+    hint: "可关联标准模型，补充中转站未提供的能力和容量。",
+  },
   catalog: {
     title: "Models.dev 模型目录",
     loading: "正在读取本地目录…",
@@ -226,8 +240,8 @@ const zhCN = {
     deleteConversationTitle: "删除会话",
     deleteConversationMessage: "确定要删除这条会话吗？删除后无法恢复。",
     agentInterrupted: "Agent 已中断: {{message}}",
-    threadImageMismatch:
-      "当前会话包含以图片模式注入的附件，切换到仅文本模型后可能无法正确利用原始图片内容。",
+    threadImageUnsupported: "此会话包含图片，当前模型不支持图片输入。请切换到支持图片输入的模型。",
+    threadImageSendingDisabled: "此会话包含图片。当前模型已关闭图片发送，可在模型设置中开启。",
     modelContextWindowWarning:
       "新模型的可用输入预算更小，当前会话可能需要压缩历史记录。",
     returnToLatest: "回到最新",
@@ -277,6 +291,8 @@ const zhCN = {
     searchModels: "搜索 provider、供应商或模型",
     modelLabel: "模型",
     imageInput: "支持图片输入",
+    imageInputUnsupported: "不支持图片输入",
+    imageInputUnknown: "图片输入能力未知",
     modelSwitchDisabled: "生成中无法切换模型",
     thinkingIntensity: "思考强度",
     thinkingDefault: "已保存设置（{{value}}）",
@@ -570,6 +586,7 @@ const zhCN = {
     selectionUpdated: "模型选择已更新",
     selectionCreated: "模型选择已创建",
     capacity: "上下文容量",
+    capacityOutputOverride: "最大输出",
     capacityWindowOverride: "共享总窗口",
     capacityInputOverride: "独立输入上限",
     capacityDetails: "容量详情",
@@ -630,8 +647,8 @@ const zhCN = {
     modelIdPlaceholder: "例如 gpt-4o-mini",
     displayName: "显示名称",
     displayNamePlaceholder: "留空时显示模型 ID",
-    imageInput: "支持图片输入",
-    imageInputDescription: "用于简历图片和多模态工作流",
+    imageInput: "允许发送图片",
+    imageInputDescription: "控制是否向模型发送图片，不影响输入能力的识别。",
     save: "保存更改",
     provider: "供应商",
     modelSelections: "模型选择",
@@ -698,6 +715,20 @@ const zhCN = {
 } as const;
 
 const enUS = {
+  discovery: {
+    more: "Show {{count, number}} more",
+    idOnly: "The provider only listed an ID. Capacity uses other available sources.",
+    fetch: "Fetch models", title: "Choose a provider model", refresh: "Refresh", loading: "Fetching models…",
+    partial: "Some models could not be loaded", empty: "This connection returned no models", unsupported: "Model listing is unavailable for this connection",
+    failed: "Couldn’t load models. Check the connection and API key.", manual: "Go back to enter an ID or use the offline catalog.",
+    inputs: "Input support", source: "Model metadata", linked: "Linked catalog model", suggested: "Suggested match",
+    choose: "Link catalog model", change: "Change", unlink: "Unlink", confirm: "Confirm link",
+    missing: "{{id}} is missing from the current catalog. Your link is saved.",
+    linkHelp: "Adds metadata only. Requests still use {{id}}.", preview: "Preview details before confirming the link",
+    pending: "Save to update capacity and input support for the new link.",
+    multiple: "Several providers list this ID. Choose the provider and version that match your model.",
+    hint: "Link a standard model to fill in missing capabilities and limits.",
+  },
   catalog: {
     title: "Models.dev catalog",
     loading: "Reading local catalog…",
@@ -922,8 +953,8 @@ const enUS = {
     deleteConversationMessage:
       "Are you sure you want to delete this conversation? This cannot be undone.",
     agentInterrupted: "Agent interrupted: {{message}}",
-    threadImageMismatch:
-      "This conversation contains image-mode attachments. A text-only model may not be able to use the original image content correctly.",
+    threadImageUnsupported: "This conversation contains images. Switch to a model that supports image input.",
+    threadImageSendingDisabled: "This conversation contains images. Image sending is off for this model. You can enable it in model settings.",
     modelContextWindowWarning:
       "The new model has a smaller input budget. This conversation may need to compact its history.",
     returnToLatest: "Back to latest",
@@ -977,6 +1008,8 @@ const enUS = {
     searchModels: "Search providers or models",
     modelLabel: "Model",
     imageInput: "Image input supported",
+    imageInputUnsupported: "Image input unsupported",
+    imageInputUnknown: "Image support unknown",
     modelSwitchDisabled: "Models cannot be changed while generating",
     thinkingIntensity: "Thinking intensity",
     thinkingDefault: "Saved setting ({{value}})",
@@ -1305,6 +1338,7 @@ const enUS = {
     capacityDetails: "Capacity details",
     capacityNoDetails: "No window, input, or output limits are known for this model.",
     capacityNoBudget: "No available input budget",
+    capacityOutputOverride: "Max output",
     capacityOverrides: "Manual overrides",
     capacityOverridesActive: "Configured",
     capacityUnsaved: "Unsaved",
@@ -1362,8 +1396,8 @@ const enUS = {
     modelIdPlaceholder: "e.g. gpt-4o-mini",
     displayName: "Display name",
     displayNamePlaceholder: "Leave blank to show the model ID",
-    imageInput: "Image input supported",
-    imageInputDescription: "Used for resume images and multimodal workflows",
+    imageInput: "Allow sending images",
+    imageInputDescription: "Controls image delivery independently of detected input support.",
     save: "Save changes",
     provider: "Provider",
     modelSelections: "Model selections",

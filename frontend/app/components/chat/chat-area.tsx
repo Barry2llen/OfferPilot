@@ -20,7 +20,6 @@ interface ChatAreaProps {
   isStreaming: boolean;
   historyLoading: boolean;
   streamError: string | null;
-  threadModelMismatchMessage: string | null;
   hasNoModel: boolean;
   hasConfiguredModels?: boolean;
   onPrompt: (prompt: string) => void;
@@ -35,7 +34,6 @@ export default function ChatArea({
   isStreaming,
   historyLoading,
   streamError,
-  threadModelMismatchMessage,
   hasNoModel,
   hasConfiguredModels,
   onPrompt,
@@ -176,14 +174,6 @@ export default function ChatArea({
           <div className="flex justify-center py-3">
             <div className="rounded-full bg-error-bg px-4 py-2 text-xs text-error-text">
               {streamError}
-            </div>
-          </div>
-        )}
-
-        {threadModelMismatchMessage && (
-          <div className="flex justify-center py-3">
-            <div className="rounded-2xl bg-warning-bg px-4 py-3 text-xs text-warning-text">
-              {threadModelMismatchMessage}
             </div>
           </div>
         )}

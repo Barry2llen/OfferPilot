@@ -107,6 +107,22 @@ def temporary_async_database_manager(
 
 
 @pytest.fixture(autouse=True)
+def offline_model_discovery(request, monkeypatch):
+    """Keep saved test connections (including dummy credentials) entirely offline."""
+    if request.path.parent.name == "unit":
+        import httpx
+
+        original = httpx.AsyncHTTPTransport.handle_async_request
+
+        async def transport(self, req):
+            if req.method == "GET" and "models" in req.url.path.split("/"):
+                return httpx.Response(503, request=req)
+            return await original(self, req)
+
+        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", transport)
+
+
+@pytest.fixture(autouse=True)
 def offline_handoffs(request, monkeypatch):
     """Ordinary context tests use controlled models or explicitly mocked transports."""
     if request.path.parent.name == "unit" and request.path.name.startswith(

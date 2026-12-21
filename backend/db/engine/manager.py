@@ -69,6 +69,11 @@ def _upgrade_model_selection(connection: Any) -> None:
             "INTEGER CHECK (context_window_tokens_override > 0)",
         ),
         ("max_input_tokens_override", "INTEGER CHECK (max_input_tokens_override > 0)"),
+        (
+            "max_output_tokens_override",
+            "INTEGER CHECK (max_output_tokens_override > 0)",
+        ),
+        ("catalog_model", "JSON"),
         ("capacity_discovery", "JSON"),
     ):
         if name not in columns:

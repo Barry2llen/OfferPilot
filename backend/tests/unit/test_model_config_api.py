@@ -460,6 +460,12 @@ def test_model_config_openapi_metadata(temporary_app_config: Config) -> None:
     assert "Models.dev" in source_fields["kind"]["description"]
     assert "fetched_at" in source_fields["updated_at"]["description"]
     assert "/model-selections/{selection_id}/capacity/refresh" in payload["paths"]
+    assert "post" in payload["paths"]["/model-providers/discover"]
+    assert (
+        "catalog_model" in selection_properties
+        and "max_output_tokens_override" in selection_properties
+    )
+    assert selection_properties["metadata"]["$ref"].endswith("/ModelMetadataResponse")
     assert "ModelProviderResponse" in payload["components"]["schemas"]
     provider_schema = payload["components"]["schemas"]["ModelProviderResponse"]
     assert (

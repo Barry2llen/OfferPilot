@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS tb_model_selection (
     extra_params JSON,
     context_window_tokens_override INTEGER CHECK (context_window_tokens_override > 0),
     max_input_tokens_override INTEGER CHECK (max_input_tokens_override > 0),
+    max_output_tokens_override INTEGER CHECK (max_output_tokens_override > 0),
+    catalog_model JSON,
     capacity_discovery JSON,
     UNIQUE (provider_name, model_name),
     FOREIGN KEY (provider_name) REFERENCES tb_model_provider(name)

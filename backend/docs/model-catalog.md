@@ -36,17 +36,41 @@
 
 模型 ID 可以包含大小写字母、斜杠或冒号。即使目录有标准模型名，调用仍使用保存的原始 ID，例如 `Team/Chat:pilot`。目录条目按供应商和请求 ID 精确匹配。修改为未知别名后，界面会收起不再匹配的参考信息。
 
+## 在线列表与目录关联
+
+在已保存的连接下点「添加模型 → 获取在线模型」。输入名称或 ID 筛选，按方向键和 Enter 选择。列表只展示当前供应商明确返回的信息。即使只返回 ID，也能选中并保存。列表为空、查询失败或只返回了部分结果时，可重试、手填 ID 或继续搜索离线目录。
+
+| 连接与接口 | 采用的信息 |
+| --- | --- |
+| [OpenAI](https://developers.openai.com/api/reference/resources/models/methods/list/) 和兼容连接 | 使用当前地址的 `/models`。基础列表可能只提供 ID。兼容服务明确提供的窗口、输入类型等可单独使用。 |
+| [DeepSeek](https://api-docs.deepseek.com/api/list-models/) | 读取 `context_window`、`max_output_tokens`、`input_modalities` 等可选字段。 |
+| [OpenRouter](https://openrouter.ai/docs/guides/overview/models) | 读取 `architecture.input_modalities`、`context_length`、输出上限和各项价格。 |
+| [Anthropic](https://platform.claude.com/docs/en/api/models/list) | 支持分页和单模型查询，读取上下文、最大输出及明确的图片与思考能力。 |
+| [Gemini Developer API](https://aistudio.google.com/api-reference/models/list-models) | 按游标翻页，读取生成模型的输入、输出上限和思考能力。 |
+
+自定义中转站即使只有一个同名候选，也要点「确认关联」并保存才会使用目录信息。ID 不同可点「关联目录模型」，搜索供应商、名称或 ID。例如将 `Team/Chat:pilot` 关联到 OpenAI 的 `gpt-4.1-mini`，请求仍发送 `Team/Chat:pilot`。可更换或解除关联。目录条目暂时缺失时保留引用，继续使用可用字段。
+
+探测前，后端按已保存的连接和环境变量解析原始地址。高级参数把请求指向其他地址、连接只由环境变量指向自定义网关或使用 Vertex AI 时，跳过不适用的发现接口。即使高级参数改回官方地址，也不会向该地址发起探测。普通聊天和模型详情读取本地数据。在线列表最多获取 32 页、5,000 个 ID、8 MiB 数据，总时限 8 秒。分页中断时保留已取到的结果。
+
 ## 能力与价格
 
 [Models.dev v1 字段说明](https://github.com/anomalyco/models.dev#api-reference)定义了模态、上下文、输入输出上限、工具调用、推理和价格。缺失值表示未知，区别于明确不支持或零价。参考价格的单位是美元／百万 token，保留上游提供的缓存、推理和分档价格。实际可用模型、能力和费用以当前服务为准。
+
+后端先分别解析供应商的通用信息和当前协议的专属信息，再逐字段优先采用协议专属值。例如，通用的 `context_window` 为 256,000，而 Responses 的 `context_length` 为 64,000，则 Responses 使用 64,000。缺失或无效的字段沿用通用值。明确的「不支持」和零价都会生效，价格保留来源和计价单位。
+
+设置中的图片、音频、视频分别显示「支持」「不支持」或「未知」。聊天模型选择器按相同的图片能力显示提示。「允许发送图片」只控制发送行为。含图片的会话会在输入框上方区分模型不支持图片输入和当前配置关闭图片发送两种情况。
 
 ## 上下文容量
 
 后端按字段确定共享窗口、独立输入上限和最大输出。手动设置优先，其次是 `model_context_windows` 中的共享窗口，再使用有效的供应商探测结果。仍缺失的字段会从当前 Models.dev 快照补齐。点击「容量详情」可查看各项来源。
 
-查找时使用实际连接对应的内置供应商和完整模型 ID，区分大小写、地区和版本后缀。显示名称、别名和自定义网关的搜索偏好不参与匹配。例如，把百炼的地址改成公司网关后仍可搜索百炼模型，网关的容量需要单独设置。
+查找时使用实际连接对应的内置供应商和完整模型 ID，区分大小写、地区和版本后缀。显示名称、别名和自定义网关的搜索偏好不参与匹配。例如，把百炼的地址改成公司网关后仍可搜索百炼模型，可以为网关模型确认目录关联，也可以单独设置容量。
 
 目录中的 `context` 按输入和输出共享的总窗口计算，`input_limit` 和 `output_limit` 分别限制输入和输出。零值和缺失值不作上限。没有可用窗口时，使用 `context_compaction.default_max_context_tokens` 保守估算，默认 128,000。独立输入上限仍然生效。
+
+例如，窗口为 64,000，预留输出 20,000，安全余量 10,000，且没有更低的独立输入上限时，可用输入为 34,000。最大输出覆盖限制单次允许的输出长度。模型设置、切换提示和主对话共用可用输入预算。
+
+保存时可复用两分钟内同一连接、协议和原始 ID 的列表信息。「刷新容量」强制查询供应商，也更新输入能力。单模型查询时限为两秒。已保存的结果在 24 小时内有效，刷新失败或字段缺失时每个旧值最多保留到该字段上次获取后的第七天。切换协议时保留手动值和已确认的关联，重新识别供应商信息。
 
 自动或手动更新目录后，下次查询模型、准备聊天或摘要请求时会使用新快照。更新不会改写模型配置、图片开关或供应商探测记录。若新上限低于已设置的输出长度，需在模型设置里调整输出参数。
 
@@ -74,6 +98,17 @@ model_catalog:
 - 本地快照格式 v2 保留 `release_date`，支持 `YYYY-MM-DD` 和 `YYYY-MM`。读取 v1 缓存时按供应商和模型 ID 从内置快照补齐日期，并在下次检查时重新下载完整目录。
 - SQLite 和 PostgreSQL 在启动时为 `tb_model_provider` 补上可空的 `catalog_provider_id`。已有连接默认留空。对 `PUT /model-providers/{provider_name}` 发送 `{"catalog_provider_id":"alibaba-cn"}` 保存偏好，发送 `{"catalog_provider_id":null}` 清除。省略该字段保留原值。未选择目录时响应省略此字段，旧客户端可以继续使用。单独切换目录保留容量缓存。
 - 启动时也会为 `tb_model_selection` 添加可空的 `display_name` 列。创建模型可发送 `{"provider_name":"gateway","model_name":"Team/Chat:pilot","display_name":"简历助手"}`。显示名称最多 255 个字符，保存时去除首尾空白。`PUT /model-selections/{selection_id}` 省略该字段时保留原值，发送 `null` 或空白字符串可清除。模型唯一性、容量匹配和实际请求仍使用连接与原始模型 ID。
+
+- `POST /model-providers/discover?provider_name=team&api_mode=auto` 返回 `models` 和 `status`。列表状态为 `complete`、`partial`、`unsupported` 或 `unavailable`。连接不存在时返回 404。即使连接不支持发现，协议无效或与供应商不兼容时仍返回 422。
+- 在 SQLite 和 PostgreSQL 的 `tb_model_selection` 表新增可空的 `catalog_model` 和 `max_output_tokens_override`。更新同一连接与 ID 时省略字段保留原值，传 `null` 清除。更换连接或模型 ID 后清除未重新提供的关联和覆盖值。现有唯一约束不变。
+- 对 `PUT /model-selections/{selection_id}` 提交下方示例即可关联参考模型并设置最大输出。响应的 `metadata` 包含图片、音频、视频、推理、工具和价格，`metadata.sources` 标明各项来源。容量与预算仍在 `capacity`，供应商仅提供 ID 时 `discovery_status` 可为 `id_only`。
+
+```json
+{
+  "catalog_model": { "provider_id": "openai", "model_id": "gpt-4.1-mini" },
+  "max_output_tokens_override": 8192
+}
+```
 
 ## 更新随版本分发的快照
 

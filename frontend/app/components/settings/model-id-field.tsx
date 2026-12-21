@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Search } from "lucide-react";
-import { memo, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { shouldOpenUpward, useDismiss } from "@/app/hooks/use-dismiss";
 import type { CatalogModel, CatalogProvider } from "@/app/lib/api/types";
@@ -10,6 +10,7 @@ import ProviderIcon from "./provider-icon";
 interface ModelIdFieldProps {
   id: string;
   directory?: CatalogProvider;
+  online?: ReactNode;
   value: string;
   onChange: (value: string, source: "catalog" | "manual") => void;
   disabled: boolean;
@@ -31,7 +32,7 @@ function newestFirst(a: CatalogModel, b: CatalogModel) {
   return Number(a.status === "deprecated") - Number(b.status === "deprecated");
 }
 
-export default function ModelIdField({ id, directory, value, onChange, disabled }: ModelIdFieldProps) {
+export default function ModelIdField({ id, directory, value, onChange, disabled, online }: ModelIdFieldProps) {
   const { t } = useTranslation();
   const { formatModel, formatRelease } = useModelFormatter();
   const root = useRef<HTMLDivElement>(null);
@@ -92,9 +93,10 @@ export default function ModelIdField({ id, directory, value, onChange, disabled 
 
   return (
     <div className="min-w-0">
-      <label htmlFor={id} className="mb-1.5 block text-sm font-medium">
-        {t("catalog.modelId")}
-      </label>
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-2">
+        <label htmlFor={id} className="text-sm font-medium">{t("catalog.modelId")}</label>
+        {online}
+      </div>
       <div className="flex items-center gap-2">
         <div className="relative min-w-0 flex-1" ref={root}>
           {searchable && <Search size={16} aria-hidden className="pointer-events-none absolute left-3 top-3 text-text-muted" />}

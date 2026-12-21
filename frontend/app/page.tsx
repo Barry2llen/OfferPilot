@@ -18,7 +18,7 @@ import ChatRunPanel from "@/app/components/chat/chat-run-panel";
 import ThinkingPicker, { type ThinkingOverride } from "@/app/components/chat/thinking-picker";
 import ChatSidebar from "@/app/components/chat/chat-sidebar";
 import type { ModelSelectionResponse } from "@/app/lib/api/types";
-import { shouldWarnForSmallerContextWindow } from "@/app/lib/chat/model-context-warning";
+import { shouldWarnForSmallerContextWindow, threadImageWarningKey } from "@/app/lib/chat/model-context-warning";
 import { plainPreview } from "@/app/lib/chat/preview";
 
 export default function Home() {
@@ -75,11 +75,7 @@ export default function Home() {
     isStreaming || historyLoading || submitting || pendingInputs.length > 0,
     messages.length, compactContext,
   );
-  const threadModelMismatchMessage =
-    state.currentThreadRequiresImageInput &&
-    currentModel?.supports_image_input === false
-      ? t("chat.threadImageMismatch")
-      : null;
+  const imageWarning = threadImageWarningKey(state.currentThreadRequiresImageInput, currentModel);
   const modelContextWindowWarningMessage = modelContextWindowWarning
     ? t("chat.modelContextWindowWarning")
     : null;
@@ -295,7 +291,6 @@ export default function Home() {
           isStreaming={isStreaming}
           historyLoading={historyLoading}
           streamError={streamError}
-          threadModelMismatchMessage={threadModelMismatchMessage}
           hasNoModel={hasNoModel}
           hasConfiguredModels={models.length > 0}
           onPrompt={handleQuickPrompt}
@@ -327,7 +322,7 @@ export default function Home() {
               trigger={currentModel?.capacity?.trigger_input_tokens ?? 0}
             />
           )}
-          noticeMessage={threadModelMismatchMessage}
+          noticeMessage={imageWarning ? t(imageWarning) : null}
           warningMessage={modelContextWindowWarningMessage}
           resetSignal={composerResetSignal}
           trailing={

@@ -368,13 +368,15 @@ def test_old_database_upgrades_twice_without_losing_data(tmp_path):
             "extra_params",
             "context_window_tokens_override",
             "max_input_tokens_override",
+            "max_output_tokens_override",
+            "catalog_model",
             "capacity_discovery",
         } <= {c["name"] for c in inspect(connection).get_columns("tb_model_selection")}
         assert connection.execute(
             text(
-                "SELECT model_name, context_window_tokens_override, max_input_tokens_override, capacity_discovery FROM tb_model_selection WHERE id=1"
+                "SELECT model_name, context_window_tokens_override, max_input_tokens_override, max_output_tokens_override, catalog_model, capacity_discovery FROM tb_model_selection WHERE id=1"
             )
-        ).one() == ("model", None, None, None)
+        ).one() == ("model", None, None, None, None, None)
     manager.dispose()
 
 

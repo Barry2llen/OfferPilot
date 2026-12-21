@@ -280,10 +280,11 @@ def test_native_catalog_is_exact_and_does_not_apply_to_gateways(
     temporary_app_config: Config,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def unexpected(*args, **kwargs):
-        pytest.fail("OpenAI and custom gateways must not query capacity metadata")
+    async def ids_only(_transport, request):
+        assert request.method == "GET" and request.url.path.endswith("/models")
+        return httpx.Response(200, json={"data": [{"id": "gpt-4o-mini"}]})
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", unexpected)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", ids_only)
     snapshot = capacity_catalog(
         {
             "openai": {
@@ -560,6 +561,8 @@ def test_anthropic_cache_survives_restart_expires_and_invalidates(
     empty = False
 
     async def get(_http, url, *, headers):
+        if url == "https://gateway.invalid/v1/models/claude-test":
+            return httpx.Response(404, request=httpx.Request("GET", url))
         assert url == "https://api.anthropic.com/v1/models/claude-test"
         assert headers["anthropic-version"]
         key = headers["authorization"].removeprefix("Bearer ")
@@ -679,7 +682,7 @@ def test_anthropic_cache_survives_restart_expires_and_invalidates(
         )
         custom = client.post(f"{a_url}/capacity/refresh").json()
         assert custom["max_input_tokens_override"] == 87_000
-        assert custom["capacity"]["discovery_status"] == "unsupported"
+        assert custom["capacity"]["discovery_status"] == "unavailable"
         assert custom["capacity"]["max_output_tokens"] is None
 
 

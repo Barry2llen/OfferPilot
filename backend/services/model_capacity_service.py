@@ -1,13 +1,9 @@
-import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Any
-from urllib.parse import quote
-
-import httpx
 
 from schemas.config.base import ContextCompactionConfig
 from schemas.model_capacity import (
@@ -16,35 +12,28 @@ from schemas.model_capacity import (
     CapacityLimits,
     CapacitySource,
     DiscoveryStatus,
+    ModelMetadataResponse,
 )
-from schemas.model_provider import ModelConnection
+from schemas.model_metadata import DiscoveryResponse
+from schemas.model_provider import ModelConnection, ModelProvider
 from schemas.model_selection import ModelSelection
 from services.catalog_snapshot import CatalogSnapshot
 from services.model_catalog import builtin_provider_id, bundled_snapshot
-from utils.model_connection import resolve_model_connection
+from services.model_discovery import DiscoveryEndpoint, anthropic_beta
+from services.model_facts import ModelFacts
+from utils.model_connection import (
+    request_protocol,
+    resolve_model_connection,
+    resolve_provider_connection,
+)
 
 _FRESH_FOR = timedelta(hours=24)
 _STALE_FOR = timedelta(days=7)
 _DISCOVERY_TIMEOUT = 2.0
 
 
-def _valid_tokens(value: Any) -> int | None:
-    return value if type(value) is int and 0 < value <= 2_147_483_647 else None
-
-
 def _utc_now() -> datetime:
     return datetime.now(UTC)
-
-
-def _anthropic_beta_header(selection: ModelSelection) -> str | None:
-    betas = selection.extra_params.get("betas")
-    if (
-        isinstance(betas, list)
-        and betas
-        and all(isinstance(beta, str) for beta in betas)
-    ):
-        return ",".join(betas)
-    return None
 
 
 def _legacy_fingerprint(selection: ModelSelection, connection: ModelConnection) -> str:
@@ -66,6 +55,7 @@ def _legacy_fingerprint(selection: ModelSelection, connection: ModelConnection) 
 @dataclass(frozen=True, slots=True)
 class ResolvedModelCapacity:
     limits: CapacityLimits
+    metadata: ModelMetadataResponse
     budget_semantics: BudgetSemantics
     sources: dict[str, CapacitySource]
     discovery_status: DiscoveryStatus
@@ -94,27 +84,61 @@ class ModelCapacityService:
         self.config = config
         self._snapshot = snapshot
 
-    def _catalog_limits(
+        # Short-lived, backend-only observations from the picker. A saved
+        # selection owns its own durable cache after creation.
+        self._listed: dict[str, tuple[datetime, ModelFacts]] = {}
+
+    async def list_models(
+        self, provider: ModelProvider, mode: str
+    ) -> DiscoveryResponse:
+        draft = ModelSelection.model_validate(
+            {"provider": provider, "model_name": "", "api_mode": mode}
+        )
+        connection = resolve_provider_connection(provider)
+        endpoint = DiscoveryEndpoint.for_route(provider, connection)
+        if endpoint is None:
+            return DiscoveryResponse(models=[], status="unsupported")
+        checked = _utc_now()
+        response, records = await endpoint.list_models()
+        for model in response.models:
+            record = records[model.id]
+            item = draft.model_copy(update={"model_name": model.id})
+            key = self.fingerprint(item, connection)
+            facts = ModelFacts.from_provider(record, request_protocol(item, connection))
+            model.context_window_tokens = facts.limits.context_window_tokens
+            if facts.features.model_dump(exclude_none=True, exclude_defaults=True):
+                model.features = facts.features
+            if key not in self._listed or self._listed[key][0] < checked:
+                self._listed[key] = (checked, facts)
+        if len(self._listed) > 5000:
+            self._listed = dict(
+                sorted(self._listed.items(), key=lambda entry: entry[1][0])[-5000:]
+            )
+        return response
+
+    def _catalog_fields(
         self, selection: ModelSelection, connection: ModelConnection
-    ) -> tuple[CapacityLimits | None, datetime | None]:
-        provider = builtin_provider_id(selection.provider.provider, connection)
+    ) -> tuple[dict[str, Any], datetime | None]:
+        link = selection.catalog_model
+        provider = (
+            link.provider_id
+            if link
+            else builtin_provider_id(selection.provider.provider, connection)
+        )
         if provider is None or (snapshot := self._snapshot()) is None:
-            return None, None
-        model = snapshot.find_model(provider, selection.model_name)
+            return {}, None
+        model = snapshot.find_model(
+            provider, link.model_id if link else selection.model_name
+        )
         if model is None:
-            return None, None
-        return CapacityLimits(
-            context_window_tokens=_valid_tokens(model.context),
-            max_input_tokens=_valid_tokens(model.input_limit),
-            max_output_tokens=_valid_tokens(model.output_limit),
-        ), snapshot.fetched_at
+            return {}, None
+        return ModelFacts.from_catalog(
+            model, snapshot.price_unit
+        ).fields(), snapshot.fetched_at
 
     @staticmethod
-    def fingerprint(
-        selection: ModelSelection, connection: ModelConnection | None = None
-    ) -> str:
-        connection = connection or resolve_model_connection(selection)
-        key = (
+    def _v2_key(selection: ModelSelection, connection: ModelConnection) -> tuple:
+        return (
             selection.provider.name,
             selection.provider.provider,
             selection.model_name,
@@ -122,11 +146,26 @@ class ModelCapacityService:
             (connection.base_url or "").rstrip("/"),
             connection.api_key,
             connection.api_version,
-            _anthropic_beta_header(selection)
-            if connection.official_api == "anthropic"
+            anthropic_beta(selection)
+            if selection.provider.provider.lower() == "anthropic"
             else None,
         )
-        return "v2:" + sha256(json.dumps(key).encode()).hexdigest()
+
+    @classmethod
+    def fingerprint(
+        cls, selection: ModelSelection, connection: ModelConnection | None = None
+    ) -> str:
+        connection = connection or resolve_model_connection(selection)
+        key = (
+            *cls._v2_key(selection, connection),
+            request_protocol(selection, connection),
+            connection.project,
+            connection.organization,
+            connection.location,
+            connection.vertexai,
+            selection.provider.base_url,
+        )
+        return "v3:" + sha256(json.dumps(key).encode()).hexdigest()
 
     @classmethod
     def matching_discovery(
@@ -144,11 +183,32 @@ class ModelCapacityService:
         if cached.fingerprint == fingerprint:
             return cached
         # Match older snapshots against the saved settings before applying edits.
-        if not cached.fingerprint.startswith("v2:") and (
-            cached.fingerprint == _legacy_fingerprint(selection, connection)
-        ):
+        if connection.official_api not in {"anthropic", "gemini"}:
+            return None
+        old_key = (
+            "v2:"
+            + sha256(
+                json.dumps(cls._v2_key(selection, connection)).encode()
+            ).hexdigest()
+        )
+        if cached.fingerprint in {old_key, _legacy_fingerprint(selection, connection)}:
             return cached.model_copy(update={"fingerprint": fingerprint})
         return None
+
+    @staticmethod
+    def _observations(
+        cached: CapacityDiscovery | None, now: datetime
+    ) -> tuple[dict[str, Any], dict[str, datetime]]:
+        fields: dict[str, Any] = {}
+        times: dict[str, datetime] = {}
+        if cached is not None:
+            for key, value in (
+                ModelFacts(cached.limits, cached.features).fields().items()
+            ):
+                observed = cached.field_times.get(key, cached.observed_at)
+                if observed is not None and now - observed <= _STALE_FOR:
+                    fields[key], times[key] = value, observed
+        return fields, times
 
     def resolve(
         self,
@@ -158,44 +218,34 @@ class ModelCapacityService:
         connection = connection or resolve_model_connection(selection)
         cached = self.matching_discovery(selection, connection)
         now = _utc_now()
-        observed = cached.observed_at if cached else None
-        cached_limits = cached if observed and now - observed <= _STALE_FOR else None
-        catalog, fetched_at = self._catalog_limits(selection, connection)
-        sources: dict[str, CapacitySource] = {}
-
-        def provider_source(key: str) -> None:
-            sources[key] = CapacitySource(kind="provider", updated_at=observed)
-
-        override_fields = {
-            "context_window_tokens": selection.context_window_tokens_override,
-            "max_input_tokens": selection.max_input_tokens_override,
+        observed, times = self._observations(cached, now)
+        fields, fetched_at = self._catalog_fields(selection, connection)
+        sources = {
+            k: CapacitySource(kind="catalog", updated_at=fetched_at) for k in fields
         }
-        resolved = {}
-        for field in CapacityLimits.model_fields:
-            if (override := override_fields.get(field)) is not None:
-                sources[field] = CapacitySource(kind="override")
-                resolved[field] = override
-            elif (
-                field == "context_window_tokens"
-                and (legacy := self._legacy_window(selection)) is not None
-            ):
-                sources[field] = CapacitySource(kind="legacy")
-                resolved[field] = legacy
-            elif (
-                cached_limits
-                and (value := getattr(cached_limits.limits, field)) is not None
-            ):
-                provider_source(field)
-                resolved[field] = value
-            elif catalog and (value := getattr(catalog, field)) is not None:
-                sources[field] = CapacitySource(kind="catalog", updated_at=fetched_at)
-                resolved[field] = value
+        for key, value in observed.items():
+            fields[key] = value
+            sources[key] = CapacitySource(kind="provider", updated_at=times[key])
+        if (legacy := self._legacy_window(selection)) is not None:
+            fields["context_window_tokens"] = legacy
+            sources["context_window_tokens"] = CapacitySource(kind="legacy")
+        for key in CapacityLimits.model_fields:
+            if (override := getattr(selection, f"{key}_override")) is not None:
+                fields[key] = override
+                sources[key] = CapacitySource(kind="override")
 
-        limits = CapacityLimits(**resolved)
+        facts = ModelFacts.from_fields(fields)
+        limits = facts.limits
         semantics: BudgetSemantics = "unknown"
-        if cached_limits and cached_limits.budget_semantics != "unknown":
-            semantics = cached_limits.budget_semantics
-            provider_source("budget_semantics")
+        if (
+            cached
+            and cached.budget_semantics == "separate"
+            and "max_input_tokens" in times
+        ):
+            semantics = "separate"
+            sources["budget_semantics"] = CapacitySource(
+                kind="provider", updated_at=times["max_input_tokens"]
+            )
         elif limits.context_window_tokens is not None:
             semantics = "shared"
             sources["budget_semantics"] = sources["context_window_tokens"]
@@ -205,27 +255,40 @@ class ModelCapacityService:
             semantics == "separate" and limits.max_input_tokens is not None
         ):
             fallback = self.config.default_max_context_tokens
-
         status: DiscoveryStatus = "not_checked"
-        if connection.official_api not in {"anthropic", "gemini"}:
+        if DiscoveryEndpoint.for_route(selection.provider, connection) is None:
             status = "unsupported"
+        elif cached and cached.id_only:
+            status = "id_only"
         elif cached:
-            status = (
-                "available" if cached.available and cached_limits else "unavailable"
+            status = "available" if cached.available and observed else "unavailable"
+
+        stale = cached is not None and any(
+            source.kind == "provider"
+            and source.updated_at is not None
+            and (
+                not cached.available
+                or now - source.updated_at > _FRESH_FOR
+                or (
+                    cached.observed_at is not None
+                    and source.updated_at < cached.observed_at
+                )
             )
+            for source in sources.values()
+        )
+        capacity_keys = {*CapacityLimits.model_fields, "budget_semantics"}
         return ResolvedModelCapacity(
-            limits,
-            semantics,
-            sources,
-            status,
-            cached.checked_at if cached else None,
-            bool(
-                cached
-                and observed
-                and (not cached.available or now - observed > _FRESH_FOR)
-                and any(source.kind == "provider" for source in sources.values())
+            limits=limits,
+            metadata=ModelMetadataResponse(
+                **facts.features.model_dump(),
+                sources={k: v for k, v in sources.items() if k not in capacity_keys},
             ),
-            fallback,
+            budget_semantics=semantics,
+            sources={k: v for k, v in sources.items() if k in capacity_keys},
+            discovery_status=status,
+            last_checked_at=cached.checked_at if cached else None,
+            uses_stale_cache=stale,
+            fallback_context_window_tokens=fallback,
         )
 
     def _legacy_window(self, selection: ModelSelection) -> int | None:
@@ -247,81 +310,55 @@ class ModelCapacityService:
         connection = resolve_model_connection(selection)
         cached = self.matching_discovery(selection, connection)
         checked_at = _utc_now()
-        api = connection.official_api
-        if api not in {"anthropic", "gemini"} or (
-            not force and cached and checked_at - cached.checked_at < _FRESH_FOR
-        ):
+        endpoint = DiscoveryEndpoint.for_route(
+            selection.provider, connection, anthropic_beta(selection)
+        )
+        if endpoint is None:
             return None
         fingerprint = self.fingerprint(selection, connection)
-        try:
-            limits, semantics = await _fetch_capacity(connection, selection)
-        except (httpx.HTTPError, TimeoutError, ValueError):
-            limits, semantics = CapacityLimits(), "unknown"
-        if any(value is not None for value in limits.model_dump().values()):
-            return CapacityDiscovery(
-                fingerprint=fingerprint,
-                checked_at=checked_at,
-                available=True,
-                observed_at=_utc_now(),
-                limits=limits,
-                budget_semantics=semantics,
+        listed = self._listed.get(fingerprint)
+        if (
+            not force
+            and listed
+            and (endpoint.kind not in {"anthropic", "google"} or listed[1].fields())
+            and checked_at - listed[0] <= timedelta(minutes=2)
+            and (not cached or listed[0] > cached.checked_at)
+        ):
+            observed_at, fresh = listed
+            updates = fresh.fields()
+            found = True
+        elif not force and cached and checked_at - cached.checked_at < _FRESH_FOR:
+            return None
+        else:
+            raw = await endpoint.lookup(selection.model_name, _DISCOVERY_TIMEOUT)
+            found = raw is not None
+            observed_at = _utc_now()
+            updates = (
+                ModelFacts.from_provider(
+                    raw, request_protocol(selection, connection)
+                ).fields()
+                if raw
+                else {}
             )
+
+        # Missing fields never refresh the observation time of unrelated facts.
+        fields, times = self._observations(cached, checked_at)
+        for key, value in updates.items():
+            fields[key], times[key] = value, observed_at
+        merged = ModelFacts.from_fields(fields)
         return CapacityDiscovery(
             fingerprint=fingerprint,
             checked_at=checked_at,
-            available=False,
-            observed_at=cached.observed_at if cached else None,
-            limits=cached.limits if cached else limits,
-            budget_semantics=cached.budget_semantics if cached else "unknown",
+            available=bool(updates),
+            id_only=found and not fields,
+            observed_at=max(times.values(), default=None),
+            limits=merged.limits,
+            features=merged.features,
+            field_times=times,
+            budget_semantics="shared"
+            if merged.limits.context_window_tokens
+            else "unknown",
         )
-
-
-async def _fetch_capacity(
-    connection: ModelConnection,
-    selection: ModelSelection,
-) -> tuple[CapacityLimits, BudgetSemantics]:
-    key = connection.api_key
-    model = selection.model_name
-    if connection.official_api == "anthropic":
-        if not key:
-            raise ValueError("Missing Anthropic credentials")
-        headers = {
-            "anthropic-version": connection.api_version or "",
-            "authorization": f"Bearer {key}",
-        }
-        if betas := _anthropic_beta_header(selection):
-            headers["anthropic-beta"] = betas
-        path = f"v1/models/{quote(model, safe='')}"
-        base = connection.base_url or "https://api.anthropic.com"
-    else:
-        if not key:
-            raise ValueError("Missing Gemini credentials")
-        headers = {"x-goog-api-key": key}
-        path = f"{connection.api_version}/models/{quote(model.removeprefix('models/'), safe='')}"
-        base = connection.base_url or "https://generativelanguage.googleapis.com"
-
-    async with (
-        asyncio.timeout(_DISCOVERY_TIMEOUT),
-        httpx.AsyncClient(timeout=_DISCOVERY_TIMEOUT) as client,
-    ):
-        response = await client.get(f"{base.rstrip('/')}/{path}", headers=headers)
-        response.raise_for_status()
-        payload = response.json()
-    if not isinstance(payload, dict):
-        raise ValueError("Invalid model metadata")
-    if connection.official_api == "anthropic":
-        return CapacityLimits(
-            context_window_tokens=_valid_tokens(payload.get("max_input_tokens")),
-            max_output_tokens=_valid_tokens(payload.get("max_tokens")),
-        ), "shared"
-
-    methods = payload.get("supportedGenerationMethods")
-    if isinstance(methods, list) and "generateContent" not in methods:
-        return CapacityLimits(), "unknown"
-    return CapacityLimits(
-        max_input_tokens=_valid_tokens(payload.get("inputTokenLimit")),
-        max_output_tokens=_valid_tokens(payload.get("outputTokenLimit")),
-    ), "unknown"
 
 
 __all__ = ["ModelCapacityService", "ResolvedModelCapacity"]

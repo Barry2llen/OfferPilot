@@ -19,6 +19,7 @@ from ...models.output_limits import (
     configured_output_limit,
     minimum_output_limit,
     summary_output_selection,
+    summary_request_options,
     summary_thinking_reserve,
 )
 from ...models.summary_messages import project_summary
@@ -144,6 +145,7 @@ class AutoCompactLayer:
             model = (await self.model_resolver.aresolve(request.runtime)).model_copy(
                 deep=True
             )
+            model = summary_request_options(model)
             connection = resolve_model_connection(model)
             capacity = self.budget_policy.capacity_service.resolve(model, connection)
             # Reasoning consumes generation tokens but never enters the main context.

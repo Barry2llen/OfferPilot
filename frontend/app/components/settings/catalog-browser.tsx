@@ -1,11 +1,21 @@
 import { Maximize2, Search, SearchX, X } from "lucide-react";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import Modal from "@/app/components/ui/modal";
+
+const batchSize = 100;
 
 interface CatalogBrowserProps<T> {
   kind: "models" | "providers";
   disabled: boolean;
+  action?: {
+    label: string;
+    icon: ReactNode;
+    title: string;
+    onOpen?: () => void;
+    onClose?: () => void;
+  };
+  emptyState?: ReactNode;
   search: (query: string) => readonly T[];
   onSelect: (item: T) => void;
   summary?: (count: number) => ReactNode;
@@ -18,18 +28,22 @@ interface CatalogBrowserProps<T> {
 }
 
 export default function CatalogBrowser<T>({
-  kind, disabled, search, onSelect, summary, children,
+  kind, disabled, search, onSelect, summary, children, action, emptyState,
 }: CatalogBrowserProps<T>) {
   const { t } = useTranslation();
   const models = kind === "models";
-  const expand = t(models ? "catalog.expandModels" : "catalog.expand");
-  const title = t(models ? "catalog.modelsTitle" : "catalog.pickerTitle");
+  const expand = action?.label ?? t(models ? "catalog.expandModels" : "catalog.expand");
+  const title = action?.title ?? t(models ? "catalog.modelsTitle" : "catalog.pickerTitle");
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(-1);
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
-  const results = open ? search(query) : [];
+  const [limit, setLimit] = useState(batchSize);
+  const results = useMemo(() => open ? search(query) : [], [open, query, search]);
+  // Keep keyboard navigation and search over the entire provider list, but
+  // avoid mounting thousands of rows when opening a large gateway.
+  const visible = action ? results.slice(0, limit) : results;
 
   useEffect(() => {
     if (open) input.current?.focus();
@@ -44,12 +58,18 @@ export default function CatalogBrowser<T>({
   function setSearch(text: string) {
     setQuery(text);
     setActive(-1);
+    setLimit(batchSize);
+  }
+
+  function close() {
+    setOpen(false);
+    action?.onClose?.();
   }
 
   function choose(option: T) {
     if (disabled) return;
     onSelect(option);
-    setOpen(false);
+    close();
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
@@ -61,8 +81,11 @@ export default function CatalogBrowser<T>({
     } else if (results.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
       const last = results.length - 1;
-      if (event.key === "ArrowDown") setActive(active < last ? active + 1 : 0);
-      else setActive(active > 0 ? active - 1 : last);
+      const next = event.key === "ArrowDown"
+        ? active < last ? active + 1 : 0
+        : active > 0 && active <= last ? active - 1 : last;
+      if (next >= limit) setLimit(next + batchSize);
+      setActive(next);
     }
   }
 
@@ -74,16 +97,18 @@ export default function CatalogBrowser<T>({
         aria-label={expand}
         aria-haspopup="dialog"
         aria-expanded={open}
-        className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl border border-border-default text-text-secondary transition-colors hover:bg-surface-secondary hover:text-text-primary disabled:opacity-50"
+        className={action
+          ? "inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-text-secondary transition-colors hover:bg-surface-secondary hover:text-text-primary disabled:opacity-50"
+          : "inline-flex size-10 shrink-0 items-center justify-center rounded-xl border border-border-default text-text-secondary transition-colors hover:bg-surface-secondary hover:text-text-primary disabled:opacity-50"}
         disabled={disabled}
-        onClick={() => { setSearch(""); setOpen(true); }}
+        onClick={() => { setSearch(""); setOpen(true); action?.onOpen?.(); }}
       >
-        <Maximize2 size={17} aria-hidden />
+        {action ? <>{action.icon}{action.label}</> : <Maximize2 size={17} aria-hidden />}
       </button>
       <Modal
         open={open}
         title={title}
-        onClose={() => setOpen(false)}
+        onClose={close}
         wide={models}
         contentClassName={models ? "h-[34rem] !py-2" : "h-[32rem]"}
         toolbar={
@@ -119,20 +144,26 @@ export default function CatalogBrowser<T>({
         }
       >
         <div role="listbox" id={listId} aria-label={title} className={models ? "-mx-2 scroll-mt-2" : "scroll-mt-4"}>
-          {children(results, (index) => ({
+          {children(visible, (index) => ({
             role: "option",
             id: `${listId}-${index}`,
             "data-active": index === active,
             onClick: () => choose(results[index]),
           }))}
         </div>
-        {!results.length && (
+        {visible.length < results.length && (
+          <button type="button" className="mt-2 w-full rounded-lg bg-surface-secondary px-3 py-2.5 text-sm font-medium hover:bg-border-default"
+            onClick={() => setLimit((previous) => previous + batchSize)}>
+            {t("discovery.more", { count: Math.min(batchSize, results.length - visible.length) })}
+          </button>
+        )}
+        {!results.length && (emptyState ?? (
           <div role="status" className="flex flex-col items-center gap-2 py-12 text-center">
             <SearchX size={26} aria-hidden className="mb-1 text-text-muted" />
             <p className="text-sm font-semibold">{t(models ? "catalog.noModelsFound" : "catalog.noProvidersFound")}</p>
             <p className="text-xs text-text-muted">{t(models ? "catalog.tryModel" : "catalog.tryAnother")}</p>
           </div>
-        )}
+        ))}
       </Modal>
     </>
   );

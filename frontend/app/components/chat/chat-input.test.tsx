@@ -13,6 +13,21 @@ import i18n from "@/app/lib/i18n";
 
 afterEach(cleanup);
 
+it.each(["en-US", "zh-CN"])("shows image delivery and context notices together once in %s", async (locale) => {
+  await i18n.changeLanguage(locale);
+  const image = i18n.t("chat.threadImageSendingDisabled");
+  const capacity = i18n.t("chat.modelContextWindowWarning");
+  render(
+    <ToastProvider>
+      <ChatInput onSend={vi.fn()} onStop={vi.fn()} isStreaming={false} disabled={false}
+        noticeMessage={image} warningMessage={capacity} />
+    </ToastProvider>,
+  );
+  const status = screen.getByText(image).closest('[role="status"]');
+  expect(status).toBeTruthy();
+  expect(screen.getByText(capacity).closest('[role="status"]')).toBe(status);
+});
+
 it.each(["en-US", "zh-CN"])("announces a model capacity warning without a context indicator in %s", async (locale) => {
   await i18n.changeLanguage(locale);
   const warning = i18n.t("chat.modelContextWindowWarning");

@@ -3,10 +3,14 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from .model_metadata import ModelFeatures
+
 type TokenCapacity = Annotated[int, Field(strict=True, gt=0, le=2_147_483_647)]
 type PositiveTokenCount = Annotated[int, Field(strict=True, gt=0)]
 type BudgetSemantics = Literal["shared", "separate", "unknown"]
-type DiscoveryStatus = Literal["not_checked", "unsupported", "available", "unavailable"]
+type DiscoveryStatus = Literal[
+    "not_checked", "unsupported", "available", "id_only", "unavailable"
+]
 
 
 class ModelCapacityOverrides(BaseModel):
@@ -19,6 +23,11 @@ class ModelCapacityOverrides(BaseModel):
         default=None,
         description="Independent input ceiling override. Null restores automatic resolution. On update, omission preserves the value for the same connection and model.",
         examples=[1_048_576, None],
+    )
+    max_output_tokens_override: TokenCapacity | None = Field(
+        default=None,
+        description="Maximum output supported by this model. Null restores discovery. This is not a per-request length.",
+        examples=[8192, None],
     )
 
 
@@ -47,8 +56,11 @@ class CapacityDiscovery(BaseModel):
     checked_at: AwareDatetime
     observed_at: AwareDatetime | None = None
     available: bool
+    id_only: bool = False
     limits: CapacityLimits = Field(default_factory=CapacityLimits)
     budget_semantics: BudgetSemantics = "unknown"
+    features: ModelFeatures = Field(default_factory=ModelFeatures)
+    field_times: dict[str, AwareDatetime] = Field(default_factory=dict)
 
 
 class CapacitySource(BaseModel):
@@ -58,7 +70,7 @@ class CapacitySource(BaseModel):
         description=(
             "Source of this field, in priority order: saved override, legacy YAML "
             "window, provider discovery, or the active Models.dev catalog matched "
-            "by the effective built-in endpoint and exact model ID."
+            "by a confirmed reference or the exact built-in endpoint and model ID."
         ),
         examples=["provider", "catalog"],
     )
@@ -66,6 +78,13 @@ class CapacitySource(BaseModel):
         default=None,
         description="Time of the provider observation or the active Models.dev snapshot's fetched_at, when known.",
         examples=["2026-12-02T00:00:00Z"],
+    )
+
+
+class ModelMetadataResponse(ModelFeatures):
+    sources: dict[str, CapacitySource] = Field(
+        description="Source by feature or prices.<operation>. Unresolved fields have no entry.",
+        examples=[{"image_input": {"kind": "catalog"}}],
     )
 
 
@@ -79,7 +98,7 @@ class ModelCapacityResponse(CapacityLimits):
         examples=[{"max_input_tokens": {"kind": "provider"}}],
     )
     discovery_status: DiscoveryStatus = Field(
-        description="Status of the most recent capacity lookup for the current connection.",
+        description="Latest lookup status. id_only means the provider listed this ID without usable metadata.",
         examples=["available"],
     )
     last_checked_at: datetime | None = Field(
