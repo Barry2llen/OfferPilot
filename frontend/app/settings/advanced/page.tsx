@@ -2,9 +2,11 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import { contextCompactionSettingsApi } from "@/app/lib/api/context-compaction-settings";
+import { modelCatalogApi } from "@/app/lib/api/model-catalog";
 import { modelSelectionsApi } from "@/app/lib/api/model-selections";
 import { useAsyncData } from "@/app/hooks/use-async-data";
 import { useToast } from "@/app/components/ui/toast";
+import { CatalogStatus } from "@/app/components/settings/model-catalog";
 import Badge from "@/app/components/ui/badge";
 import Button, { buttonClassName } from "@/app/components/ui/button";
 import Card from "@/app/components/ui/card";
@@ -13,6 +15,7 @@ import { Skeleton } from "@/app/components/ui/skeleton";
 import type {
   ContextCompactionSettingsResponse,
   ContextCompactionSettingsUpdate,
+  ModelCatalog,
   ModelSelectionResponse,
 } from "@/app/lib/api/types";
 
@@ -27,6 +30,20 @@ const groups = [
 ] as const;
 
 export default function AdvancedSettingsPage() {
+  const { data, loading } = useAsyncData(modelCatalogApi.read);
+  const [updated, setUpdated] = useState<ModelCatalog | null>(null);
+
+  return (
+    <div className="max-w-3xl space-y-5">
+      <Card padding="lg">
+        <CatalogStatus catalog={updated ?? data} loading={loading} onUpdate={setUpdated} />
+      </Card>
+      <ContextCompactionSettings />
+    </div>
+  );
+}
+
+function ContextCompactionSettings() {
   const { t } = useTranslation();
   const { data, loading, error, refetch } = useAsyncData<AdvancedSettingsData>(
     async () => {
@@ -88,7 +105,7 @@ export default function AdvancedSettingsPage() {
   };
 
   return (
-    <Card className="max-w-3xl" padding="lg">
+    <Card padding="lg">
       <div className="flex items-center justify-between gap-2">
         <h2 className="font-display text-lg font-semibold text-text-primary">
           {t("settings.contextCompactionTitle")}
@@ -180,7 +197,8 @@ export default function AdvancedSettingsPage() {
               disabled={disabled || !provider}
               options={models.map((model) => ({
                 value: String(model.id),
-                label: model.model_name,
+                label: model.display_name || model.model_name,
+                description: model.display_name && model.display_name !== model.model_name ? model.model_name : undefined,
               }))}
             />
           </div>
@@ -188,7 +206,7 @@ export default function AdvancedSettingsPage() {
         {draftProvider && (
           <p className="mt-2 break-words text-xs text-text-muted" role="status">
             {t("settings.activeSummaryModel", {
-              model: selection ? `${selection.provider.name} / ${selection.model_name}` : follow,
+              model: selection ? `${selection.provider.name} / ${selection.display_name || selection.model_name}` : follow,
             })}
           </p>
         )}

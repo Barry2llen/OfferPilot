@@ -1,6 +1,6 @@
 from collections.abc import Generator
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -26,7 +26,10 @@ from schemas.context_compaction import (
     ContextCompactionSettingsUpdate,
 )
 from schemas.model_capacity import CapacityDiscovery, ModelCapacityResponse
+from schemas.model_catalog import ModelCatalogResponse
 from schemas.model_provider import (
+    CatalogProviderId,
+    ModelConnection,
     ModelProvider,
     ModelProviderCreate,
     ModelProviderResponse,
@@ -44,8 +47,13 @@ from services import (
     ModelSelectionService,
 )
 from services.model_capacity_service import ModelCapacityService
-from utils.i18n import localize_error, request_locale
-from utils.model_connection import resolve_model_connection
+from services.model_catalog import (
+    CatalogRefreshError,
+    ModelCatalogService,
+    builtin_provider_id,
+)
+from utils.i18n import localize_error, request_locale, translate
+from utils.model_connection import resolve_model_connection, resolve_provider_connection
 
 router = APIRouter(tags=["model-config"])
 
@@ -73,6 +81,58 @@ def _error_response(description: str, *, example: str) -> dict:
     }
 
 
+@router.get(
+    "/model-catalog",
+    response_model=ModelCatalogResponse,
+    summary="Read the local model catalog",
+    description=(
+        "Read application presets and Models.dev reference data without a network request. "
+        "The active snapshot also supplies missing capacity limits for exact matches "
+        "on built-in endpoints. "
+        "If no snapshot is readable, presets remain available with empty model lists. "
+        "An unknown provider_id returns HTTP 422 with query validation errors."
+    ),
+    response_description="Local version, provenance, price units and searchable models with release dates by provider.",
+)
+async def read_model_catalog(
+    request: Request,
+    provider_id: CatalogProviderId | None = Query(
+        None, description="Optional Models.dev provider ID including the region."
+    ),
+) -> ModelCatalogResponse:
+    catalog: ModelCatalogService = request.app.state.model_catalog
+    return catalog.view(provider_id)
+
+
+@router.post(
+    "/model-catalog/refresh",
+    response_model=ModelCatalogResponse,
+    summary="Refresh the model catalog",
+    description=(
+        "Check Models.dev immediately or join an update in progress. Subsequent "
+        "capacity lookups use the updated snapshot without changing saved models. "
+        "Keep the last readable version on failure. No model credentials are sent."
+    ),
+    response_description="The active local catalog after a successful check.",
+    responses={
+        503: _error_response(
+            "The catalog could not be refreshed.",
+            example="Model catalog update failed.",
+        )
+    },
+)
+async def refresh_model_catalog(request: Request) -> ModelCatalogResponse:
+    catalog: ModelCatalogService = request.app.state.model_catalog
+    try:
+        await catalog.refresh()
+    except CatalogRefreshError as error:
+        raise HTTPException(
+            status_code=503,
+            detail=translate("catalogRefreshFailed", request_locale(request)),
+        ) from error
+    return catalog.view()
+
+
 def _get_request_db_session(request: Request) -> Generator[Session, None, None]:
     session = request.app.state.database.get_session_factory()()
     try:
@@ -81,12 +141,18 @@ def _get_request_db_session(request: Request) -> Generator[Session, None, None]:
         session.close()
 
 
-def _provider_response(provider: ModelProvider) -> ModelProviderResponse:
+def _provider_response(
+    provider: ModelProvider, connection: ModelConnection | None = None
+) -> ModelProviderResponse:
     return ModelProviderResponse(
         provider=provider.provider,
         name=provider.name,
         base_url=provider.base_url,
         has_api_key=provider.api_key is not None,
+        builtin_provider_id=builtin_provider_id(
+            provider.provider, connection or resolve_provider_connection(provider)
+        ),
+        catalog_provider_id=provider.catalog_provider_id,
     )
 
 
@@ -115,8 +181,9 @@ def _selection_response(
 
     return ModelSelectionResponse(
         id=selection.id,
-        provider=_provider_response(selection.provider),
+        provider=_provider_response(selection.provider, connection),
         model_name=selection.model_name,
+        display_name=selection.display_name,
         supports_image_input=selection.supports_image_input,
         api_mode=selection.api_mode,
         thinking=selection.thinking,
@@ -353,6 +420,7 @@ async def create_model_provider(
                 name=payload.name,
                 base_url=payload.base_url,
                 api_key=payload.api_key,
+                catalog_provider_id=payload.catalog_provider_id,
             )
         )
         _commit_or_rollback(session)
@@ -371,6 +439,7 @@ async def create_model_provider(
     summary="Update a model provider",
     description=(
         "Update a model provider. Omit api_key to keep it, or pass null to clear it. "
+        "Omit catalog_provider_id to preserve model search preferences or send null to clear them. "
         "Provider type changes are rejected when existing model selections have "
         "incompatible API modes, thinking settings, or advanced parameters."
     ),
@@ -411,6 +480,11 @@ async def update_model_provider(
             ModelProvider(
                 provider=payload.provider or existing.provider,
                 name=provider_name,
+                catalog_provider_id=(
+                    payload.catalog_provider_id
+                    if "catalog_provider_id" in payload.model_fields_set
+                    else existing.catalog_provider_id
+                ),
                 base_url=(
                     payload.base_url
                     if "base_url" in payload.model_fields_set
@@ -481,7 +555,7 @@ async def delete_model_provider(
         "Return configured model selections with expanded provider summaries and "
         "resolved context window capacities."
     ),
-    response_description="Returns model selections ordered by provider name, model name, and ID.",
+    response_description="Returns model selections ordered by provider name, model ID, and record ID.",
 )
 async def list_model_selections(
     request: Request,
@@ -532,6 +606,7 @@ async def get_model_selection(
     summary="Create a model selection",
     description=(
         "Create a model selection that can be referenced by AI services. "
+        "The model_name field is the provider model ID. The optional display_name is for the UI only. "
         "Set thinking or a capacity override to null to use automatic resolution. "
         "Output limits are validated against capacity resolved after provider discovery."
     ),
@@ -542,7 +617,7 @@ async def get_model_selection(
             example="Model provider not found: missing-provider",
         ),
         409: _error_response(
-            "The model name already exists for this provider.",
+            "The model ID already exists for this provider.",
             example="Model selection already exists: default-openai/gpt-4o-mini",
         ),
         422: _error_response(
@@ -601,6 +676,7 @@ async def create_model_selection(
     summary="Update a model selection",
     description=(
         "Update a model selection. Omitted fields keep their current values. "
+        "Set display_name to null to show the model ID again. "
         "Set thinking or a capacity override to null to clear it. Moving to another provider connection "
         "or model clears overrides omitted from this request. "
         "Output limits are validated against capacity resolved after provider discovery."
@@ -612,7 +688,7 @@ async def create_model_selection(
             example="Model selection not found: 1",
         ),
         409: _error_response(
-            "The model name already exists for this provider.",
+            "The model ID already exists for this provider.",
             example="Model selection already exists: default-openai/gpt-4o-mini",
         ),
         422: _error_response(

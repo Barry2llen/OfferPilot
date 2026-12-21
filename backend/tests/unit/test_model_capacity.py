@@ -19,8 +19,10 @@ from agent.models.output_limits import main_output_selection, summary_output_sel
 from db.repositories import ModelSelectionRepository
 from main import create_app
 from schemas.config import Config, ContextCompactionConfig
+from schemas.model_capacity import CapacityDiscovery, CapacityLimits
 from schemas.model_provider import ModelProvider
 from schemas.model_selection import ModelSelection, ThinkingSettings
+from services.catalog_snapshot import PRESETS, CatalogSnapshot
 from services.chat_runs import apply_thinking_override
 from services.model_capacity_service import ModelCapacityService
 from services.model_selection_service import ModelSelectionService
@@ -258,6 +260,22 @@ def test_override_validation_rejects_coercions(
         assert response.status_code == 422
 
 
+def capacity_catalog(
+    limits: dict[str, dict[str, dict[str, int]]],
+) -> CatalogSnapshot:
+    payload = {
+        key: {
+            "id": key,
+            "models": {
+                name: {"id": name, "limit": limit}
+                for name, limit in limits.get(key, {"other": {}}).items()
+            },
+        }
+        for key in PRESETS
+    }
+    return CatalogSnapshot.from_upstream(json.dumps(payload).encode(), etag=None)
+
+
 def test_native_catalog_is_exact_and_does_not_apply_to_gateways(
     temporary_app_config: Config,
     monkeypatch: pytest.MonkeyPatch,
@@ -266,6 +284,15 @@ def test_native_catalog_is_exact_and_does_not_apply_to_gateways(
         pytest.fail("OpenAI and custom gateways must not query capacity metadata")
 
     monkeypatch.setattr(httpx.AsyncClient, "get", unexpected)
+    snapshot = capacity_catalog(
+        {
+            "openai": {
+                "gpt-4.1-mini-2025-04-14": {"context": 342_000, "output": 9_000},
+                "gpt-4o-mini": {"context": 140_000, "output": 16_000},
+            }
+        }
+    )
+    snapshot.write(temporary_app_config.model_catalog.cache_dir / "current.json")
     with TestClient(create_app(temporary_app_config)) as client:
         provider(client, "openai", "OpenAI")
         provider(
@@ -277,15 +304,16 @@ def test_native_catalog_is_exact_and_does_not_apply_to_gateways(
         provider(
             client, "compatible", "OpenAI Compatible", base="https://api.openai.com/v1"
         )
-        alias = model(client, "openai", "gpt-4.1-mini")["capacity"]
         pinned = model(client, "openai", "gpt-4.1-mini-2025-04-14")["capacity"]
-        assert alias == pinned
         assert pinned["sources"]["max_output_tokens"]["kind"] == "catalog"
-        assert pinned["context_window_tokens"] == 1_047_576
+        assert pinned["context_window_tokens"] == 342_000
+        assert pinned["max_output_tokens"] == 9_000
         for name, model_id in (
-            ("openai", "gpt-4.1-mini-special"),
-            ("typed-proxy", "gpt-4.1-mini"),
-            ("compatible", "gpt-4.1-mini"),
+            ("openai", "gpt-4.1-mini"),  # Former alias and also in the bundled data.
+            ("openai", "GPT-4o-mini"),
+            ("openai", "gpt-4o-mini-special"),
+            ("typed-proxy", "gpt-4o-mini"),
+            ("compatible", "gpt-4o-mini"),
         ):
             capacity = model(client, name, model_id)["capacity"]
             assert capacity["context_window_tokens"] is None
@@ -300,59 +328,129 @@ def test_native_catalog_is_exact_and_does_not_apply_to_gateways(
             },
             headers={"Accept-Language": "en-US"},
         )
-        assert invalid.status_code == 422 and "16384" in invalid.json()["detail"]
+        assert invalid.status_code == 422 and "16000" in invalid.json()["detail"]
 
 
-def test_current_official_catalog_applies_to_saved_models(
+def test_bundled_limits_follow_the_actual_endpoint_for_all_presets(
     temporary_app_config: Config,
 ) -> None:
     with TestClient(create_app(temporary_app_config)) as client:
-        provider(client, "openai", "OpenAI")
-        provider(client, "claude", "Anthropic")
-        provider(client, "deepseek-default", "DeepSeek")
-        provider(client, "deepseek-root", "DeepSeek", base="https://api.deepseek.com")
-        provider(client, "deepseek-proxy", "DeepSeek", base="https://gateway.test/v1")
-
-        for connection, name, window, input_limit, output in (
-            ("openai", "gpt-6.2-sol", 1_050_000, 922_000, 128_000),
-            ("openai", "gpt-6.1-terra", 1_050_000, None, 128_000),
-            ("claude", "claude-sonnet-5-5", 1_000_000, None, 128_000),
-            ("deepseek-default", "deepseek-flash", 1_048_576, None, 393_216),
-            ("deepseek-root", "deepseek-v4-pro", 1_048_576, None, 393_216),
-            ("deepseek-root", "deepseek-v4-flash", 1_048_576, None, 393_216),
-        ):
-            saved = model(client, connection, name)
+        catalog = client.get("/model-catalog").json()
+        assert catalog["origin"] == "bundled"
+        for preset in catalog["providers"]:
+            name = preset["id"]
+            provider(client, name, preset["provider"], base=preset["base_url"])
+            entry = next(m for m in preset["models"] if (m["context"] or 0) > 50_000)
+            saved = model(client, name, entry["id"])
             capacity = client.get(f"/model-selections/{saved['id']}").json()["capacity"]
-            assert capacity["context_window_tokens"] == window
-            assert capacity["max_input_tokens"] == input_limit
-            assert capacity["max_output_tokens"] == output
+            assert capacity["context_window_tokens"] == entry["context"]
+            assert capacity["max_input_tokens"] == (entry["input_limit"] or None)
+            assert capacity["max_output_tokens"] == (entry["output_limit"] or None)
             assert capacity["budget_semantics"] == "shared"
             assert capacity["fallback_context_window_tokens"] is None
-            assert capacity["sources"]["context_window_tokens"]["kind"] == "catalog"
-        sol = next(
-            row
-            for row in client.get("/model-selections").json()
-            if row["model_name"] == "gpt-6.2-sol"
-        )
-        assert sol["capacity"]["available_input_tokens"] == 912_000
+            assert capacity["sources"]["context_window_tokens"] == {
+                "kind": "catalog",
+                "updated_at": catalog["fetched_at"],
+            }
 
-        proxy = model(client, "deepseek-proxy", "deepseek-flash")["capacity"]
-        assert proxy["context_window_tokens"] is None
-        assert proxy["fallback_context_window_tokens"] == 128_000
-        redirected = model(
+
+def test_catalog_refresh_updates_saved_budgets_by_route_without_changing_models(
+    temporary_app_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = "Lab/Model:free"
+    old = capacity_catalog(
+        {
+            "openrouter": {
+                name: {"context": 180_000, "input": 118_000, "output": 9_000}
+            },
+            "deepseek": {name: {"context": 205_000}},
+        }
+    )
+    old.write(temporary_app_config.model_catalog.cache_dir / "current.json")
+    new = capacity_catalog(
+        {"openrouter": {name: {"context": 270_000, "output": 12_000}}}
+    )
+
+    async def fetch(current):
+        assert current.version == old.version
+        return new
+
+    monkeypatch.setattr("services.model_catalog.fetch_catalog", fetch)
+    app = create_app(temporary_app_config)
+    with TestClient(app) as client:
+        provider(
             client,
-            "deepseek-default",
-            "deepseek-v4-pro",
-            extra_params={"api_base": "https://api.deepseek.com.example.invalid/v1"},
-        )["capacity"]
-        assert redirected["max_output_tokens"] is None
+            "route",
+            "OpenAI Compatible",
+            base="https://openrouter.ai:443/api/v1/",
+        )
+        provider(
+            client, "proxy", "OpenAI Compatible", base="https://private.invalid/v1"
+        )
+        provider(client, "native", "DeepSeek", base="https://api.deepseek.com")
+        for connection, preference in (("route", "deepseek"), ("proxy", "openrouter")):
+            response = client.put(
+                f"/model-providers/{connection}",
+                json={"catalog_provider_id": preference},
+            )
+            assert response.status_code == 200
+        proxy = model(client, "proxy", name)["capacity"]
+        assert (
+            not proxy["sources"] and proxy["fallback_context_window_tokens"] == 128_000
+        )
+        native = model(client, "native", name)
+        assert native["capacity"]["context_window_tokens"] == 205_000
+        redirected = client.put(
+            f"/model-selections/{native['id']}",
+            json={
+                "extra_params": {
+                    "api_base": "https://api.deepseek.com.example.invalid/v1"
+                }
+            },
+        ).json()
+        assert redirected["capacity"]["context_window_tokens"] is None
+
+        saved = model(client, "route", name, display_name="Reader")
+        assert saved["capacity"]["available_input_tokens"] == 108_000
+        with app.state.database.session_scope() as session:
+            selection = ModelSelectionService(
+                ModelSelectionRepository(session)
+            ).get_by_id(saved["id"])
+        assert isinstance(selection, ModelSelection)
+        policy = app.state.context_budget_policy
+        before = policy.resolve(selection)
+        assert before.request_output_limit == 9_000
+        assert client.post("/model-catalog/refresh").status_code == 200
+        updated = client.get(f"/model-selections/{saved['id']}").json()
+        assert updated["model_name"] == name and updated["display_name"] == "Reader"
+        assert updated["capacity"]["max_input_tokens"] is None
+        assert updated["capacity"]["available_input_tokens"] == 240_000
+        after = policy.resolve(selection)
+        assert (
+            after.available_input_tokens == 240_000
+            and after.request_output_limit == 12_000
+        )
+        assert before.available_input_tokens == 108_000
 
 
-def test_gemini_metadata_keeps_input_and_output_and_uses_documented_semantics(
+def test_gemini_discovery_takes_precedence_and_only_exact_ids_fill_missing_limits(
     temporary_app_config: Config,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requests: list[str] = []
+    capacity_catalog(
+        {
+            "google": {
+                "gemini-3-flash-preview": {
+                    "context": 740_000,
+                    "input": 700_000,
+                    "output": 52_000,
+                },
+                "gemini-4-carbon": {"context": 960_000, "output": 32_768},
+                "incomplete": {"context": 0, "input": 0, "output": 0},
+            }
+        }
+    ).write(temporary_app_config.model_catalog.cache_dir / "current.json")
 
     async def get(_http, url, *, headers):
         assert url.startswith(
@@ -363,8 +461,7 @@ def test_gemini_metadata_keeps_input_and_output_and_uses_documented_semantics(
         name = url.split("/")[-1]
         input_limit, output_limit = {
             "gemini-4-carbon": (1_048_576, 1_048_576),
-            "gemini-4-neon": (1_000_000, 63_000),
-            "undocumented": (600_000, 32_000),
+            "incomplete": (0, 0),
         }.get(name, (600_000, True))
         return httpx.Response(
             200,
@@ -383,43 +480,72 @@ def test_gemini_metadata_keeps_input_and_output_and_uses_documented_semantics(
         saved = model(
             client,
             "gemini",
-            "models/gemini-3-flash-preview",
+            "gemini-3-flash-preview",
             max_input_tokens_override=61_000,
         )
         capacity = saved["capacity"]
-        assert saved["context_window_tokens"] == 128_000
+        assert saved["context_window_tokens"] == 740_000
         assert saved["context_window_tokens_override"] is None
-        assert capacity["context_window_tokens"] is None
-        assert capacity["budget_semantics"] == "separate"
+        assert capacity["context_window_tokens"] == 740_000
+        assert capacity["budget_semantics"] == "shared"
         assert capacity["available_input_tokens"] == 51_000
-        assert capacity["max_output_tokens"] == 65_536
+        assert capacity["max_output_tokens"] == 52_000
         assert capacity["sources"]["max_output_tokens"]["kind"] == "catalog"
+        assert capacity["sources"]["max_input_tokens"]["kind"] == "override"
         url = f"/model-selections/{saved['id']}"
         reset = client.put(url, json={"max_input_tokens_override": None}).json()
         assert reset["capacity"]["max_input_tokens"] == 600_000
         assert reset["capacity"]["sources"]["max_input_tokens"]["kind"] == "provider"
         assert reset["capacity"]["available_input_tokens"] == 590_000
         assert len(requests) == 1
-        unknown = model(client, "gemini", "undocumented")["capacity"]
+        # The API path accepts models/, but the catalog requires the exact saved ID.
+        unknown = model(client, "gemini", "models/gemini-3-flash-preview")["capacity"]
         assert unknown["budget_semantics"] == "unknown"
         assert unknown["context_window_tokens"] is None
-        assert unknown["max_output_tokens"] == 32_000
+        assert unknown["max_output_tokens"] is None
         assert unknown["max_input_tokens"] == 600_000
         assert unknown["available_input_tokens"] == 98_000
         assert unknown["fallback_context_window_tokens"] == 128_000
-        carbon = model(client, "gemini", "models/gemini-4-carbon")["capacity"]
+        carbon = model(client, "gemini", "gemini-4-carbon")["capacity"]
         assert carbon["budget_semantics"] == "shared"
-        assert carbon["context_window_tokens"] == 1_048_576
-        assert carbon["max_output_tokens"] == 65_536
-        assert carbon["available_input_tokens"] == 1_018_576
+        assert carbon["context_window_tokens"] == 960_000
+        assert carbon["max_output_tokens"] == 1_048_576
+        assert carbon["available_input_tokens"] == 930_000
         assert carbon["sources"]["context_window_tokens"]["kind"] == "catalog"
         assert carbon["sources"]["max_input_tokens"]["kind"] == "provider"
-        assert carbon["sources"]["max_output_tokens"]["kind"] == "catalog"
-        neon = model(client, "gemini", "gemini-4-neon")["capacity"]
-        assert neon["budget_semantics"] == "shared"
-        assert neon["available_input_tokens"] == 990_000
-        assert neon["max_output_tokens"] == 63_000
-        assert neon["sources"]["max_output_tokens"]["kind"] == "provider"
+        assert carbon["sources"]["max_output_tokens"]["kind"] == "provider"
+        incomplete = model(client, "gemini", "incomplete")["capacity"]
+        assert incomplete["sources"] == {}
+        assert incomplete["fallback_context_window_tokens"] == 128_000
+
+
+@pytest.mark.parametrize("previous_semantics", ["separate", "shared"])
+def test_legacy_gemini_discovery_keeps_observations_without_alias_rules(
+    previous_semantics: Literal["separate", "shared"],
+) -> None:
+    service = ModelCapacityService(
+        ContextCompactionConfig(default_max_context_tokens=94_000),
+        snapshot=lambda: None,
+    )
+    selected = ModelSelection(
+        provider=ModelProvider(provider="Google", name="google"),
+        model_name="gemini-2.5-flash",
+    )
+    now = datetime.now(UTC)
+    selected.capacity_discovery = CapacityDiscovery(
+        fingerprint=service.fingerprint(selected),
+        checked_at=now,
+        observed_at=now,
+        available=True,
+        budget_semantics=previous_semantics,
+        limits=CapacityLimits(max_input_tokens=800_000, max_output_tokens=31_000),
+    )
+    capacity = service.resolve(selected)
+    assert capacity.limits.max_input_tokens == 800_000
+    assert capacity.limits.max_output_tokens == 31_000
+    assert capacity.budget_semantics == "unknown"
+    assert capacity.fallback_context_window_tokens == 94_000
+    assert capacity.input_budget(20_000, 10_000) == 64_000
 
 
 def test_anthropic_cache_survives_restart_expires_and_invalidates(
@@ -473,7 +599,14 @@ def test_anthropic_cache_survives_restart_expires_and_invalidates(
         a_url, b_url = f"/model-selections/{a['id']}", f"/model-selections/{b['id']}"
 
     with TestClient(create_app(config)) as client:
+        changed_catalog = client.put(
+            "/model-providers/a", json={"catalog_provider_id": "anthropic"}
+        )
+        assert changed_catalog.status_code == 200
         assert client.get(a_url).json()["capacity"] == a["capacity"]
+        renamed = client.put(a_url, json={"display_name": "Reader"}).json()
+        assert renamed["display_name"] == "Reader"
+        assert renamed["capacity"] == a["capacity"]
         assert len(client.get("/model-selections").json()) == 2
         changed_generation = client.put(
             b_url,
@@ -569,7 +702,10 @@ def test_model_selection_validates_output_after_capacity_discovery(
 ) -> None:
     app = create_app(temporary_app_config)
     now = datetime(2026, 12, 2, 8, tzinfo=UTC)
-    name = "claude-haiku-4-5"  # The official catalog has a 64,000-token output limit.
+    name = "claude-test-model"
+    capacity_catalog({"anthropic": {name: {"output": 64_000}}}).write(
+        temporary_app_config.model_catalog.cache_dir / "current.json"
+    )
     output_limit: int | None = 100_000
     requests: list[str] = []
     checked_out: set[int] = set()

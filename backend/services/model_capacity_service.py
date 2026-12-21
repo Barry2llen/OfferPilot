@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -18,144 +19,13 @@ from schemas.model_capacity import (
 )
 from schemas.model_provider import ModelConnection
 from schemas.model_selection import ModelSelection
+from services.catalog_snapshot import CatalogSnapshot
+from services.model_catalog import builtin_provider_id, bundled_snapshot
 from utils.model_connection import resolve_model_connection
 
 _FRESH_FOR = timedelta(hours=24)
 _STALE_FOR = timedelta(days=7)
 _DISCOVERY_TIMEOUT = 2.0
-_REVIEWED_AT = datetime(2026, 12, 2, tzinfo=UTC)
-
-
-@dataclass(frozen=True, slots=True)
-class _CatalogEntry:
-    limits: CapacityLimits
-    semantics: BudgetSemantics
-    reference: str
-    reviewed_at: datetime = _REVIEWED_AT
-
-
-# Each ID is scoped to the named native API and the generation method this app uses.
-_CATALOG = {
-    **{
-        ("openai", model_id): _CatalogEntry(
-            CapacityLimits(
-                context_window_tokens=1_050_000,
-                max_input_tokens=922_000,
-                max_output_tokens=128_000,
-            ),
-            "shared",
-            f"https://developers.openai.com/api/docs/models/{model_id}",
-        )
-        for model_id in ("gpt-6.2-astra", "gpt-6.2-sol")
-    },
-    **{
-        ("openai", model_id): _CatalogEntry(
-            CapacityLimits(context_window_tokens=1_050_000, max_output_tokens=128_000),
-            "shared",
-            f"https://developers.openai.com/api/docs/models/{model_id}",
-        )
-        for model_id in (
-            "gpt-6.1-terra",
-            "gpt-6.1-sol",
-            "gpt-6-astra",
-            "gpt-6-sol",
-            "gpt-6-luna",
-        )
-    },
-    **{
-        ("openai", model_id): _CatalogEntry(
-            CapacityLimits(context_window_tokens=128_000, max_output_tokens=16_384),
-            "shared",
-            "https://developers.openai.com/api/docs/models/gpt-4o",
-        )
-        for model_id in ("gpt-4o-2024-08-06", "gpt-4o-2024-11-20")
-    },
-    ("openai", "gpt-4o-mini-2024-07-18"): _CatalogEntry(
-        CapacityLimits(context_window_tokens=128_000, max_output_tokens=16_384),
-        "shared",
-        "https://developers.openai.com/api/docs/models/gpt-4o-mini",
-    ),
-    ("openai", "gpt-4.1-mini-2025-04-14"): _CatalogEntry(
-        CapacityLimits(context_window_tokens=1_047_576, max_output_tokens=32_768),
-        "shared",
-        "https://developers.openai.com/api/docs/models/gpt-4.1-mini",
-    ),
-    **{
-        ("anthropic", model_id): _CatalogEntry(
-            CapacityLimits(context_window_tokens=1_000_000, max_output_tokens=128_000),
-            "shared",
-            f"https://platform.claude.com/docs/en/models/{model_id.removeprefix('claude-')}/overview",
-        )
-        for model_id in (
-            "claude-fable-5-2",
-            "claude-mythos-5-2",
-            "claude-opus-5-5",
-            "claude-sonnet-5-5",
-            "claude-haiku-5-5",
-        )
-    },
-    ("anthropic", "claude-haiku-4-5-20251001"): _CatalogEntry(
-        CapacityLimits(context_window_tokens=200_000, max_output_tokens=64_000),
-        "shared",
-        "https://platform.claude.com/docs/en/models/haiku-4-5/overview",
-    ),
-    # The Google GenAI GenerateContent path uses the regular single-call limit.
-    **{
-        ("gemini", model_id): _CatalogEntry(
-            CapacityLimits(context_window_tokens=1_048_576, max_output_tokens=65_536),
-            "shared",
-            f"https://aistudio.google.com/docs/models/{model_id}",
-        )
-        for model_id in (
-            "gemini-4-carbon",
-            "gemini-4-neon",
-            "gemini-4-hydrogen",
-            "gemini-4-argon",
-        )
-    },
-    **{
-        ("gemini", model_id): _CatalogEntry(
-            CapacityLimits(max_input_tokens=1_048_576, max_output_tokens=65_536),
-            "separate",
-            f"https://aistudio.google.com/docs/models/{model_id}",
-        )
-        for model_id in (
-            "gemini-3-flash-preview",
-            "gemini-3.1-flash-lite",
-            "gemini-3.1-pro-preview",
-            "gemini-3.5-flash-lite",
-            "gemini-3.8-flash",
-        )
-    },
-    **{
-        ("deepseek", model_id): _CatalogEntry(
-            CapacityLimits(context_window_tokens=1_048_576, max_output_tokens=393_216),
-            "shared",
-            "https://api-docs.deepseek.com/api/list-models/",
-        )
-        for model_id in ("deepseek-flash", "deepseek-v4-pro")
-    },
-}
-_ALIASES = {
-    ("openai", "gpt-4o"): "gpt-4o-2024-08-06",
-    ("openai", "gpt-4o-mini"): "gpt-4o-mini-2024-07-18",
-    ("openai", "gpt-4.1-mini"): "gpt-4.1-mini-2025-04-14",
-    ("anthropic", "claude-haiku-4-5"): "claude-haiku-4-5-20251001",
-    # The Gemini model guide documents this legacy routing alias.
-    ("gemini", "gemini-2.5-flash"): "gemini-3.5-flash-lite",
-    ("gemini", "gemini-2.5-pro"): "gemini-3.8-flash",
-    # Models & Pricing confirms these retired IDs still route to DeepSeek Flash.
-    ("deepseek", "deepseek-v4-flash"): "deepseek-flash",
-    ("deepseek", "deepseek-v4-flash-vision-exp"): "deepseek-flash",
-}
-
-
-def _catalog_entry(api: str | None, model: str) -> _CatalogEntry | None:
-    if api is None:
-        return None
-    if api == "gemini":
-        model = model.removeprefix("models/")
-    return _CATALOG.get((api, _ALIASES.get((api, model), model)))
 
 
 def _valid_tokens(value: Any) -> int | None:
@@ -215,8 +85,29 @@ class ResolvedModelCapacity:
 
 
 class ModelCapacityService:
-    def __init__(self, config: ContextCompactionConfig) -> None:
+    def __init__(
+        self,
+        config: ContextCompactionConfig,
+        *,
+        snapshot: Callable[[], CatalogSnapshot | None] = bundled_snapshot,
+    ) -> None:
         self.config = config
+        self._snapshot = snapshot
+
+    def _catalog_limits(
+        self, selection: ModelSelection, connection: ModelConnection
+    ) -> tuple[CapacityLimits | None, datetime | None]:
+        provider = builtin_provider_id(selection.provider.provider, connection)
+        if provider is None or (snapshot := self._snapshot()) is None:
+            return None, None
+        model = snapshot.find_model(provider, selection.model_name)
+        if model is None:
+            return None, None
+        return CapacityLimits(
+            context_window_tokens=_valid_tokens(model.context),
+            max_input_tokens=_valid_tokens(model.input_limit),
+            max_output_tokens=_valid_tokens(model.output_limit),
+        ), snapshot.fetched_at
 
     @staticmethod
     def fingerprint(
@@ -245,6 +136,10 @@ class ModelCapacityService:
         if cached is None:
             return None
         connection = connection or resolve_model_connection(selection)
+        # Earlier Gemini lookups stored budget semantics inferred from model
+        # aliases. Keep the observed limits, but resolve the window afresh.
+        if connection.official_api == "gemini" and cached.budget_semantics != "unknown":
+            cached = cached.model_copy(update={"budget_semantics": "unknown"})
         fingerprint = cls.fingerprint(selection, connection)
         if cached.fingerprint == fingerprint:
             return cached
@@ -265,23 +160,11 @@ class ModelCapacityService:
         now = _utc_now()
         observed = cached.observed_at if cached else None
         cached_limits = cached if observed and now - observed <= _STALE_FOR else None
-        catalog = _catalog_entry(connection.official_api, selection.model_name)
-        # Gemini 4 discovery may report the long-decode limit. Use the regular
-        # output limit whenever the metadata exceeds what this adapter supports.
-        max_gemini_output = (
-            catalog.limits.max_output_tokens
-            if connection.official_api == "gemini"
-            and catalog
-            and catalog.semantics == "shared"
-            else None
-        )
+        catalog, fetched_at = self._catalog_limits(selection, connection)
         sources: dict[str, CapacitySource] = {}
 
         def provider_source(key: str) -> None:
             sources[key] = CapacitySource(kind="provider", updated_at=observed)
-
-        def catalog_source(key: str, entry: _CatalogEntry) -> None:
-            sources[key] = CapacitySource(kind="catalog", updated_at=entry.reviewed_at)
 
         override_fields = {
             "context_window_tokens": selection.context_window_tokens_override,
@@ -301,16 +184,11 @@ class ModelCapacityService:
             elif (
                 cached_limits
                 and (value := getattr(cached_limits.limits, field)) is not None
-                and not (
-                    field == "max_output_tokens"
-                    and max_gemini_output is not None
-                    and value > max_gemini_output
-                )
             ):
                 provider_source(field)
                 resolved[field] = value
-            elif catalog and (value := getattr(catalog.limits, field)) is not None:
-                catalog_source(field, catalog)
+            elif catalog and (value := getattr(catalog, field)) is not None:
+                sources[field] = CapacitySource(kind="catalog", updated_at=fetched_at)
                 resolved[field] = value
 
         limits = CapacityLimits(**resolved)
@@ -318,9 +196,6 @@ class ModelCapacityService:
         if cached_limits and cached_limits.budget_semantics != "unknown":
             semantics = cached_limits.budget_semantics
             provider_source("budget_semantics")
-        elif catalog:
-            semantics = catalog.semantics
-            catalog_source("budget_semantics", catalog)
         elif limits.context_window_tokens is not None:
             semantics = "shared"
             sources["budget_semantics"] = sources["context_window_tokens"]
@@ -443,10 +318,10 @@ async def _fetch_capacity(
     methods = payload.get("supportedGenerationMethods")
     if isinstance(methods, list) and "generateContent" not in methods:
         return CapacityLimits(), "unknown"
-    name = payload.get("name")
-    documented = _catalog_entry("gemini", name) if isinstance(name, str) else None
-    documented = documented or _catalog_entry("gemini", model)
     return CapacityLimits(
         max_input_tokens=_valid_tokens(payload.get("inputTokenLimit")),
         max_output_tokens=_valid_tokens(payload.get("outputTokenLimit")),
-    ), documented.semantics if documented else "unknown"
+    ), "unknown"
+
+
+__all__ = ["ModelCapacityService", "ResolvedModelCapacity"]

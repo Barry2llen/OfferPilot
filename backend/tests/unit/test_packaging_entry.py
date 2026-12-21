@@ -21,7 +21,7 @@ def test_self_check_does_not_start_server_or_create_runtime(monkeypatch, tmp_pat
     assert not runtime.exists()
 
 
-@pytest.mark.parametrize("failure", [None, "pdf", "docx", "ocr"])
+@pytest.mark.parametrize("failure", [None, "pdf", "docx", "ocr", "catalog"])
 def test_self_check_reports_results_and_failure_exit(monkeypatch, capsys, failure):
     called = []
 
@@ -33,12 +33,12 @@ def test_self_check_reports_results_and_failure_exit(monkeypatch, capsys, failur
 
         return run
 
-    for name in ["pdf", "docx", "ocr"]:
+    for name in ["pdf", "docx", "ocr", "catalog"]:
         monkeypatch.setattr(packaging_self_check, f"check_{name}", check(name))
     assert packaging_self_check.run_self_check() == (1 if failure else 0)
     result = json.loads(capsys.readouterr().out)
     assert result["ok"] is (failure is None)
-    assert called == ["pdf", "docx", "ocr"]
+    assert called == ["pdf", "docx", "ocr", "catalog"]
     if failure:
         assert result["checks"][failure] == {
             "ok": False,

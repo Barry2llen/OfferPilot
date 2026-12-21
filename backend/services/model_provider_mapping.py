@@ -27,6 +27,7 @@ def model_provider_from_orm(provider: ModelProviderORM) -> ModelProvider:
         name=provider.name,
         base_url=provider.base_url,
         api_key=provider.api_key,
+        catalog_provider_id=provider.catalog_provider_id,
     )
 
 

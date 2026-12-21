@@ -43,12 +43,24 @@ def _upgrade_compaction_settings(connection: Any) -> None:
             )
 
 
+def _upgrade_model_provider(connection: Any) -> None:
+    columns = inspect(connection).get_columns("tb_model_provider")
+    if not any(column["name"] == "catalog_provider_id" for column in columns):
+        guard = "IF NOT EXISTS " if connection.dialect.name == "postgresql" else ""
+        connection.execute(
+            text(
+                f"ALTER TABLE tb_model_provider ADD COLUMN {guard}catalog_provider_id VARCHAR(64)"
+            )
+        )
+
+
 def _upgrade_model_selection(connection: Any) -> None:
     columns = {
         column["name"]
         for column in inspect(connection).get_columns("tb_model_selection")
     }
     for name, sql_type in (
+        ("display_name", "VARCHAR(255)"),
         ("api_mode", "VARCHAR(32)"),
         ("thinking", "JSON"),
         ("extra_params", "JSON"),
@@ -177,6 +189,7 @@ class DatabaseManager:
     def initialize_tables(self, sql_path: str = "sql/tables.sql") -> None:
         with self.get_engine().begin() as connection:
             Base.metadata.create_all(connection)
+            _upgrade_model_provider(connection)
             _upgrade_model_selection(connection)
             _upgrade_compaction_settings(connection)
         logger.info(
@@ -269,6 +282,7 @@ class AsyncDatabaseManager:
     async def initialize_tables(self, sql_path: str = "sql/tables.sql") -> None:
         async with self.get_engine().begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
+            await connection.run_sync(_upgrade_model_provider)
             await connection.run_sync(_upgrade_model_selection)
             await connection.run_sync(_upgrade_compaction_settings)
         logger.info(

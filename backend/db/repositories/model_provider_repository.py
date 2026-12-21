@@ -51,6 +51,7 @@ class ModelProviderRepository:
         orm_provider.provider = provider.provider
         orm_provider.base_url = provider.base_url
         orm_provider.api_key = provider.api_key
+        orm_provider.catalog_provider_id = provider.catalog_provider_id
         self._session.flush()
         return orm_provider
 

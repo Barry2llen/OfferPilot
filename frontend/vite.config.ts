@@ -9,6 +9,7 @@ const apiPaths = [
   "/analysis",
   "/job-descriptions",
   "/model-providers",
+  "/model-catalog",
   "/model-selections",
   "/resumes",
   "/health",

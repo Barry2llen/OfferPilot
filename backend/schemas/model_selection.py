@@ -1,7 +1,14 @@
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 from .model_capacity import (
     CapacityDiscovery,
@@ -223,7 +230,24 @@ def google_extra_params(extra: dict[str, Any]) -> dict[str, Any]:
     return {name: getattr(validated, name) for name in validated.model_fields_set}
 
 
-class ModelSelection(ModelCapacityOverrides):
+class _ModelSelectionFields(ModelCapacityOverrides):
+    display_name: str | None = Field(
+        default=None,
+        max_length=255,
+        description=(
+            "Optional UI label. The UI falls back to the model ID when unset. "
+            "On update, omit to preserve the label or send null or blank text to clear it."
+        ),
+        examples=["Writing assistant", None],
+    )
+
+    @field_validator("display_name")
+    @classmethod
+    def normalize_display_name(cls, value: str | None) -> str | None:
+        return (value or "").strip() or None
+
+
+class ModelSelection(_ModelSelectionFields):
     _prepared_connection: ModelConnection | None = PrivateAttr(default=None)
 
     id: int | None = None
@@ -245,13 +269,14 @@ class ModelSelection(ModelCapacityOverrides):
         return self
 
 
-class ModelSelectionCreate(ModelCapacityOverrides):
+class ModelSelectionCreate(_ModelSelectionFields):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
                 {
                     "provider_name": "default-openai",
                     "model_name": "gpt-4o-mini",
+                    "display_name": "Writing assistant",
                     "supports_image_input": True,
                 }
             ]
@@ -263,7 +288,7 @@ class ModelSelectionCreate(ModelCapacityOverrides):
         examples=["default-openai"],
     )
     model_name: str = Field(
-        description="Model name.",
+        description="Exact model ID sent to the provider, including any gateway prefix.",
         examples=["gpt-4o-mini"],
     )
     supports_image_input: bool = Field(
@@ -285,13 +310,14 @@ class ModelSelectionCreate(ModelCapacityOverrides):
     )
 
 
-class ModelSelectionUpdate(ModelCapacityOverrides):
+class ModelSelectionUpdate(_ModelSelectionFields):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
                 {
                     "provider_name": "compatible-main",
                     "model_name": "custom-model",
+                    "display_name": "Writing assistant",
                     "supports_image_input": False,
                 }
             ]
@@ -305,7 +331,7 @@ class ModelSelectionUpdate(ModelCapacityOverrides):
     )
     model_name: str | None = Field(
         default=None,
-        description="New model name. The current value is kept when omitted.",
+        description="New model ID sent to the provider. The current ID is kept when omitted.",
         examples=["custom-model"],
     )
     supports_image_input: bool | None = Field(
@@ -330,7 +356,7 @@ class ModelSelectionUpdate(ModelCapacityOverrides):
     )
 
 
-class ModelSelectionResponse(ModelCapacityOverrides):
+class ModelSelectionResponse(_ModelSelectionFields):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -340,9 +366,11 @@ class ModelSelectionResponse(ModelCapacityOverrides):
                         "provider": "OpenAI",
                         "name": "default-openai",
                         "base_url": None,
+                        "builtin_provider_id": "openai",
                         "has_api_key": True,
                     },
                     "model_name": "gpt-4o-mini",
+                    "display_name": "Writing assistant",
                     "supports_image_input": True,
                     "context_window_tokens": 128000,
                     "context_window_tokens_override": None,
@@ -352,12 +380,17 @@ class ModelSelectionResponse(ModelCapacityOverrides):
                         "max_input_tokens": None,
                         "max_output_tokens": 16384,
                         "budget_semantics": "shared",
-                        "sources": {"context_window_tokens": {"kind": "catalog"}},
+                        "sources": {
+                            "context_window_tokens": {"kind": "catalog"},
+                            "max_output_tokens": {"kind": "catalog"},
+                            "budget_semantics": {"kind": "catalog"},
+                        },
                         "discovery_status": "unsupported",
                         "last_checked_at": None,
                         "uses_stale_cache": False,
                         "fallback_context_window_tokens": None,
                         "available_input_tokens": 98000,
+                        "trigger_input_tokens": 83300,
                         "budget_error": None,
                     },
                 }
@@ -369,7 +402,9 @@ class ModelSelectionResponse(ModelCapacityOverrides):
     provider: ModelProviderResponse = Field(
         description="Expanded model provider configuration summary."
     )
-    model_name: str = Field(description="Model name.", examples=["gpt-4o-mini"])
+    model_name: str = Field(
+        description="Exact model ID sent to the provider.", examples=["gpt-4o-mini"]
+    )
     supports_image_input: bool = Field(
         description="Whether this model supports image input.",
         examples=[True],
@@ -380,7 +415,11 @@ class ModelSelectionResponse(ModelCapacityOverrides):
         deprecated=True,
     )
     capacity: ModelCapacityResponse = Field(
-        description="Resolved capacity and Supervisor budget."
+        description=(
+            "Resolved capacity and Supervisor budget. Missing limits can come from "
+            "Models.dev for an exact built-in endpoint and model ID match. Custom "
+            "gateway search preferences and display names do not affect capacity."
+        )
     )
     api_mode: Literal["auto", "responses", "chat_completions"] = Field(
         default="auto", description="OpenAI API protocol."

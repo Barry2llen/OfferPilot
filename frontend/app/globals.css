@@ -243,6 +243,7 @@ select { max-width: 100%; }
 .composer-hint { margin-top: 8px; text-align: center; font-size: 12px; color: var(--muted); }
 .run-panel { width: 100%; max-width: 816px; margin: 0 auto; flex-shrink: 0; }
 .op-modal { border: 0; background: transparent; color: var(--ink); padding: 16px; width: min(560px, 100%); max-width: 100%; max-height: var(--app-height, 100dvh); overflow: visible; margin: auto; }
+.op-modal-wide { width: min(744px, 100%); }
 .op-modal::backdrop { background: rgb(0 0 0 / .35); animation: overlay-in 220ms ease both; }
 .op-modal[open] .modal-surface { animation: modal-in 220ms ease both; }
 .op-modal[data-closing="true"] .modal-surface { animation: modal-out 220ms ease both; }

@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from os import getenv
 from urllib.parse import urlsplit
 
@@ -8,7 +9,11 @@ from google.genai.types import HttpOptions
 from langchain_core.utils._gateway import _resolve_gateway_config
 from pydantic import SecretStr
 
-from schemas.model_provider import OPENAI_COMPATIBLE_PROVIDERS, ModelConnection
+from schemas.model_provider import (
+    OPENAI_COMPATIBLE_PROVIDERS,
+    ModelConnection,
+    ModelProvider,
+)
 from schemas.model_selection import ModelSelection
 
 OPENAI_PROVIDERS = {"openai", *OPENAI_COMPATIBLE_PROVIDERS}
@@ -34,12 +39,20 @@ def _is_official(url: str | None, host: str, path: str = "") -> bool:
 
 
 def resolve_model_connection(selection: ModelSelection) -> ModelConnection:
+    return resolve_provider_connection(
+        selection.provider, extra_params=selection.extra_params
+    )
+
+
+def resolve_provider_connection(
+    config: ModelProvider, *, extra_params: Mapping[str, object] | None = None
+) -> ModelConnection:
     # Match the generation adapters' environment precedence before taking a snapshot.
     load_dotenv(override=True)
-    provider = selection.provider.provider.lower()
-    base = selection.provider.base_url
-    key = selection.provider.api_key
-    extra = selection.extra_params
+    provider = config.provider.lower()
+    base = config.base_url
+    key = config.api_key
+    extra = extra_params or {}
 
     if provider in OPENAI_PROVIDERS:
         configured_base = _first_string(

@@ -67,6 +67,15 @@ The three subprojects keep their dependencies and commands independent:
   Adjust or remove the linked selections before switching provider types.
   OpenAI-compatible extension fields such as `top_k` can be entered directly in
   the advanced JSON object and are forwarded in the provider's request body.
+- Offline model search in **Settings → Model configuration** uses the
+  [Models.dev catalog](https://models.dev/). Choose a provider preset, edit
+  the connection, then select a model from its **Model ID** dropdown or
+  enter an exact ID. The dropdown and expanded search results show the newest
+  releases first. Expand the field to compare capabilities and reference
+  prices. An optional **Display name**
+  appears in model pickers and is searchable alongside the ID. The
+  [catalog guide](backend/docs/model-catalog.md) covers regional endpoints,
+  reference capabilities, custom gateways and offline updates.
 - AI conversations: `/ai/chat` for synchronous responses and
   `/ai/chat/stream` for SSE streaming, with text, image, PDF, DOCX, and common
   text-file attachments.
@@ -237,6 +246,12 @@ Backend configuration is documented in `backend/config.example.yaml`:
 - `chat_file_upload_dir`: defaults to `./data/chat_files` for AI
   attachments and the file library.
 - `cors`: cross-origin requests are allowed by default for local development.
+- `model_catalog.auto_update` defaults to `true`. The backend checks Models.dev
+  in the background every 24 hours. Set it to `false` to use manual updates
+  only. Use **Settings → Advanced → Update catalog** for a manual check.
+  `model_catalog.cache_dir` defaults to `./data/model-catalog`. A failed
+  download or invalid snapshot leaves the last working catalog available.
+  Valid catalog settings survive fallback for unrelated configuration errors.
 - `exa_api_key`: omit it or set it to `null` to use Exa MCP. Startup and
   ordinary chat do not contact Exa. The first web search or URL read discovers
   the remote tools. If a request fails, the next call can reconnect without
@@ -258,7 +273,10 @@ Backend configuration is documented in `backend/config.example.yaml`:
   mobile) and choose **Compact now**, or send `/compact` alone. The operation
   preserves the original history, draft attachments and completed work.
   Model Settings shows shared and independent limits, their sources, and the
-  effective budget for each connection and model. The backend adds the nullable
+  effective budget for each connection and model. On built-in endpoints,
+  the active Models.dev snapshot fills missing limits by exact model ID after
+  manual settings, YAML windows and provider discovery. Custom gateway catalog
+  preferences only affect search. The backend adds the nullable
   override and discovery columns to existing SQLite and PostgreSQL databases at startup.
   [Supervisor context compaction](backend/docs/context-compaction.md)
 
@@ -304,8 +322,18 @@ The Electron GUI starts visibly; hidden startup is reserved for background helpe
 
 - `/resumes`: resume upload/parsing, list, detail, replacement, deletion,
   and preview.
-- `/model-providers`: model-provider configuration CRUD.
-- `/model-selections`: model-selection configuration CRUD.
+- `GET /model-catalog` reads local presets and models. Optionally filter by
+  `provider_id`. Unknown IDs return HTTP 422 with a validation error array.
+  `POST /model-catalog/refresh` checks Models.dev on demand and returns
+  HTTP 503 if proxy setup or the update fails.
+- `/model-providers` manages connections and an optional `catalog_provider_id`
+  for each connection. Existing databases gain this nullable column at startup.
+  The read-only `builtin_provider_id` identifies the preset matching the
+  effective route. A custom gateway returns `null` even with a saved catalog.
+- `/model-selections` keeps the provider model ID in `model_name`. An optional
+  `display_name` is stored with the selection. Omit it on update to keep the
+  label or pass `null` to clear it. Existing databases gain the nullable
+  column at startup.
 - `/ai/chat`: synchronous AI conversation.
 - `/ai/chat/stream`: streaming AI conversation over SSE.
 - `/ai/files`: chat-attachment library list, detail, and original-file

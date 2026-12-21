@@ -10,7 +10,7 @@ from langchain_core.tools import BaseTool
 from ruamel.yaml import YAML
 
 from db.engine import AsyncDatabaseManager, DatabaseManager
-from schemas.config import Config, SQLiteDatabaseConfig
+from schemas.config import Config, ModelCatalogConfig, SQLiteDatabaseConfig
 
 load_dotenv(Path.cwd() / ".env", override=False)
 
@@ -76,6 +76,9 @@ def temporary_app_config(
     )
     return Config(
         database=temporary_sqlite_config,
+        model_catalog=ModelCatalogConfig(
+            auto_update=False, cache_dir=temporary_resume_upload_dir.parent / "catalog"
+        ),
         resume_upload_dir=str(temporary_resume_upload_dir),
         chat_file_upload_dir=str(temporary_chat_file_upload_dir),
     )

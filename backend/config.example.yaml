@@ -11,9 +11,16 @@ chat_file_upload_dir: "./data/chat_files"
 
 graph_recursion_limit: 100
 
+# Local presets and capacity lookup work offline. Disable checks for manual updates.
+# A valid model_catalog section survives fallback for unrelated validation errors.
+model_catalog:
+  auto_update: true
+  cache_dir: "./data/model-catalog"
+
 context_compaction:
   enabled: true
-  # Shared-window fallback when the model or its budget semantics are unknown.
+  # Missing limits use the actual built-in endpoint and exact ID in Models.dev.
+  # This shared window applies when no usable window or separate budget is known.
   default_max_context_tokens: 128000
   # Reserve used for input budgeting. An unknown model keeps its generation default.
   # Model Settings checks explicit output limits after resolving provider capacity.
@@ -27,6 +34,7 @@ context_compaction:
   tool_result_max_characters: 6000
   compact_historical_attachments: true
   # Legacy shared windows by "connection:model", "provider:model", or "model".
+  # Use the provider's model ID here. Display names are only used in the UI.
   # Per-model overrides in Model Settings take precedence.
   model_context_windows: {}
 

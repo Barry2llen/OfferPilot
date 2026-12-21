@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/app/components/ui/toast";
+import { modelCatalogApi } from "@/app/lib/api/model-catalog";
 import { modelProvidersApi } from "@/app/lib/api/model-providers";
 import { modelSelectionsApi } from "@/app/lib/api/model-selections";
 import type { ModelSelectionResponse } from "@/app/lib/api/types";
@@ -12,6 +13,38 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+});
+
+it("shows the saved model ID and display name under the provider chosen in the drawer", async () => {
+  await i18n.changeLanguage("zh-CN");
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true,
+    value(this: HTMLDialogElement) { this.open = true; },
+  });
+  const first = { provider: "OpenAI", name: "First", base_url: null, has_api_key: true };
+  const target = { ...first, name: "Target" };
+  const saved = {
+    id: 3, provider: target, model_name: "Team/Chat:Free", display_name: "写作助手",
+    supports_image_input: false, context_window_tokens: 128_000,
+  };
+  vi.spyOn(modelCatalogApi, "read").mockRejectedValue(new Error("offline"));
+  vi.spyOn(modelProvidersApi, "list").mockResolvedValue([first, target]);
+  vi.spyOn(modelSelectionsApi, "list").mockResolvedValueOnce([]).mockResolvedValue([saved]);
+  const create = vi.spyOn(modelSelectionsApi, "create").mockResolvedValue(saved);
+  render(<ToastProvider><ProvidersPage /></ToastProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "添加模型" }));
+  fireEvent.click(screen.getByRole("combobox", { name: "模型供应商" }));
+  fireEvent.click(screen.getByRole("option", { name: /Target/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: "模型 ID" }), { target: { value: saved.model_name } });
+  fireEvent.change(screen.getByRole("textbox", { name: "显示名称" }), { target: { value: saved.display_name } });
+  fireEvent.click(screen.getByRole("button", { name: "创建" }));
+  expect(await screen.findByText(saved.display_name)).toBeTruthy();
+  expect(screen.getByText(saved.model_name)).toBeTruthy();
+  expect(screen.getByText("模型 ID", { selector: ".model-table-head span" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Target/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({
+    provider_name: target.name, display_name: saved.display_name, model_name: saved.model_name,
+  }));
 });
 
 it("keeps unsaved model changes when a capacity refresh succeeds but list reload fails", async () => {
@@ -51,6 +84,7 @@ it("keeps unsaved model changes when a capacity refresh succeeds but list reload
 
   render(<ToastProvider><ProvidersPage /></ToastProvider>);
   fireEvent.click(await screen.findByRole("button", { name: i18n.t("common.edit") }));
+  expect(screen.queryByRole("button", { name: i18n.t("catalog.refresh") })).toBeNull();
   const editor = screen.getByRole<HTMLDialogElement>("dialog", { name: i18n.t("settings.editSelection") });
   const fields = within(editor);
   fireEvent.click(fields.getByText(i18n.t("settings.capacityOverrides")));

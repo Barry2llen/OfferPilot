@@ -45,7 +45,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--self-check",
         action="store_true",
-        help="Check PDF/DOCX rendering and OCR models offline, then exit.",
+        help="Check PDF/DOCX rendering, OCR models and model catalog offline, then exit.",
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)

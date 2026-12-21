@@ -6,13 +6,15 @@ CREATE TABLE IF NOT EXISTS tb_model_provider (
         provider IN ('openai', 'anthropic', 'google', 'deepseek', 'openai compatible')
     ),
     base_url VARCHAR(255),
-    api_key VARCHAR(255)
+    api_key VARCHAR(255),
+    catalog_provider_id VARCHAR(64)
 );
 
 CREATE TABLE IF NOT EXISTS tb_model_selection (
     id INTEGER PRIMARY KEY,
     provider_name VARCHAR(255) NOT NULL,
     model_name VARCHAR(255) NOT NULL,
+    display_name VARCHAR(255),
     supports_image_input BOOLEAN NOT NULL DEFAULT FALSE,
     api_mode VARCHAR(32),
     thinking JSON,
