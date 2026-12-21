@@ -50,7 +50,7 @@
 
 自定义中转站即使只有一个同名候选，也要点「确认关联」并保存才会使用目录信息。ID 不同可点「关联目录模型」，搜索供应商、名称或 ID。例如将 `Team/Chat:pilot` 关联到 OpenAI 的 `gpt-4.1-mini`，请求仍发送 `Team/Chat:pilot`。可更换或解除关联。目录条目暂时缺失时保留引用，继续使用可用字段。
 
-探测前，后端按已保存的连接和环境变量解析原始地址。高级参数把请求指向其他地址、连接只由环境变量指向自定义网关或使用 Vertex AI 时，跳过不适用的发现接口。即使高级参数改回官方地址，也不会向该地址发起探测。普通聊天和模型详情读取本地数据。在线列表最多获取 32 页、5,000 个 ID、8 MiB 数据，总时限 8 秒。分页中断时保留已取到的结果。
+在线列表始终查询已保存的连接。自动模式按当前高级参数和模型 ID 决定使用哪个协议的元数据。保存或刷新时，如果高级参数将请求指向其他地址，后端会跳过该次探测。仅由环境变量指向自定义网关的连接和 Vertex AI 会跳过发现，即使高级参数将地址改回官方也一样。普通聊天和模型详情读取本地数据。在线列表最多获取 32 页、5,000 个 ID、8 MiB 数据，总时限 8 秒。分页中断时保留已取到的结果。
 
 ## 能力与价格
 
@@ -70,7 +70,7 @@
 
 例如，窗口为 64,000，预留输出 20,000，安全余量 10,000，且没有更低的独立输入上限时，可用输入为 34,000。最大输出覆盖限制单次允许的输出长度。模型设置、切换提示和主对话共用可用输入预算。
 
-保存时可复用两分钟内同一连接、协议和原始 ID 的列表信息。「刷新容量」强制查询供应商，也更新输入能力。单模型查询时限为两秒。已保存的结果在 24 小时内有效，刷新失败或字段缺失时每个旧值最多保留到该字段上次获取后的第七天。切换协议时保留手动值和已确认的关联，重新识别供应商信息。
+保存时可复用两分钟内同一连接、协议和原始 ID 的列表信息。「刷新容量」强制查询供应商，也更新输入能力。单模型查询最多读取 8 MiB 数据，时限为两秒。已保存的结果在 24 小时内有效，刷新失败或字段缺失时每个旧值最多保留到该字段上次获取后的第七天。若本次只返回 ID，状态为 `id_only`，仍可使用匹配的旧字段。切换协议时保留手动值和已确认的关联，重新识别供应商信息。
 
 自动或手动更新目录后，下次查询模型、准备聊天或摘要请求时会使用新快照。更新不会改写模型配置、图片开关或供应商探测记录。若新上限低于已设置的输出长度，需在模型设置里调整输出参数。
 
@@ -99,7 +99,7 @@ model_catalog:
 - SQLite 和 PostgreSQL 在启动时为 `tb_model_provider` 补上可空的 `catalog_provider_id`。已有连接默认留空。对 `PUT /model-providers/{provider_name}` 发送 `{"catalog_provider_id":"alibaba-cn"}` 保存偏好，发送 `{"catalog_provider_id":null}` 清除。省略该字段保留原值。未选择目录时响应省略此字段，旧客户端可以继续使用。单独切换目录保留容量缓存。
 - 启动时也会为 `tb_model_selection` 添加可空的 `display_name` 列。创建模型可发送 `{"provider_name":"gateway","model_name":"Team/Chat:pilot","display_name":"简历助手"}`。显示名称最多 255 个字符，保存时去除首尾空白。`PUT /model-selections/{selection_id}` 省略该字段时保留原值，发送 `null` 或空白字符串可清除。模型唯一性、容量匹配和实际请求仍使用连接与原始模型 ID。
 
-- `POST /model-providers/discover?provider_name=team&api_mode=auto` 返回 `models` 和 `status`。列表状态为 `complete`、`partial`、`unsupported` 或 `unavailable`。连接不存在时返回 404。即使连接不支持发现，协议无效或与供应商不兼容时仍返回 422。
+- `POST /model-providers/discover?provider_name=team&api_mode=auto` 返回 `models` 和 `status`。可选请求体 `{"extra_params":{"reasoning":{"summary":"auto"}}}` 提供自动模式的协议判定参数。列表状态为 `complete`、`partial`、`unsupported` 或 `unavailable`。连接不存在时返回 404。即使连接不支持发现，协议无效或与供应商不兼容时仍返回 422。
 - 在 SQLite 和 PostgreSQL 的 `tb_model_selection` 表新增可空的 `catalog_model` 和 `max_output_tokens_override`。更新同一连接与 ID 时省略字段保留原值，传 `null` 清除。更换连接或模型 ID 后清除未重新提供的关联和覆盖值。现有唯一约束不变。
 - 对 `PUT /model-selections/{selection_id}` 提交下方示例即可关联参考模型并设置最大输出。响应的 `metadata` 包含图片、音频、视频、推理、工具和价格，`metadata.sources` 标明各项来源。容量与预算仍在 `capacity`，供应商仅提供 ID 时 `discovery_status` 可为 `id_only`。
 

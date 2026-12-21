@@ -127,6 +127,19 @@ class DiscoveryEndpoint:
             return ""
         raise ValueError("Invalid model cursor")
 
+    async def _read_json(
+        self, client: httpx.AsyncClient, url: str, remaining: int
+    ) -> tuple[object, int]:
+        async with client.stream("GET", url, headers=self.headers) as response:
+            response.raise_for_status()
+            data = bytearray()
+            async for chunk in response.aiter_bytes():
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise ValueError("Model metadata response too large")
+                data.extend(chunk)
+        return json.loads(data), remaining
+
     async def _pages(
         self,
         client: httpx.AsyncClient,
@@ -141,15 +154,7 @@ class DiscoveryEndpoint:
                 raise ValueError("Invalid model pagination")
             seen.add(query)
             url = self.url + (f"?{query}" if query else "")
-            async with client.stream("GET", url, headers=self.headers) as response:
-                response.raise_for_status()
-                data = bytearray()
-                async for chunk in response.aiter_bytes():
-                    remaining -= len(chunk)
-                    if remaining < 0:
-                        raise ValueError("Model list too large")
-                    data.extend(chunk)
-            page = json.loads(data)
+            page, remaining = await self._read_json(client, url, remaining)
             key = "models" if self.kind == "google" else "data"
             if not isinstance(page, dict) or not isinstance(page.get(key), list):
                 raise ValueError("Invalid model list")
@@ -209,11 +214,7 @@ class DiscoveryEndpoint:
                     if not target or target in {".", ".."}:
                         return None
                     url = f"{self.url}/{quote(target, safe='')}"
-                    response = await client.get(url, headers=self.headers)
-                    response.raise_for_status()
-                    if len(response.content) > _MAX_BYTES:
-                        return None
-                    raw = response.json()
+                    raw, _ = await self._read_json(client, url, _MAX_BYTES)
                     if not isinstance(raw, dict):
                         return None
                     # A provider may omit the ID on a single-model lookup. An

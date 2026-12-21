@@ -398,16 +398,28 @@ it("keeps the existing snapshot on a failed refresh and allows a retry", async (
 it.each(["zh-CN", "en-US"])("selects an online ID independently of a confirmed source and output override (%s)", async (lang) => {
   await i18n.changeLanguage(lang);
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
-  const list = vi.spyOn(modelProvidersApi, "discover").mockResolvedValue({
+  const response = {
     status: "partial", models: [{ id: "x", name: null }, { id: model.id, name: "Preferred" }],
-  });
+  };
+  const list = vi.fn().mockResolvedValue(new Response(JSON.stringify(response)));
+  vi.stubGlobal("fetch", list);
   const save = vi.fn();
   render(<SelectionForm id="link" catalog={catalog} providers={[provider]} defaultProviderName={provider.name}
     onSubmit={save} submitting={false} />);
   expect(list).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText(i18n.t("settings.advancedRequestSettings")));
+  const extra = screen.getByRole("textbox", { name: i18n.t("settings.advancedParams") });
+  const protocolOptions = { previous_response_id: null, reasoning: { summary: "auto" } };
+  const advancedOptions = { ...protocolOptions, temperature: 0.2 };
+  fireEvent.change(extra, { target: { value: JSON.stringify(advancedOptions) } });
   const modal = mockDialog(i18n.t("discovery.title"));
   fireEvent.click(screen.getByRole("button", { name: i18n.t("discovery.fetch") }));
-  expect(list).toHaveBeenCalledWith("Custom", "auto", expect.any(AbortSignal));
+  expect(list).toHaveBeenCalledWith("/model-providers/discover?provider_name=Custom&api_mode=auto", expect.objectContaining({
+    method: "POST",
+    signal: expect.any(AbortSignal),
+    headers: expect.objectContaining({ "Accept-Language": lang }),
+    body: JSON.stringify({ extra_params: protocolOptions }),
+  }));
   expect(await within(modal).findByText(i18n.t("discovery.partial"))).toBeTruthy();
   const search = within(modal).getByRole("combobox");
   fireEvent.change(search, { target: { value: "preferred" } });
@@ -418,6 +430,7 @@ it.each(["zh-CN", "en-US"])("selects an online ID independently of a confirmed s
   expect(input.value).toBe(model.id);
   fireEvent.submit(input.form!);
   expect(save.mock.calls[0][0].catalog_model).toBeUndefined();
+  expect(save.mock.calls[0][0].extra_params).toEqual(advancedOptions);
   fireEvent.click(screen.getByRole("button", { name: i18n.t("discovery.confirm") }));
   fireEvent.click(screen.getByText(i18n.t("settings.capacityOverrides")));
   const output = screen.getByRole("textbox", { name: i18n.t("settings.capacityOutputOverride") });
@@ -464,17 +477,24 @@ it("keeps manual IDs and ignores late results after closing online discovery", a
 
 it("searches the whole gateway list without mounting all rows", async () => {
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
-  const models = Array.from({ length: 250 }, (_, i) => ({ id: "model/" + i, name: null }));
+  const models = Array.from({ length: 350 }, (_, i) => ({ id: "model/" + i, name: null }));
   vi.spyOn(modelProvidersApi, "discover").mockResolvedValue({ status: "complete", models });
   render(<SelectionForm id="many" providers={[provider]} defaultProviderName={provider.name}
     onSubmit={vi.fn()} submitting={false} />);
   const modal = mockDialog(i18n.t("discovery.title"));
   fireEvent.click(screen.getByRole("button", { name: i18n.t("discovery.fetch") }));
-  expect(await within(modal).findAllByRole("option")).toHaveLength(100);
-  fireEvent.click(within(modal).getByRole("button", { name: i18n.t("discovery.more", { count: 100 }) }));
-  expect(within(modal).getAllByRole("option")).toHaveLength(200);
-  const search = within(modal).getByRole("combobox");
-  fireEvent.change(search, { target: { value: "model/249" } });
+  const picker = within(modal);
+  expect(await picker.findAllByRole("option")).toHaveLength(100);
+  const search = picker.getByRole("combobox");
+  fireEvent.keyDown(search, { key: "ArrowUp" });
+  expect(picker.getAllByRole("option")).toHaveLength(100);
+  expect(search.getAttribute("aria-activedescendant")).toBe(picker.getByRole("option", { name: "model/99" }).id);
+  fireEvent.keyDown(search, { key: "ArrowDown" });
+  expect(picker.getAllByRole("option")).toHaveLength(200);
+  expect(search.getAttribute("aria-activedescendant")).toBe(picker.getByRole("option", { name: "model/100" }).id);
+  fireEvent.click(picker.getByRole("button", { name: i18n.t("discovery.more", { count: 100 }) }));
+  expect(picker.getAllByRole("option")).toHaveLength(300);
+  fireEvent.change(search, { target: { value: "model/349" } });
   fireEvent.keyDown(search, { key: "Enter" });
-  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Model ID" }).value).toBe("model/249");
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Model ID" }).value).toBe("model/349");
 });

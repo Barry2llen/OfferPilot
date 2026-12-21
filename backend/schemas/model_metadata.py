@@ -92,6 +92,17 @@ class DiscoveredModel(BaseModel):
     )
 
 
+class DiscoveryRequest(BaseModel):
+    extra_params: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        description=(
+            "Draft advanced options used to select the protocol in automatic mode. "
+            "Discovery always uses the saved connection and credentials."
+        ),
+        examples=[{"reasoning": {"summary": "auto"}}],
+    )
+
+
 class DiscoveryResponse(BaseModel):
     models: list[DiscoveredModel] = Field(
         description="Distinct request IDs published by the saved connection.",
@@ -106,6 +117,7 @@ class DiscoveryResponse(BaseModel):
 __all__ = [
     "CatalogLink",
     "DiscoveredModel",
+    "DiscoveryRequest",
     "DiscoveryResponse",
     "ModelFeatures",
     "Price",

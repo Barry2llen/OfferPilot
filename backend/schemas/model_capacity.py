@@ -98,7 +98,10 @@ class ModelCapacityResponse(CapacityLimits):
         examples=[{"max_input_tokens": {"kind": "provider"}}],
     )
     discovery_status: DiscoveryStatus = Field(
-        description="Latest lookup status. id_only means the provider listed this ID without usable metadata.",
+        description=(
+            "Latest lookup status. id_only means the provider returned the model ID "
+            "without usable metadata, even when earlier observations are still in use."
+        ),
         examples=["available"],
     )
     last_checked_at: datetime | None = Field(

@@ -1,6 +1,7 @@
 """Offline provider and wire-level regression coverage for model metadata."""
 
 import json
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -226,6 +227,75 @@ def test_picker_link_override_budget_and_wire_identity(
         )
 
 
+@pytest.mark.parametrize(
+    "options", [{"reasoning": {"summary": "auto"}}, {"previous_response_id": None}]
+)
+def test_auto_discovery_previews_and_caches_the_draft_protocol(
+    temporary_app_config, monkeypatch, options
+):
+    requests: list[httpx.Request] = []
+    model_name = "relay"
+
+    async def send(_transport, request):
+        requests.append(request)
+        assert str(request.url) == "https://relay.invalid/v1/models"
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": model_name,
+                        "api_capabilities": {
+                            "chat_completions": {
+                                "context_length": 256_000,
+                                "image_input": True,
+                            },
+                            "responses": {
+                                "context_length": 64_000,
+                                "image_input": False,
+                            },
+                        },
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    monkeypatch.delenv("LC_OUTPUT_VERSION", raising=False)
+    path = "/model-providers/discover"
+    query = {"provider_name": "team", "api_mode": "auto"}
+    with TestClient(create_app(temporary_app_config)) as client:
+        assert client.post("/model-providers", json=gateway().model_dump()).is_success
+        default = client.post(path, params=query).json()["models"][0]
+        assert default["context_window_tokens"] == 256_000
+        assert default["features"]["image_input"] is True
+
+        preview = client.post(
+            path,
+            params=query,
+            json={
+                "extra_params": {
+                    **options,
+                    "openai_api_base": "https://other.invalid/v1",
+                }
+            },
+        ).json()["models"][0]
+        assert preview["context_window_tokens"] == 64_000
+        assert preview["features"]["image_input"] is False
+
+        saved = client.post(
+            "/model-selections",
+            json={
+                "provider_name": "team",
+                "model_name": model_name,
+                "extra_params": options,
+            },
+        ).json()
+        assert saved["capacity"]["context_window_tokens"] == 64_000
+        assert saved["metadata"]["image_input"] is False
+        assert len(requests) == 2
+
+
 @pytest.mark.parametrize("second", ["ok", "timeout", "cycle"])
 async def test_pages_keep_ids_and_never_follow_provider_urls(monkeypatch, second):
     provider = ModelProvider(name="google", provider="Google", api_key="test")
@@ -332,6 +402,7 @@ async def test_partial_refresh_ages_fields_independently_and_drops_previous_scop
         and after.limits.context_window_tokens is None
     )
     assert after.limits.max_output_tokens == 5000
+    assert after.discovery_status == "id_only" and after.uses_stale_cache
     selected.api_mode = "responses"
     selected.capacity_discovery = await service.discover(selected)
     fresh = service.resolve(selected)
@@ -572,6 +643,33 @@ async def test_auto_summary_uses_its_own_effective_protocol(monkeypatch):
         == "chat_completions"
     )
     assert model.extra_params == {"text": {}}
+
+
+@pytest.mark.parametrize("kind", ["anthropic", "google"])
+async def test_single_model_lookup_stops_at_the_response_size_limit(monkeypatch, kind):
+    class Body(httpx.AsyncByteStream):
+        chunks_read = 0
+        closed = False
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            for chunk in (b'      {"', b"oversize", b'": true}'):
+                self.chunks_read += 1
+                yield chunk
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    body = Body()
+
+    async def send(_transport, request):
+        return httpx.Response(200, stream=body)
+
+    monkeypatch.setattr("services.model_discovery._MAX_BYTES", 12)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    endpoint = DiscoveryEndpoint("https://metadata.invalid/v1/models", {}, kind)
+    assert await endpoint.lookup("model", 2) is None
+    assert body.chunks_read == 2
+    assert body.closed
 
 
 async def test_single_model_lookup_rejects_unrelated_response(monkeypatch):

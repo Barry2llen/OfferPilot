@@ -1,5 +1,5 @@
 import { ChevronDown, Image } from "lucide-react";
-import { useState, useEffect, type FormEvent } from "react";
+import { useState, useEffect, useMemo, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import Select from "@/app/components/ui/select";
 import ThinkingControl from "@/app/components/settings/thinking-control";
@@ -36,6 +36,18 @@ interface SelectionFormProps {
   onRefreshCapacity?: (id: number) => Promise<ModelSelectionResponse>;
   onSubmit: (data: ModelSelectionCreate | ModelSelectionUpdate) => Promise<void>;
   submitting: boolean;
+}
+
+const discoveryProtocolKeys = ["previous_response_id", "text", "context_management", "include", "reasoning", "truncation"];
+
+function parseExtraParams(json: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(json);
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+    return value as Record<string, unknown>;
+  } catch {
+    return null;
+  }
 }
 
 export default function SelectionForm({
@@ -80,6 +92,13 @@ export default function SelectionForm({
     ? initial.provider
     : providers.find((provider) => provider.name === providerName);
   const selectedProvider = connection?.provider ?? "";
+  const supportsApiMode = selectedProvider === "OpenAI" || selectedProvider === "OpenAI Compatible";
+  const extraParams = useMemo(() => parseExtraParams(extraJson), [extraJson]);
+  const discoveryOptions = supportsApiMode && apiMode === "auto" && extraParams
+    ? Object.fromEntries(discoveryProtocolKeys
+      .filter((key) => Object.hasOwn(extraParams, key))
+      .map((key) => [key, extraParams[key]]))
+    : {};
   const builtIn = connection && findBuiltInProvider(connection, catalog);
   const catalogId = builtIn?.id ?? browseId ?? connection?.catalog_provider_id ?? "";
   const directory = catalog?.providers.find((item) => item.id === catalogId);
@@ -164,16 +183,12 @@ export default function SelectionForm({
       changedOverrides[key] = value;
     }
     setInvalidOverride(null);
-    let extraParams: unknown;
-    try {
-      extraParams = JSON.parse(extraJson);
-      if (!extraParams || typeof extraParams !== "object" || Array.isArray(extraParams)) throw new Error();
-      setJsonError(false);
-    } catch {
+    if (extraParams === null) {
       setJsonError(true);
       revealField(form, paramsId);
       return;
     }
+    setJsonError(false);
     await onSubmit({
       provider_name: providerName,
       model_name: modelName,
@@ -181,7 +196,7 @@ export default function SelectionForm({
       supports_image_input: supportsImage,
       api_mode: apiMode,
       thinking: thinking === null || thinking.value === null ? null : thinking,
-      extra_params: extraParams as Record<string, unknown>,
+      extra_params: extraParams,
       ...(linkDraft !== undefined ? { catalog_model: linkDraft } : {}),
       ...changedOverrides,
     });
@@ -241,8 +256,15 @@ export default function SelectionForm({
             disabled={submitting}
             onChange={chooseId}
             online={connection && (
-              <OnlineModels key={JSON.stringify([providerName, apiMode])} provider={providerName} mode={apiMode}
-                disabled={submitting} value={modelName} onSelect={(value) => chooseId(value, "online")} />
+              <OnlineModels
+                key={JSON.stringify([providerName, apiMode, discoveryOptions])}
+                provider={providerName}
+                mode={apiMode}
+                extraParams={discoveryOptions}
+                disabled={submitting}
+                value={modelName}
+                onSelect={(value) => chooseId(value, "online")}
+              />
             )}
           />
         </div>
@@ -322,7 +344,7 @@ export default function SelectionForm({
           <ChevronDown aria-hidden="true" size={16} className="shrink-0 text-text-muted transition-transform group-open:rotate-180" />
         </summary>
         <div className="space-y-4 border-t border-border-default p-3.5">
-          {(selectedProvider === "OpenAI" || selectedProvider === "OpenAI Compatible") && (
+          {supportsApiMode && (
             <div>
               <label htmlFor={apiModeId} className="mb-1.5 block text-sm font-medium">{t("settings.apiMode")}</label>
               <Select<ApiMode> id={apiModeId} className="w-full" triggerClassName="h-10 rounded-lg px-3" value={apiMode} disabled={submitting} onChange={setApiMode}

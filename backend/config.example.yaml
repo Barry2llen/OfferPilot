@@ -13,6 +13,7 @@ graph_recursion_limit: 100
 
 # Local presets and resolved budgets work offline. Fetch models, save and
 # Refresh capacity use the saved provider independently of catalog updates.
+# Fetch models uses draft options to resolve the protocol in automatic mode.
 # A valid model_catalog section survives fallback for unrelated validation errors.
 model_catalog:
   auto_update: true

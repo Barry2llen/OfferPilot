@@ -117,6 +117,7 @@ leave the local catalog available and background updates retry in one hour.
 Startup adds the nullable `tb_model_selection.display_name` column to existing
 databases. Model pickers fall back to the saved ID for blank labels.
 **Fetch models** asks the local backend to list the saved provider's models.
+In automatic mode the model preview uses the protocol selected by the draft options.
 Only the backend contacts the provider for discovery. Offline entry and local
 catalog search remain available if discovery fails. The desktop database adds
 nullable `catalog_model` and `max_output_tokens_override` fields at startup.

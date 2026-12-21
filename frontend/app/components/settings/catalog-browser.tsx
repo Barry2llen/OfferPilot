@@ -83,7 +83,7 @@ export default function CatalogBrowser<T>({
       const last = results.length - 1;
       const next = event.key === "ArrowDown"
         ? active < last ? active + 1 : 0
-        : active > 0 && active <= last ? active - 1 : last;
+        : active > 0 && active <= last ? active - 1 : visible.length - 1;
       if (next >= limit) setLimit(next + batchSize);
       setActive(next);
     }

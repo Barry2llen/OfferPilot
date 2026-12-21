@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Button from "@/app/components/ui/button";
 import { modelProvidersApi } from "@/app/lib/api/model-providers";
-import type { ApiMode, CatalogLink, DiscoveryResult, ModelCatalog } from "@/app/lib/api/types";
+import type { ApiMode, CatalogLink, DiscoveryRequest, DiscoveryResult, ModelCatalog } from "@/app/lib/api/types";
 import { formatLocaleNumber } from "@/app/lib/i18n";
 import CatalogBrowser from "./catalog-browser";
 import ProviderIcon from "./provider-icon";
@@ -12,9 +12,10 @@ import { ModelReference } from "./model-id-field";
 
 const row = "flex min-h-12 cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-sm hover:bg-surface-secondary data-[active=true]:bg-surface-secondary aria-selected:bg-info-bg";
 
-export function OnlineModels({ provider, mode, value, disabled, onSelect }: {
+export function OnlineModels({ provider, mode, extraParams, value, disabled, onSelect }: {
   provider: string;
   mode: ApiMode;
+  extraParams: DiscoveryRequest["extra_params"];
   value: string;
   disabled: boolean;
   onSelect: (modelId: string) => void;
@@ -30,7 +31,7 @@ export function OnlineModels({ provider, mode, value, disabled, onSelect }: {
     request.current = controller;
     setResult(undefined);
     try {
-      const data = await modelProvidersApi.discover(provider, mode, controller.signal);
+      const data = await modelProvidersApi.discover(provider, mode, controller.signal, { extra_params: extraParams });
       if (!controller.signal.aborted) setResult(data);
     } catch {
       if (!controller.signal.aborted) setResult({ status: "unavailable", models: [] });

@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -22,9 +22,11 @@ from services.model_catalog import builtin_provider_id, bundled_snapshot
 from services.model_discovery import DiscoveryEndpoint, anthropic_beta
 from services.model_facts import ModelFacts
 from utils.model_connection import (
+    OPENAI_PROVIDERS,
     request_protocol,
     resolve_model_connection,
     resolve_provider_connection,
+    responses_protocol_options,
 )
 
 _FRESH_FOR = timedelta(hours=24)
@@ -89,10 +91,24 @@ class ModelCapacityService:
         self._listed: dict[str, tuple[datetime, ModelFacts]] = {}
 
     async def list_models(
-        self, provider: ModelProvider, mode: str
+        self,
+        provider: ModelProvider,
+        mode: str,
+        *,
+        extra_params: Mapping[str, object] | None = None,
     ) -> DiscoveryResponse:
+        protocol_options = (
+            responses_protocol_options(extra_params or {})
+            if mode == "auto" and provider.provider.lower() in OPENAI_PROVIDERS
+            else {}
+        )
         draft = ModelSelection.model_validate(
-            {"provider": provider, "model_name": "", "api_mode": mode}
+            {
+                "provider": provider,
+                "model_name": "",
+                "api_mode": mode,
+                "extra_params": protocol_options,
+            }
         )
         connection = resolve_provider_connection(provider)
         endpoint = DiscoveryEndpoint.for_route(provider, connection)
@@ -350,7 +366,7 @@ class ModelCapacityService:
             fingerprint=fingerprint,
             checked_at=checked_at,
             available=bool(updates),
-            id_only=found and not fields,
+            id_only=found and not updates,
             observed_at=max(times.values(), default=None),
             limits=merged.limits,
             features=merged.features,

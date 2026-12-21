@@ -453,11 +453,12 @@ def test_gemini_discovery_takes_precedence_and_only_exact_ids_fill_missing_limit
         }
     ).write(temporary_app_config.model_catalog.cache_dir / "current.json")
 
-    async def get(_http, url, *, headers):
+    async def send(_transport, request):
+        url = str(request.url)
         assert url.startswith(
             "https://generativelanguage.googleapis.com/v1beta/models/"
         )
-        assert headers == {"x-goog-api-key": "google-test-key"}
+        assert request.headers["x-goog-api-key"] == "google-test-key"
         requests.append(url)
         name = url.split("/")[-1]
         input_limit, output_limit = {
@@ -466,7 +467,6 @@ def test_gemini_discovery_takes_precedence_and_only_exact_ids_fill_missing_limit
         }.get(name, (600_000, True))
         return httpx.Response(
             200,
-            request=httpx.Request("GET", url),
             json={
                 "name": f"models/{name}",
                 "supportedGenerationMethods": ["generateContent"],
@@ -475,7 +475,7 @@ def test_gemini_discovery_takes_precedence_and_only_exact_ids_fill_missing_limit
             },
         )
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     with TestClient(create_app(temporary_app_config)) as client:
         provider(client, "gemini", "Google", key="google-test-key")
         saved = model(
@@ -560,18 +560,18 @@ def test_anthropic_cache_survives_restart_expires_and_invalidates(
     fail = False
     empty = False
 
-    async def get(_http, url, *, headers):
+    async def send(_transport, request):
+        url = str(request.url)
         if url == "https://gateway.invalid/v1/models/claude-test":
-            return httpx.Response(404, request=httpx.Request("GET", url))
+            return httpx.Response(404)
         assert url == "https://api.anthropic.com/v1/models/claude-test"
-        assert headers["anthropic-version"]
-        key = headers["authorization"].removeprefix("Bearer ")
-        requests.append((key, headers.get("anthropic-beta")))
+        assert request.headers["anthropic-version"]
+        key = request.headers["authorization"].removeprefix("Bearer ")
+        requests.append((key, request.headers.get("anthropic-beta")))
         if fail:
             await asyncio.sleep(0.2)
         return httpx.Response(
             200,
-            request=httpx.Request("GET", url),
             json={
                 "id": "claude-test",
                 "type": "model",
@@ -582,7 +582,7 @@ def test_anthropic_cache_survives_restart_expires_and_invalidates(
             },
         )
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     config = temporary_app_config.model_copy(
         update={
             "context_compaction": ContextCompactionConfig(
@@ -641,7 +641,7 @@ def test_anthropic_cache_survives_restart_expires_and_invalidates(
         empty = True
         empty_lookup = client.post(f"{b_url}/capacity/refresh").json()["capacity"]
         assert empty_lookup == client.get(b_url).json()["capacity"]
-        assert empty_lookup["discovery_status"] == "unavailable"
+        assert empty_lookup["discovery_status"] == "id_only"
         assert empty_lookup["uses_stale_cache"]
         assert empty_lookup["context_window_tokens"] == 156_000
         assert empty_lookup["max_output_tokens"] == 3_500
@@ -713,20 +713,20 @@ def test_model_selection_validates_output_after_capacity_discovery(
     requests: list[str] = []
     checked_out: set[int] = set()
 
-    async def get(_http, url, *, headers):
+    async def send(_transport, request):
+        url = str(request.url)
         assert not checked_out
         assert url == f"https://api.anthropic.com/v1/models/{name}"
-        assert headers["authorization"] == "Bearer test-key"
+        assert request.headers["authorization"] == "Bearer test-key"
         requests.append(url)
         if output_limit is None:
-            return httpx.Response(503, request=httpx.Request("GET", url))
+            return httpx.Response(503)
         return httpx.Response(
             200,
-            request=httpx.Request("GET", url),
             json={"max_input_tokens": 200_000, "max_tokens": output_limit},
         )
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     monkeypatch.setattr("services.model_capacity_service._utc_now", lambda: now)
     output_options = {"max_tokens": 80_000}
     before: httpx.Response | None = None
@@ -797,12 +797,10 @@ async def test_late_discovery_cannot_publish_after_credentials_change(
     temporary_app_config: Config,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def get(_http, url, *, headers):
-        return httpx.Response(
-            200, request=httpx.Request("GET", url), json={"max_input_tokens": 175_000}
-        )
+    async def send(_transport, request):
+        return httpx.Response(200, json={"max_input_tokens": 175_000})
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     app = create_app(temporary_app_config)
     with TestClient(app) as client:
         provider(client, "anthropic", "Anthropic", key="old-key")
@@ -833,15 +831,14 @@ async def test_late_discovery_cannot_publish_after_credentials_change(
 async def test_thinking_override_keeps_discovered_limits(
     monkeypatch: pytest.MonkeyPatch, legacy_fingerprint: bool
 ) -> None:
-    async def get(_http, url, *, headers):
-        assert headers["x-goog-api-key"] == "test-key"
+    async def send(_transport, request):
+        assert request.headers["x-goog-api-key"] == "test-key"
         return httpx.Response(
             200,
-            request=httpx.Request("GET", url),
             json={"inputTokenLimit": 40_000, "outputTokenLimit": 8_192},
         )
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     selected = ModelSelection(
         provider=ModelProvider(provider="Google", name="google", api_key="test-key"),
         model_name="uncatalogued-model",

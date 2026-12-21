@@ -197,6 +197,10 @@ export interface CatalogLink {
   model_id: string;
 }
 
+export interface DiscoveryRequest {
+  extra_params: Record<string, unknown>;
+}
+
 export interface DiscoveryResult {
   status: "complete" | "partial" | "unsupported" | "unavailable";
   models: {

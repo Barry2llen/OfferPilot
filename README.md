@@ -336,7 +336,9 @@ The Electron GUI starts visibly; hidden startup is reserved for background helpe
   The read-only `builtin_provider_id` identifies the preset matching the
   effective route. A custom gateway returns `null` even with a saved catalog.
 - `POST /model-providers/discover?provider_name=team&api_mode=auto` lists models
-  on a saved connection. A partial response still contains usable IDs.
+  on a saved connection. The optional body `{"extra_params":{"reasoning":{"summary":"auto"}}}`
+  lets automatic mode preview the draft's effective protocol. A partial response
+  still contains usable IDs.
 - `/model-selections` accepts an optional `catalog_model` reference and
   `max_output_tokens_override`. Responses include `metadata` with per-field
   sources alongside the existing `capacity` and effective input budget.

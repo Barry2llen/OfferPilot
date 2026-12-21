@@ -28,7 +28,7 @@ from schemas.context_compaction import (
 )
 from schemas.model_capacity import CapacityDiscovery, ModelCapacityResponse
 from schemas.model_catalog import ModelCatalogResponse
-from schemas.model_metadata import DiscoveryResponse
+from schemas.model_metadata import DiscoveryRequest, DiscoveryResponse
 from schemas.model_provider import (
     CatalogProviderId,
     ModelConnection,
@@ -405,8 +405,9 @@ async def get_model_provider(
     summary="Discover models on a saved connection",
     description=(
         "Query the saved provider via its native model list and cache matching observations "
-        "for selection. No generation or catalog binding is performed. Unsupported, partial "
-        "or unavailable discovery never restricts manual model IDs."
+        "for selection. The optional request body applies draft protocol options in automatic "
+        "mode. No generation or catalog binding is performed. Unsupported, partial or "
+        "unavailable discovery never restricts manual model IDs."
     ),
     response_description="Request IDs, names, provider-reported windows and capabilities, and list status. No credentials.",
     responses={
@@ -414,13 +415,14 @@ async def get_model_provider(
             "Connection not found.", example="Model provider not found: gateway"
         ),
         422: _error_response(
-            "Incompatible API mode.",
+            "Incompatible API mode or invalid protocol options.",
             example="API mode is only supported by OpenAI and OpenAI Compatible providers",
         ),
     },
 )
 async def discover_provider_models(
     request: Request,
+    payload: DiscoveryRequest | None = None,
     provider_name: str = Query(
         ..., description="Saved connection name.", examples=["gateway"]
     ),
@@ -439,7 +441,9 @@ async def discover_provider_models(
     session.rollback()
     policy: DefaultContextBudgetPolicy = request.app.state.context_budget_policy
     try:
-        return await policy.capacity_service.list_models(provider, api_mode)
+        return await policy.capacity_service.list_models(
+            provider, api_mode, extra_params=payload.extra_params if payload else None
+        )
     except ValidationError as error:
         raise HTTPException(status_code=422, detail=error.errors()[0]["msg"]) from error
 

@@ -39,6 +39,20 @@ def _is_official(url: str | None, host: str, path: str = "") -> bool:
         return False
 
 
+def responses_protocol_options(params: Mapping[str, object]) -> dict[str, object]:
+    """Return the advanced options that select Responses in automatic mode."""
+    options = {
+        key: params[key]
+        for key in ("context_management", "include", "reasoning", "truncation")
+        if params.get(key) is not None
+    }
+    # The SDK routes on the presence of these model_kwargs keys, even if null.
+    options.update(
+        (key, params[key]) for key in ("previous_response_id", "text") if key in params
+    )
+    return options
+
+
 def request_protocol(selection: ModelSelection, connection: ModelConnection) -> str:
     """Mirror ChatOpenAI routing for our supported, normalized model options."""
     provider = selection.provider.provider.lower()
@@ -46,18 +60,10 @@ def request_protocol(selection: ModelSelection, connection: ModelConnection) -> 
         return provider
     if selection.api_mode != "auto":
         return selection.api_mode
-    params = selection.extra_params
-    # These two go into model_kwargs, including an explicit null. Other
-    # Responses-only options are model fields omitted when None.
     if (
         connection.output_version == "responses/v1"
         or _model_prefers_responses_api(selection.model_name)
-        or "previous_response_id" in params
-        or "text" in params
-        or any(
-            params.get(k) is not None
-            for k in ("context_management", "include", "reasoning", "truncation")
-        )
+        or responses_protocol_options(selection.extra_params)
     ):
         return "responses"
     return "chat_completions"
