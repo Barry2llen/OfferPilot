@@ -10,6 +10,16 @@ CREATE TABLE IF NOT EXISTS tb_model_provider (
     catalog_provider_id VARCHAR(64)
 );
 
+CREATE TABLE IF NOT EXISTS tb_model_media_observation (
+    provider_name VARCHAR(255) NOT NULL,
+    fingerprint VARCHAR(80) NOT NULL,
+    modality VARCHAR(8) NOT NULL,
+    supported BOOLEAN NOT NULL,
+    observed_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    PRIMARY KEY (provider_name, fingerprint, modality),
+    FOREIGN KEY (provider_name) REFERENCES tb_model_provider(name) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS tb_model_selection (
     id INTEGER PRIMARY KEY,
     provider_name VARCHAR(255) NOT NULL,

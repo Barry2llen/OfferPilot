@@ -254,7 +254,7 @@ def test_prepare_jd_source_uses_image_blocks_for_vision_model() -> None:
             "source_url": "https://example.com/jobs/123",
             "images": [_IMAGE_DATA_URL],
             "messages": [HumanMessage(content="请分析这个岗位。")],
-            "model": _model_selection(supports_image_input=True),
+            "model": _model_selection(supports_image_input=False),
         }
     )
 
@@ -283,11 +283,11 @@ def test_prepare_jd_source_ocr_images_for_text_model(
         fake_extract_image_data_url_ocr,
     )
 
-    result = JdAnalyzerAgent()._prepare_jd_source_node(
-        {
-            "images": [_IMAGE_DATA_URL],
-            "model": _model_selection(supports_image_input=False),
-        }
+    agent = JdAnalyzerAgent()
+    model = _model_selection(supports_image_input=True)
+    agent._policy.capacity_service.observe_media(model, {"image"}, supported=False)
+    result = agent._prepare_jd_source_node(
+        {"images": [_IMAGE_DATA_URL], "model": model}
     )
 
     content = result["messages"][0].content

@@ -55,6 +55,8 @@ local_packages = [
 ]
 
 runtime_packages = [
+    "av",
+    "PIL",
     "aspose",
     "fitz",
     "onnxruntime",

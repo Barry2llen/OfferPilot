@@ -1,4 +1,4 @@
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.orm import Session
 
 from db.models import ChatFileORM, ChatThreadFileORM
@@ -19,10 +19,31 @@ class ChatFileRepository:
     def get_by_id(self, file_id: str) -> ChatFileORM | None:
         return self._session.get(ChatFileORM, file_id)
 
+    @staticmethod
+    def _visible_to(thread_id: str | None = None) -> ColumnElement[bool]:
+        # Pasted text is linked to its owner in the same transaction as storage.
+        # With no owner supplied (library, reuse, analysis) hide every paste.
+        private = select(ChatThreadFileORM.file_id).where(
+            ChatThreadFileORM.injection_mode == "paste"
+        )
+        if thread_id is not None:
+            private = private.where(ChatThreadFileORM.thread_id != thread_id)
+        return ChatFileORM.id.not_in(private)
+
+    def find_accessible(
+        self, file_id: str, *, thread_id: str | None = None
+    ) -> ChatFileORM | None:
+        return self._session.scalar(
+            select(ChatFileORM).where(
+                ChatFileORM.id == file_id, self._visible_to(thread_id)
+            )
+        )
+
     def list_all_with_reference_count(self) -> list[tuple[ChatFileORM, int]]:
         statement = (
             select(ChatFileORM, func.count(ChatThreadFileORM.file_id))
             .outerjoin(ChatThreadFileORM, ChatThreadFileORM.file_id == ChatFileORM.id)
+            .where(self._visible_to())
             .group_by(ChatFileORM.id)
             .order_by(ChatFileORM.created_at.desc(), ChatFileORM.id.desc())
         )
@@ -31,11 +52,13 @@ class ChatFileRepository:
             for record, reference_count in self._session.execute(statement).all()
         ]
 
-    def get_with_reference_count(self, file_id: str) -> tuple[ChatFileORM, int] | None:
+    def get_with_reference_count(
+        self, file_id: str, *, thread_id: str | None = None
+    ) -> tuple[ChatFileORM, int] | None:
         statement = (
             select(ChatFileORM, func.count(ChatThreadFileORM.file_id))
             .outerjoin(ChatThreadFileORM, ChatThreadFileORM.file_id == ChatFileORM.id)
-            .where(ChatFileORM.id == file_id)
+            .where(ChatFileORM.id == file_id, self._visible_to(thread_id))
             .group_by(ChatFileORM.id)
         )
         row = self._session.execute(statement).first()

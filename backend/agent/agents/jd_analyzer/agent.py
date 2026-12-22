@@ -3,13 +3,19 @@ from typing import Any, Sequence, override
 
 from langchain.messages import HumanMessage, SystemMessage
 from langchain_core.language_models import LanguageModelInput
+from langchain_core.messages import BaseMessage
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from langgraph.constants import END, START
 from langgraph.graph.state import StateGraph
 
 from agent.interactions import ask_user
-from exceptions.agent import ModelRequestConfigurationError, is_model_bad_request
+from exceptions import ResumeParsingError, UnsupportedResumeFileError
+from exceptions.agent import (
+    ModelCallExecutionError,
+    ModelRequestConfigurationError,
+    is_model_bad_request,
+)
 from schemas.config import Config
 from schemas.job_description import (
     JdFact,
@@ -21,6 +27,7 @@ from schemas.job_description import (
     JobDescriptionEx,
 )
 from schemas.model_selection import ModelSelection
+from services.media_capabilities import media_protocol
 from utils import document_parser
 from utils.custom_events import (
     adispatch_custom_event_safely,
@@ -30,6 +37,7 @@ from utils.logger import logger
 
 from ...annotations.types import MaybeCallable
 from ...base import BaseAgent, InputRequest
+from ...compaction import DefaultContextBudgetPolicy
 from ...events import ModelCallErrorEvent, ProgressUpdateEvent
 from ...graphs.model_call import ModelCallGraph
 from ...models import load_structured_model
@@ -50,15 +58,21 @@ class JdAnalyzerAgent(BaseAgent[State]):
         self,
         *args: Any,
         config: Config | None = None,
+        context_budget_policy: DefaultContextBudgetPolicy | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, config=config, **kwargs)
 
+        self._policy = context_budget_policy or DefaultContextBudgetPolicy(
+            self.config.context_compaction
+        )
         self._model_call_node = ModelCallGraph[State](
             *args,
             **kwargs,
             system_prompts=jd_web_search_system_prompt,
             config=config,
+            context_budget_policy=self._policy,
+            media_fallback=self._ocr_source_images,
             tools=lambda runtime: self._get_jd_source_tools(config),
         ).get_compiled_graph()
 
@@ -77,10 +91,6 @@ class JdAnalyzerAgent(BaseAgent[State]):
 
         model: MaybeCallable[ModelSelection] = state.get("model")  # type: ignore
         model_selection = model(state) if callable(model) else model
-        supports_image_input = bool(
-            getattr(model_selection, "supports_image_input", False)
-        )
-
         jd_text = state.get("jd_text")
         source_url = state.get("source_url")
         images = self._normalize_images(state.get("images"))
@@ -101,33 +111,22 @@ class JdAnalyzerAgent(BaseAgent[State]):
         if len(source_parts) == 2 and not images:
             source_parts.append("[empty]\nNo JD source was provided.")
 
-        content_blocks: list[dict[str, object]] = [
+        content_blocks: list[str | dict] = [
             {"type": "text", "text": "\n\n".join(source_parts)}
         ]
 
-        if images and supports_image_input:
-            content_blocks.extend(
-                self._image_data_url_to_content_block(image) for image in images
-            )
-        elif images:
-            ocr_parts: list[str] = []
-            for index, image in enumerate(images, start=1):
-                # When images are provided and needs ocr, the process of ocr is probably already done by services.
-                # So here we support both raw image data url and ocr text as input, and if it's image data url, we will do ocr to extract text and include in the prompt.
-                ocr_text = (
-                    document_parser.extract_image_data_url_ocr(image)
-                    if document_parser.is_image_data_url(image)
-                    else image
-                )
-                ocr_parts.append(
-                    f"[image_{index}_ocr]\n{ocr_text.strip() if ocr_text else ''}"
-                )
-            content_blocks.append(
-                {
-                    "type": "text",
-                    "text": "\n\n".join(ocr_parts),
-                }
-            )
+        send_images = bool(
+            images
+            and isinstance(model_selection, ModelSelection)
+            and media_protocol(model_selection, self._policy.capacity_service, "image")
+        )
+        used_image_input = False
+        for index, image in enumerate(images, start=1):
+            if send_images and document_parser.is_image_data_url(image):
+                content_blocks.append(self._image_data_url_to_content_block(image))
+                used_image_input = True
+            else:
+                content_blocks.append(self._ocr_block(image, index))
 
         dispatch_custom_event_safely(
             "on_progress_update",
@@ -138,18 +137,60 @@ class JdAnalyzerAgent(BaseAgent[State]):
                     "has_jd_text": bool(jd_text and jd_text.strip()),
                     "has_source_url": bool(source_url and source_url.strip()),
                     "image_count": len(images),
-                    "used_image_input": bool(images and supports_image_input),
+                    "used_image_input": used_image_input,
                 },
             ),
         )
 
         return State(
             messages=[
-                HumanMessage(content=content_blocks),  # type: ignore
+                HumanMessage(
+                    content=content_blocks, additional_kwargs={"jd_source": True}
+                ),
             ],
             source_url=source_url,
             images=images,
         )
+
+    @staticmethod
+    def _ocr_block(image: str, index: int) -> dict[str, str]:
+        try:
+            text = (
+                document_parser.extract_image_data_url_ocr(image)
+                if image.startswith("data:")
+                else image
+            )
+        except (ResumeParsingError, UnsupportedResumeFileError) as error:
+            raise ModelCallExecutionError(
+                "Could not read the job description screenshot using OCR."
+            ) from error
+        if not text or not text.strip():
+            raise ModelCallExecutionError(
+                "OCR found no readable text in the job description screenshot."
+            )
+        return {"type": "text", "text": f"[image_{index}_ocr]\n{text.strip()}"}
+
+    @classmethod
+    def _ocr_source_images(
+        cls, messages: list[BaseMessage], rejected: set[str]
+    ) -> list[BaseMessage]:
+        """Rebuild only the JD source for a same-model retry, preserving other inputs."""
+        result = list(messages)
+        if "image" not in rejected:
+            return result
+        for i, message in enumerate(messages):
+            if not (
+                isinstance(message, HumanMessage)
+                and message.additional_kwargs.get("jd_source")
+                and isinstance(message.content, list)
+            ):
+                continue
+            blocks = list(message.content)
+            for j, block in enumerate(blocks):
+                if isinstance(block, dict) and block.get("type") == "image_url":
+                    blocks[j] = cls._ocr_block(block["image_url"]["url"], j)
+            result[i] = message.model_copy(update={"content": blocks})
+        return result
 
     def _parse_jd_text_node(self, state: State) -> State:
         """

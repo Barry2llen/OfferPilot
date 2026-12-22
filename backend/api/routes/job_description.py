@@ -189,7 +189,10 @@ async def get_job_description(
     summary="Create and stream JD analysis",
     description=(
         "Analyze a JD with the selected model. Supports pasted JD text, source URLs, uploaded PNG/JPG/JPEG "
-        "images, and file_ids[] references to images in the file library."
+        "images, and file_ids[] references to images in the file library. "
+        "Image input is detected automatically. Unsupported models receive OCR text. "
+        "An explicit image rejection triggers one same-model retry with OCR text. "
+        "Unreadable screenshots and retry failures produce an error event."
     ),
     response_description="Returns a text/event-stream response.",
     responses={

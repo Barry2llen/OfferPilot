@@ -19,7 +19,7 @@ class ChatAttachmentRef(BaseModel):
         examples=["application/pdf"],
     )
     injection_mode: str = Field(
-        description="Injection mode for this file in the current thread: text, ocr_text, or image.",
+        description="Injection mode for this file in the current thread: text, ocr_text, image, media (original by reference), or paste (thread-only text by reference).",
         examples=["image"],
     )
 

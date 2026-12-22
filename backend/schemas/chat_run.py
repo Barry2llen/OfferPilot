@@ -99,7 +99,7 @@ class ChatRunResponse(BaseModel):
     )
     requires_image_input: bool = Field(
         default=False,
-        description="Whether this conversation requires image support.",
+        description="Legacy indicator of image-mode attachment links. Native delivery depends on current model capabilities and attachment limits.",
         examples=[False],
     )
     attachment_count: int = Field(

@@ -240,3 +240,75 @@ clients that need subscription and input controls should use /ai/chat/runs.
 History reads and message conversion own short database sessions in worker
 threads. New run timestamps use the same database clock as checkpoints; existing
 rows are not rewritten, and no schema migration is required.
+
+## Reading media attachments
+
+The existing multipart chat endpoints accept up to 512 MiB per audio or
+video file. Uploads use the same file IDs, library and thread links as
+documents. Oversize media returns HTTP 413. Unreadable media returns 422.
+Use GET /ai/files/{file_id}/raw for the original, including byte ranges.
+
+New pictures, audio and video use `injection_mode=media`. Only a reference
+is persisted in the message. The model request is built after resolving
+the current model, including for file-library reuse and images still in
+the active history. Earlier image and OCR checkpoints remain readable.
+
+Each message can carry up to four media items and 8,192 estimated media
+tokens automatically. Images cost 2,048 tokens each. Audio and video
+cost 100 plus 40 or 400 tokens per second respectively, rounded up. The
+check includes unsupported items. Exceeding either threshold keeps the
+entire batch as references. The remaining context and encoded byte limits
+also apply. Current attachments take priority over older images.
+Audio and video are sent on submission and explicit reads only.
+
+Chat Completions, Responses, Google and Anthropic can encode image inputs.
+Google can also encode audio and video. Chat Completions can encode audio.
+Unknown capabilities allow a first attempt on compatible protocols.
+Explicit rejection removes only the affected media and retries the same
+model once. [Capability observations](model-catalog.md#自动发送媒体) are
+shared with JD screenshot analysis. Normal chat never substitutes a
+summary or OCR transcript.
+
+The Supervisor offers `read_media_attachment` for originals visible to the
+active run, including after resuming a thread with compaction on or off.
+An empty call lists IDs. A library item must first be attached to the thread.
+
+- Supply only `file_id` to read a whole original within the limits.
+- For a picture, pass `region=[x, y, width, height]` in displayed pixels
+  relative to the top left. The maximum output area is 4,000,000 pixels.
+- For audio or video, supply `start_ms` inclusive and `end_ms` exclusive.
+  The maximum interval is 180 seconds for audio and 30 seconds for video.
+  On `read_limit` the Agent can request smaller intervals without further
+  user approval. It must report any gaps when the budget runs out.
+- The tool returns a descriptor. The next model request carries the
+  corresponding PNG, mono 16 kHz WAV or MP4 with H.264 and optional AAC.
+  These conversions leave the original unchanged. One read permits up to
+  12 MiB before encoding. The combined encoded blocks may occupy 16 MiB.
+- Missing files, invalid ranges, revoked access, unsupported inputs and
+  exhausted budgets return distinct errors. Bytes from these reads never
+  enter tool output, checkpoints or SSE events.
+
+## Pasted text
+
+The composer estimates each plain-text paste separately, counting an
+ASCII character as a quarter token and every other Unicode code point as
+one. A paste over 2,000 estimated tokens becomes a UTF-8 text attachment.
+The draft, original line endings, existing attachments and order are
+preserved. The composer keeps a failed paste for retry.
+
+The multipart chat endpoints accept repeated `pasted_file_indices` fields.
+For example, submit `files` in the order `notes.md`, `paste.txt`, `photo.png`
+and send `pasted_file_indices=1`. Indices start at zero and exclude
+`file_ids`. The paste is stored only upon submission. A manual upload
+with the same name remains a reusable library file. Invalid markers or
+non-UTF-8/non-.txt paste uploads return 422. The indices are part of the
+idempotency fingerprint.
+
+A paste has `injection_mode=paste`. It is excluded from the library,
+file-ID reuse and direct analysis inputs. Use
+`GET /ai/files/{file_id}/raw?thread_id={thread_id}` to reopen the original
+from its own conversation. A missing or different thread returns 404.
+Deleting the conversation removes the paste. The Supervisor's
+`read_pasted_text` tool accepts the file ID and optional zero-based
+`offset` and `limit` in Unicode code points. Each read returns up to
+16,384 characters. Follow `next_offset` until it is null.

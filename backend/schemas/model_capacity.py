@@ -69,7 +69,8 @@ class CapacitySource(BaseModel):
     kind: Literal["override", "legacy", "provider", "catalog"] = Field(
         description=(
             "Source of this field, in priority order: saved override, legacy YAML "
-            "window, provider discovery, or the active Models.dev catalog matched "
+            "window, provider observations (including actual media requests), or "
+            "the active Models.dev catalog matched "
             "by a confirmed reference or the exact built-in endpoint and model ID."
         ),
         examples=["provider", "catalog"],

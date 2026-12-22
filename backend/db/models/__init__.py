@@ -10,6 +10,7 @@ from .graph_checkpoint import (
     GraphCheckpointWriteORM,
 )
 from .job_description_analysis import JobDescriptionAnalysisORM
+from .model_media_observation import ModelMediaObservationORM
 from .model_provider import ModelProviderORM
 from .model_selection import ModelSelectionORM
 from .resume_document import ResumeDocumentORM
@@ -26,6 +27,7 @@ __all__ = [
     "GraphCheckpointORM",
     "GraphCheckpointWriteORM",
     "JobDescriptionAnalysisORM",
+    "ModelMediaObservationORM",
     "ModelProviderORM",
     "ModelSelectionORM",
     "ResumeDocumentORM",

@@ -43,6 +43,7 @@ export interface ChatAttachmentItem {
 
 export interface ChatStartOptions {
   localFiles?: File[];
+  pastedFileIndices?: number[];
   fileIds?: string[];
   draftAttachments?: ChatAttachmentItem[];
   onAccepted?: () => void;
@@ -75,7 +76,7 @@ export interface ChatStreamLabels {
   streamError: string;
   incompleteStream: string;
   agentInterrupted: string;
-  rawAttachmentUrl?: (fileId: string) => string;
+  rawAttachmentUrl?: (fileId: string, injectionMode: string) => string;
 }
 
 export interface ChatStreamState {
@@ -105,7 +106,6 @@ export type ContextCompactionStatus =
 export type ChatStreamEffect =
   | { type: "accepted" }
   | { type: "thread_updated"; threadId: string }
-  | { type: "requires_image_input"; value: boolean }
   | { type: "agent_status"; value: AgentStatus }
   | { type: "history_changed" };
 

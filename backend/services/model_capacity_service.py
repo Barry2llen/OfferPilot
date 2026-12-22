@@ -3,8 +3,16 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from threading import Lock
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
+from db.engine import DatabaseManager
+from db.repositories.model_media_observation import (
+    MediaFacts,
+    MediaObservationRepository,
+)
 from schemas.config.base import ContextCompactionConfig
 from schemas.model_capacity import (
     BudgetSemantics,
@@ -21,6 +29,7 @@ from services.catalog_snapshot import CatalogSnapshot
 from services.model_catalog import builtin_provider_id, bundled_snapshot
 from services.model_discovery import DiscoveryEndpoint, anthropic_beta
 from services.model_facts import ModelFacts
+from utils.logger import logger
 from utils.model_connection import (
     OPENAI_PROVIDERS,
     request_protocol,
@@ -82,6 +91,7 @@ class ModelCapacityService:
         config: ContextCompactionConfig,
         *,
         snapshot: Callable[[], CatalogSnapshot | None] = bundled_snapshot,
+        database: DatabaseManager | None = None,
     ) -> None:
         self.config = config
         self._snapshot = snapshot
@@ -89,6 +99,55 @@ class ModelCapacityService:
         # Short-lived, backend-only observations from the picker. A saved
         # selection owns its own durable cache after creation.
         self._listed: dict[str, tuple[datetime, ModelFacts]] = {}
+        # Resolve occurs on every inference and for each row of the model picker.
+        # Load these small, route-scoped facts once, outside request transactions.
+        self._database = database
+        self._media_lock = Lock()
+        self._media: dict[tuple[str, str], MediaFacts] = {}
+        if database is not None:
+            with database.session_scope() as session:
+                self._media = MediaObservationRepository(session).load_since(
+                    _utc_now() - _STALE_FOR
+                )
+
+    def forget_provider(self, provider_name: str) -> None:
+        """Mirror the database cascade after deleting a provider instance."""
+        with self._media_lock:
+            self._media = {
+                key: facts
+                for key, facts in self._media.items()
+                if key[0] != provider_name
+            }
+
+    def observe_media(
+        self, selection: ModelSelection, kinds: set[str], *, supported: bool
+    ) -> None:
+        key = (
+            selection.provider.name,
+            self.fingerprint(selection, selection._prepared_connection),
+        )
+        with self._media_lock:
+            now = _utc_now()
+            current = self._media.get(key, {})
+            updates = {
+                kind: (supported, now)
+                for kind in sorted(kinds & {"image", "audio", "video"})
+                if kind not in current
+                or current[kind][0] != supported
+                or now - current[kind][1] > _FRESH_FOR
+            }
+            if not updates:
+                return
+            self._media[key] = current | updates
+            if self._database is not None:
+                try:
+                    with self._database.session_scope() as session:
+                        MediaObservationRepository(session).store(*key, updates)
+                except SQLAlchemyError as error:
+                    # Losing a cache write must never replay a successful generation.
+                    logger.warning(
+                        "Could not save media capabilities ({})", type(error).__name__
+                    )
 
     async def list_models(
         self,
@@ -249,6 +308,13 @@ class ModelCapacityService:
             if (override := getattr(selection, f"{key}_override")) is not None:
                 fields[key] = override
                 sources[key] = CapacitySource(kind="override")
+
+        route = selection.provider.name, self.fingerprint(selection, connection)
+        for kind, (supported, observed_at) in self._media.get(route, {}).items():
+            if now - observed_at <= _STALE_FOR:
+                key = f"{kind}_input"
+                fields[key] = supported
+                sources[key] = CapacitySource(kind="provider", updated_at=observed_at)
 
         facts = ModelFacts.from_fields(fields)
         limits = facts.limits

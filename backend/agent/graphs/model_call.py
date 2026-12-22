@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 from copy import copy
 from dataclasses import dataclass, replace
 from time import perf_counter
@@ -20,11 +21,16 @@ from langgraph.graph import StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
+from agent.graphs.media_input import input_kinds, prepare_media, without_media
 from agent.interactions import InteractionContext, ask_user, interaction_context
+from agent.tools.chat_media import bound_media_reader
 from exceptions import AgentStateError, ModelCallExecutionError
 from exceptions.agent import ModelRequestConfigurationError, is_model_bad_request
 from schemas.config.base import Config
 from schemas.model_selection import ModelSelection
+from services.media_capabilities import media_protocol, record_rejection, record_success
+from services.model_capacity_service import ModelCapacityService
+from utils.chat_attachment_content import media_references_only
 from utils.custom_events import adispatch_custom_event_safely
 from utils.logger import logger
 from utils.message_content import extract_message_reasoning
@@ -162,12 +168,15 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
         compactor: Compactor[State] | None = None,
         context_budget_policy: ContextBudgetPolicy | None = None,
         prepare_output_limit: bool = False,
+        media_fallback: Callable[[list[BaseMessage], set[str]], list[BaseMessage]]
+        | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, config=config, **kwargs)
         self.tools = normalize_tools(tools)
         self.compactor = compactor
         self.prepare_output_limit = prepare_output_limit
+        self.media_fallback = media_fallback
         self.token_counter = (
             compactor.token_counter
             if isinstance(compactor, PipelineCompactor)
@@ -179,6 +188,11 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             else DefaultContextBudgetPolicy(self.config.context_compaction)
         )
 
+        self.media_capacity = (
+            self.context_budget_policy.capacity_service
+            if isinstance(self.context_budget_policy, DefaultContextBudgetPolicy)
+            else ModelCapacityService(self.config.context_compaction)
+        )
         prompts = normalize_system_prompts(system_prompts)
         self.system_prompts = prompts if callable(prompts) else lambda runtime: prompts
 
@@ -319,6 +333,17 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 and await saver.is_superseded(registry.thread, parent)
             ):
                 raise ContextCompactionError("Context changed during summarization.")
+        if not manual:
+            ceiling = budget.available_input_tokens
+            if result.auto_compact_enabled:
+                ceiling = min(ceiling, budget.trigger_input_tokens - 1)
+            if result.auto_compacted_this_run and result.target:
+                ceiling = min(ceiling, result.target.maximum)
+            projected, extra = await prepare_media(
+                messages, tools, ceiling - tokens, estimate_only=estimate_only
+            )
+            messages = tuple(projected)
+            tokens += extra
         prepared = _PreparedModelCall(
             selection,
             request_selection,
@@ -608,32 +633,84 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
         self,
         model: Runnable[LanguageModelInput, AIMessage],
         model_input: list[BaseMessage],
+        selection: ModelSelection | None = None,
     ) -> AIMessage | None:
+        kinds = (
+            input_kinds(model_input) if isinstance(selection, ModelSelection) else set()
+        )
+        if kinds and selection is not None:
+            unavailable = {
+                kind
+                for kind in kinds
+                if not await asyncio.to_thread(
+                    media_protocol, selection, self.media_capacity, kind
+                )
+            }
+            if unavailable:
+                model_input = await asyncio.to_thread(
+                    self.media_fallback or without_media, model_input, unavailable
+                )
+                kinds -= unavailable
         max_retries = self.config.model_call_retry_attempts
         for attempt in range(1, max_retries + 1):
             try:
                 started_at = perf_counter()
                 response = await model.ainvoke(model_input)
             except Exception as error:
-                await adispatch_custom_event_safely(
-                    "on_model_call_error",
-                    ModelCallErrorEvent(
-                        error=str(error), attempt=attempt, max_attempts=max_retries
-                    ),
+                rejected = (
+                    await asyncio.to_thread(
+                        record_rejection, selection, self.media_capacity, error, kinds
+                    )
+                    if kinds and selection is not None
+                    else set()
                 )
-                logger.error(
-                    "Model call failed on attempt {}/{} ({}).",
-                    attempt,
-                    max_retries,
-                    type(error).__name__,
-                )
-                if is_model_bad_request(error):
-                    raise ModelRequestConfigurationError(
-                        str(getattr(error, "message", error))
-                    ) from error
-                continue
+                if rejected:
+                    # Retrying inside this inference preserves the bound model, run
+                    # and user message. OCR failures must propagate without retries.
+                    retry_input = await asyncio.to_thread(
+                        self.media_fallback or without_media, model_input, rejected
+                    )
+                    kinds -= rejected
+                    try:
+                        response = await model.ainvoke(retry_input)
+                    except Exception as retry_error:
+                        if selection is not None and kinds:
+                            await asyncio.to_thread(
+                                record_rejection,
+                                selection,
+                                self.media_capacity,
+                                retry_error,
+                                kinds,
+                            )
+                        raise ModelRequestConfigurationError(
+                            str(getattr(retry_error, "message", retry_error))
+                        ) from retry_error
+                else:
+                    await adispatch_custom_event_safely(
+                        "on_model_call_error",
+                        ModelCallErrorEvent(
+                            error=str(error), attempt=attempt, max_attempts=max_retries
+                        ),
+                    )
+                    logger.error(
+                        "Model call failed on attempt {}/{} ({}).",
+                        attempt,
+                        max_retries,
+                        type(error).__name__,
+                    )
+                    if is_model_bad_request(error) or (
+                        kinds and attempt == max_retries
+                    ):
+                        raise ModelRequestConfigurationError(
+                            str(getattr(error, "message", error))
+                        ) from error
+                    continue
 
             duration_ms = max(0, round((perf_counter() - started_at) * 1000))
+            if kinds and selection is not None:
+                await asyncio.to_thread(
+                    record_success, selection, self.media_capacity, kinds
+                )
             if self._record_reasoning_duration(response, duration_ms):
                 await adispatch_custom_event_safely(
                     "on_reasoning_done", {"duration_ms": duration_ms}
@@ -671,9 +748,21 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             except Exception as error:
                 await self._report_model_load_error(error, selection)
 
-        model_input = [*prompts, *state.get("messages", [])]
+        messages = list(state.get("messages", []))
+        if isinstance(selection, ModelSelection) and bound_media_reader(tools):
+            messages = [media_references_only(m) for m in messages]
+            budget = self.context_budget_policy.resolve(selection)
+            used = await self.token_counter.acount(
+                system_prompts=tuple(prompts),
+                messages=tuple(messages),
+                tools=tuple(tools),
+            )
+            messages, _ = await prepare_media(
+                messages, tools, budget.available_input_tokens - used
+            )
+        model_input = [*prompts, *messages]
         while True:
-            response = await self._invoke_model(model, model_input)
+            response = await self._invoke_model(model, model_input, request_selection)
             if response is not None:
                 self._record_model_response(response)
                 return cast(State, {"messages": [response]})
@@ -691,7 +780,9 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             await self._report_model_load_error(error, prepared.selection)
             return Command(goto="compact")
 
-        response = await self._invoke_model(model, list(prepared.messages))
+        response = await self._invoke_model(
+            model, list(prepared.messages), prepared.request_selection
+        )
         if response is None:
             return Command(goto="compact")
         try:

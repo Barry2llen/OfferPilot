@@ -38,7 +38,7 @@ import {
 } from "@/app/lib/chat/run-state";
 const terminal = (run: ChatRun) => isTerminal(run.status);
 
-export function useChatStream() {
+export function useChatStream(resetSignal = 0) {
   const { t } = useTranslation();
   const tRef = useRef(t);
   useEffect(() => {
@@ -47,7 +47,6 @@ export function useChatStream() {
   const { state: app } = useAppContext();
   const {
     setThreadId,
-    setThreadRequiresImageInput,
     setAgentStatus,
     bumpChatHistoryVersion,
   } = useAppActions();
@@ -66,6 +65,8 @@ export function useChatStream() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [assignedThreadId, setAssignedThreadId] = useState<string>();
+  const latestReset = useRef(resetSignal);
   const submitRef = useRef(false);
   const compactingThreads = useRef(new Set<string>());
   const wakeRef = useRef<(() => void) | null>(null);
@@ -75,6 +76,11 @@ export function useChatStream() {
   const retrySubmission = useRef<{ signature: string; key: string } | null>(
     null,
   );
+
+  useEffect(() => {
+    latestReset.current = resetSignal;
+    retrySubmission.current = null;
+  }, [resetSignal]);
 
   const publish = useCallback((next: ChatStreamState, token = false) => {
     stateRef.current = next;
@@ -96,12 +102,13 @@ export function useChatStream() {
     const tid = app.currentThreadId;
     const controller = new AbortController();
     const current = () => !controller.signal.aborted;
+    const rawAttachmentUrl = chatFilesApi.threadRawUrl(tid);
     const labels = () => ({
       toolError: tRef.current("errors.toolError"),
       streamError: tRef.current("errors.streamError"),
       incompleteStream: tRef.current("errors.streamError"),
       agentInterrupted: tRef.current("errors.agentInterrupted"),
-      rawAttachmentUrl: chatFilesApi.rawUrl,
+      rawAttachmentUrl,
     });
     const delay = (ms: number) =>
       new Promise<void>((resolve) => {
@@ -126,8 +133,6 @@ export function useChatStream() {
         event.event === "token" || event.event === "reasoning",
       );
       for (const effect of result.effects) {
-        if (effect.type === "requires_image_input")
-          setThreadRequiresImageInput(effect.value);
         if (effect.type === "agent_status") setAgentStatus(effect.value);
       }
     };
@@ -137,7 +142,6 @@ export function useChatStream() {
       try {
         const history = await aiChatApi.getHistory(tid!);
         if (!current()) return null;
-        setThreadRequiresImageInput(history.requires_image_input);
         historyCompacted = history.context_compacted;
         setActionError(null);
         return history.messages;
@@ -197,7 +201,7 @@ export function useChatStream() {
                 mapChatHistory(
                   history,
                   createChatState(),
-                  chatFilesApi.rawUrl,
+                  rawAttachmentUrl,
                   historyCompacted,
                 ).state,
               );
@@ -230,7 +234,7 @@ export function useChatStream() {
           const base = mapChatHistory(
             baseHistory,
             createChatState(),
-            chatFilesApi.rawUrl,
+            rawAttachmentUrl,
             historyCompacted,
           ).state;
           const reset = () =>
@@ -238,7 +242,7 @@ export function useChatStream() {
               beginChat(base, run.prompt, undefined, {
                 draftAttachments: parseAttachments(
                   run.resolved_attachments,
-                  chatFilesApi.rawUrl,
+                  rawAttachmentUrl,
                 ),
               }),
             );
@@ -462,7 +466,6 @@ export function useChatStream() {
     updateRuns,
     setThreadId,
     setAgentStatus,
-    setThreadRequiresImageInput,
     bumpChatHistoryVersion,
   ]);
 
@@ -501,6 +504,7 @@ export function useChatStream() {
           threadId,
           command,
           options?.fileIds,
+          options?.pastedFileIndices,
           options?.thinkingOverride,
           options?.localFiles?.map((file) => [
             file.name,
@@ -518,7 +522,9 @@ export function useChatStream() {
           key,
         );
         retrySubmission.current = null;
-        if (threadRef.current === (threadId ?? null)) {
+        const sameDraft = latestReset.current === resetSignal;
+        if (!threadId && sameDraft) setAssignedThreadId(run.thread_id);
+        if (sameDraft && threadRef.current === (threadId ?? null)) {
           setThreadId(run.thread_id);
           updateRuns([run]);
           if (!activeRef.current) {
@@ -526,7 +532,7 @@ export function useChatStream() {
               beginChat(stateRef.current, run.prompt, undefined, {
                 draftAttachments: parseAttachments(
                   run.resolved_attachments,
-                  chatFilesApi.rawUrl,
+                  chatFilesApi.threadRawUrl(run.thread_id),
                 ),
               }),
             );
@@ -549,7 +555,7 @@ export function useChatStream() {
         setSubmitting(false);
       }
     },
-    [setThreadId, bumpChatHistoryVersion, publish, updateRuns],
+    [setThreadId, bumpChatHistoryVersion, publish, updateRuns, resetSignal],
   );
 
   const answerInput = useCallback(
@@ -591,7 +597,7 @@ export function useChatStream() {
         mapChatHistory(
           messages,
           createChatState(),
-          chatFilesApi.rawUrl,
+          chatFilesApi.threadRawUrl(threadRef.current),
           compacted,
         ).state,
       );
@@ -606,6 +612,7 @@ export function useChatStream() {
     pendingInputs,
     connectionState,
     submitting,
+    assignedThreadId,
     historyLoading,
     startChat,
     compactContext,

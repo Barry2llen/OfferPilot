@@ -82,7 +82,20 @@ The three subprojects keep their dependencies and commands independent:
   supported, unsupported and unknown image, audio and video inputs.
 - AI conversations: `/ai/chat` for synchronous responses and
   `/ai/chat/stream` for SSE streaming, with text, image, PDF, DOCX, and common
-  text-file attachments.
+  text-file attachments. Drag media into chat or use the file picker. Audio
+  (MP3, WAV, M4A, OGG, FLAC) and video (MP4, WebM, MOV, MKV) support up to
+  512 MiB per file. The library retains originals. Open an attachment in chat
+  history to preview it in supported browsers or download it.
+  The Agent can [read a region or interval](backend/docs/chat-runs.md#reading-media-attachments)
+  again in the same thread, including after context compaction.
+  Chat sends native media automatically when the message contains at most
+  four media items and 8,192 estimated media tokens. Unsupported inputs
+  remain available by reference. JD screenshot analysis can fall back to
+  OCR with the same model.
+- [Long pastes](backend/docs/chat-runs.md#pasted-text) become private text
+  attachments above 2,000 estimated tokens per paste. Preview or remove
+  them in the composer, then reopen them in history. They stay out of
+  the reusable file library.
   Thinking text and its recorded duration are restored from saved conversation
   history for provider content blocks as well as legacy reasoning metadata.
   Assistant messages show visible text only; Responses reasoning and tool-call
@@ -357,9 +370,12 @@ AI streaming events include `thread`, `token`, `tool_start`, `tool_progress`,
 `snapshot`, `final`, and `error`. The
 frontend also supports `reasoning` events. A `thread` event can include
 `resolved_attachments`, `attachment_count`, and
-`requires_image_input`, which let the frontend restore formal file IDs and
-show a non-blocking notice when an image-attachment thread switches to a
-text-only model.
+`requires_image_input`. The last field remains for older clients. Model
+settings display detected input capabilities. The legacy
+`supports_image_input` value is accepted but no longer controls delivery.
+The backend creates `tb_model_media_observation` at startup and records
+input acceptance and explicit rejection independently per provider,
+effective protocol, model ID and modality.
 
 Resume upload and replacement endpoints return parsing progress as
 `text/event-stream` events: `resume`, `progress`, `model_error`,

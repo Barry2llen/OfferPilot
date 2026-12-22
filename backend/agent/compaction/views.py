@@ -91,7 +91,14 @@ def with_image_pages(
         )
     return (
         *entries,
-        CompactedMessage(HumanMessage(content=blocks), (), "rewrite", "image_read"),
+        CompactedMessage(
+            HumanMessage(
+                content=blocks, additional_kwargs={"_context_image_pages": True}
+            ),
+            (),
+            "rewrite",
+            "image_read",
+        ),
     )
 
 

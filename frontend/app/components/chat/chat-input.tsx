@@ -1,6 +1,9 @@
-import { ArrowUp, FolderOpen, Plus, Square, TriangleAlert, Upload } from "lucide-react";
+import { ArrowUp, FolderOpen, Plus, RotateCcw, Square, TriangleAlert, Upload, X } from "lucide-react";
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { formatLocaleNumber } from "@/app/lib/i18n";
+import { needsPasteAttachment } from "@/app/lib/chat/paste";
+import AttachmentViewer from "./attachment-viewer";
 import FormDrawer from "@/app/components/ui/form-drawer";
 import { useMediaQuery } from "@/app/hooks/use-media-query";
 import { useDismiss } from "@/app/hooks/use-dismiss";
@@ -13,6 +16,7 @@ import {
   chatFilesApi,
   CHAT_ATTACHMENT_ACCEPT,
   isSupportedChatAttachment,
+  mediaKind,
 } from "@/app/lib/api/chat-files";
 
 import type {
@@ -20,20 +24,47 @@ import type {
 } from "@/app/lib/api/types";
 import type { ChatAttachmentItem } from "@/app/lib/chat/types";
 
-interface LocalUploadItem {
+interface ReadyUpload {
   key: string;
   file: File;
   previewUrl?: string;
+  /** Undefined for manual uploads, null until a new conversation gets an ID. */
+  pasteThread?: string | null;
 }
+
+function asDraftAttachment(item: ReadyUpload): ChatAttachmentItem {
+  return {
+    fileId: null,
+    originalFilename: item.file.name,
+    mediaType: item.file.type || null,
+    injectionMode: item.pasteThread !== undefined ? "paste" : null,
+    pending: true,
+    previewUrl: item.previewUrl,
+    sizeBytes: item.file.size,
+  };
+}
+
+interface FailedPaste {
+  key: string;
+  file: null;
+  pasteThread: string | null;
+  name: string;
+  text: string;
+}
+
+type LocalUploadItem = ReadyUpload | FailedPaste;
 
 export interface ChatComposerPayload {
   prompt: string;
   localFiles: File[];
+  pastedFileIndices: number[];
   fileIds: string[];
   draftAttachments: ChatAttachmentItem[];
 }
 
 interface ChatInputProps {
+  threadId?: string | null;
+  assignedThreadId?: string;
   onSend: (payload: ChatComposerPayload, onAccepted: () => void) => void;
   onStop: () => void;
   onCompact?: () => boolean;
@@ -42,7 +73,6 @@ interface ChatInputProps {
   disabled: boolean;
   disabledMessage?: string;
   submitting?: boolean;
-  noticeMessage?: string | null;
   warningMessage?: string | null;
   /** Controls rendered before the send button, e.g. the thinking intensity picker. */
   trailing?: ReactNode;
@@ -55,6 +85,8 @@ const SINGLE_LINE_MAX_HEIGHT = 44;
 const TEXTAREA_MAX_HEIGHT = 200;
 
 export default function ChatInput({
+  threadId = null,
+  assignedThreadId,
   onSend,
   onStop,
   onCompact,
@@ -63,7 +95,6 @@ export default function ChatInput({
   disabled,
   disabledMessage,
   submitting = false,
-  noticeMessage = null,
   warningMessage = null,
   trailing,
   resetSignal = 0,
@@ -81,13 +112,20 @@ export default function ChatInput({
   const [selectedLibraryFiles, setSelectedLibraryFiles] = useState<
     ChatFileListItem[]
   >([]);
-  const [localUploads, setLocalUploads] = useState<LocalUploadItem[]>([]);
+  const [uploads, setUploads] = useState<LocalUploadItem[]>([]);
+  const localUploads = uploads.filter((item) =>
+    item.pasteThread === undefined || item.pasteThread === threadId,
+  );
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
   const [wrapped, setWrapped] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentMenuRef = useRef<HTMLDivElement>(null);
   const uploadIdRef = useRef(0);
+  const pasteIdRef = useRef(0);
+  const previewUrls = useRef(new Set<string>());
+  const [preview, setPreview] = useState<File | null>(null);
+  const readyUploads = localUploads.filter((item) => item.file !== null);
   const lastResetSignal = useRef(resetSignal);
   const hasDraftAttachments =
     selectedLibraryFiles.length > 0 || localUploads.length > 0;
@@ -125,15 +163,37 @@ export default function ChatInput({
 
   useDismiss(attachmentMenuRef, attachmentMenuOpen, () => setAttachmentMenuOpen(false));
 
+  // Bind pastes added during the first request, even if history was opened meanwhile.
+  useLayoutEffect(() => {
+    if (assignedThreadId) {
+      setUploads((current) => current.map((item) =>
+        item.pasteThread === null ? { ...item, pasteThread: assignedThreadId } : item,
+      ));
+    }
+  }, [assignedThreadId]);
+
+  useEffect(() => {
+    const urls = previewUrls.current;
+    return () => urls.forEach((url) => URL.revokeObjectURL(url));
+  }, []);
+
+  useEffect(() => {
+    const retained = new Set(uploads.map((item) => item.file && item.previewUrl));
+    for (const url of previewUrls.current) {
+      if (!retained.has(url)) {
+        URL.revokeObjectURL(url);
+        previewUrls.current.delete(url);
+      }
+    }
+  }, [uploads]);
+
   useEffect(() => {
     if (resetSignal === lastResetSignal.current) return;
     lastResetSignal.current = resetSignal;
     setInput("");
+    setPreview(null);
     setSelectedLibraryFiles([]);
-    setLocalUploads((current) => {
-      current.forEach((item) => item.previewUrl && URL.revokeObjectURL(item.previewUrl));
-      return [];
-    });
+    setUploads((current) => current.filter((item) => item.pasteThread != null));
     setAttachmentMenuOpen(false);
     textareaRef.current?.focus();
   }, [resetSignal]);
@@ -148,28 +208,15 @@ export default function ChatInput({
       rawUrl: chatFilesApi.rawUrl(file.id),
       sizeBytes: file.size_bytes,
     })),
-    ...localUploads.map((item) => ({
-      fileId: null,
-      originalFilename: item.file.name,
-      mediaType: item.file.type || null,
-      injectionMode: null,
-      pending: true,
-      previewUrl: item.previewUrl,
-      sizeBytes: item.file.size,
-    })),
+    ...readyUploads.map(asDraftAttachment),
   ];
 
+  const canSend = Boolean(input.trim() || hasDraftAttachments)
+    && !disabled && !submitting && readyUploads.length === localUploads.length;
+
   const handleSend = () => {
+    if (!canSend) return;
     const trimmed = input.trim();
-    if (
-      (!trimmed &&
-        localUploads.length === 0 &&
-        selectedLibraryFiles.length === 0) ||
-      disabled ||
-      submitting
-    ) {
-      return;
-    }
     if (trimmed === "/compact") {
       if (onCompact?.()) setInput("");
       return;
@@ -177,22 +224,53 @@ export default function ChatInput({
     onSend(
       {
         prompt: input,
-        localFiles: localUploads.map((item) => item.file),
+        localFiles: readyUploads.map((item) => item.file),
+        pastedFileIndices: readyUploads.flatMap((item, index) => item.pasteThread !== undefined ? [index] : []),
         fileIds: selectedLibraryFiles.map((file) => file.id),
         draftAttachments: buildDraftAttachments(),
       },
       () => {
+        const sentKeys = new Set(readyUploads.map((item) => item.key));
+        setUploads((current) => current.filter((item) => !sentKeys.has(item.key)));
+        if (lastResetSignal.current !== resetSignal) return;
         setInput((current) => (current === input ? "" : current));
         const sentIds = new Set(selectedLibraryFiles.map((file) => file.id));
-        const sentKeys = new Set(localUploads.map((item) => item.key));
         setSelectedLibraryFiles((current) =>
           current.filter((file) => !sentIds.has(file.id)),
         );
-        setLocalUploads((current) =>
-          current.filter((item) => !sentKeys.has(item.key)),
-        );
       },
     );
+  };
+
+  const createPaste = (paste: FailedPaste): LocalUploadItem => {
+    try {
+      const file = new File([paste.text], paste.name, { type: "text/plain" });
+      return { key: paste.key, file, pasteThread: paste.pasteThread };
+    } catch {
+      addToast(t("attachments.pasteFailed"), "error");
+      return paste;
+    }
+  };
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (disabled) return;
+    const text = event.clipboardData.getData("text/plain");
+    if (!needsPasteAttachment(text)) return;
+    event.preventDefault();
+    const index = ++pasteIdRef.current;
+    const item = createPaste({
+      key: "paste-" + index,
+      pasteThread: threadId,
+      name: t("attachments.pasteName", { index: formatLocaleNumber(index) }),
+      text,
+      file: null,
+    });
+    setUploads((current) => [...current, item]);
+  };
+
+  const retryPaste = (paste: FailedPaste) => {
+    const replacement = createPaste(paste);
+    setUploads((current) => current.map((item) => item.key === paste.key ? replacement : item));
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -234,8 +312,8 @@ export default function ChatInput({
     fileInputRef.current?.click();
   };
 
-  const handleFileSelection = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const pickedFiles = Array.from(event.target.files ?? []);
+  const [dragging, setDragging] = useState(false);
+  const addFiles = useCallback((pickedFiles: File[]) => {
     const supported: LocalUploadItem[] = [];
 
     for (const file of pickedFiles) {
@@ -246,22 +324,53 @@ export default function ChatInput({
         );
         continue;
       }
+      if (mediaKind(file.name) && file.size > 512 * 1024 * 1024) {
+        addToast(t("attachments.large", { name: file.name }), "warning");
+        continue;
+      }
       uploadIdRef.current += 1;
+      const previewUrl = isAttachmentImage(file.name, file.type) ? URL.createObjectURL(file) : undefined;
+      if (previewUrl) previewUrls.current.add(previewUrl);
       supported.push({
         key: `upload-${uploadIdRef.current}`,
         file,
-        previewUrl: isAttachmentImage(file.name, file.type)
-          ? URL.createObjectURL(file)
-          : undefined,
+        previewUrl,
       });
     }
 
     if (supported.length > 0) {
-      setLocalUploads((prev) => [...prev, ...supported]);
+      setUploads((prev) => [...prev, ...supported]);
     }
 
-    event.target.value = "";
-  };
+  }, [addToast, t]);
+
+  useEffect(() => {
+    const canDrop = () => !disabled && !document.querySelector("dialog[open]");
+    function over(event: DragEvent) {
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      const allowed = canDrop();
+      event.dataTransfer.dropEffect = allowed ? "copy" : "none";
+      setDragging(allowed);
+    }
+    function leave(event: DragEvent) {
+      if (!event.relatedTarget) setDragging(false);
+    }
+    function drop(event: DragEvent) {
+      setDragging(false);
+      if (!event.dataTransfer?.files.length) return;
+      event.preventDefault();
+      if (canDrop()) addFiles(Array.from(event.dataTransfer.files));
+    }
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+    };
+  }, [addFiles, disabled]);
 
   const removeLibraryFile = (fileId: string) => {
     setSelectedLibraryFiles((prev) =>
@@ -270,13 +379,7 @@ export default function ChatInput({
   };
 
   const removeLocalUpload = (uploadKey: string) => {
-    setLocalUploads((prev) => {
-      const target = prev.find((upload) => upload.key === uploadKey);
-      if (target?.previewUrl) {
-        URL.revokeObjectURL(target.previewUrl);
-      }
-      return prev.filter((upload) => upload.key !== uploadKey);
-    });
+    setUploads((prev) => prev.filter((upload) => upload.key !== uploadKey));
   };
 
   const filteredLibraryFiles = libraryFiles.filter((file) => {
@@ -293,8 +396,6 @@ export default function ChatInput({
   const selectedLibraryIds = new Set(
     selectedLibraryFiles.map((file) => file.id),
   );
-  const canSend =
-    Boolean(input.trim() || hasDraftAttachments) && !disabled && !submitting;
 
   const multiline = wrapped || hasDraftAttachments || input.includes("\n");
 
@@ -306,24 +407,31 @@ export default function ChatInput({
         multiple
         accept={CHAT_ATTACHMENT_ACCEPT}
         className="hidden"
-        onChange={handleFileSelection}
+        onChange={(event) => {
+          addFiles(Array.from(event.target.files ?? []));
+          event.target.value = "";
+        }}
       />
 
+      {dragging && (
+        <div className="pointer-events-none fixed inset-3 z-50 flex flex-col items-center justify-center gap-2 rounded-3xl border-2 border-dashed border-primary-500 bg-surface-primary/90 text-text-primary backdrop-blur-sm" role="status">
+          <Upload size={32} aria-hidden="true" />
+          <strong>{t("attachments.drop")}</strong>
+          <span className="text-sm text-text-secondary">{t("attachments.limit")}</span>
+        </div>
+      )}
       <div className="mx-auto w-full max-w-3xl">
         <div role="status">
-          {(noticeMessage || warningMessage) && (
+          {warningMessage && (
             <div className="mb-2 flex items-start gap-2 rounded-xl bg-warning-bg px-3 py-2 text-xs leading-relaxed text-text-primary">
               <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning-text" aria-hidden="true" />
-              <div className="min-w-0 space-y-1 wrap-anywhere">
-                {noticeMessage && <p>{noticeMessage}</p>}
-                {warningMessage && <p>{warningMessage}</p>}
-              </div>
+              <p className="min-w-0 wrap-anywhere">{warningMessage}</p>
             </div>
           )}
         </div>
         <div className={`composer-surface relative ${multiline ? "is-multiline" : ""}`}>
           {hasDraftAttachments && (
-            <div className="composer-attachments">
+            <div className="composer-attachments max-h-[30dvh] overflow-y-auto">
               {selectedLibraryFiles.map((file) => (
                 <ChatAttachmentCard
                   key={file.id}
@@ -338,20 +446,29 @@ export default function ChatInput({
                   onRemove={() => removeLibraryFile(file.id)}
                 />
               ))}
-              {localUploads.map((item) => (
+              {localUploads.map((item) => item.file ? (
                 <ChatAttachmentCard
                   key={item.key}
-                  attachment={{
-                    fileId: null,
-                    originalFilename: item.file.name,
-                    mediaType: item.file.type || null,
-                    pending: true,
-                    previewUrl: item.previewUrl,
-                    sizeBytes: item.file.size,
-                  }}
+                  attachment={asDraftAttachment(item)}
                   variant="composer"
+                  onClick={item.pasteThread !== undefined ? () => setPreview(item.file) : undefined}
                   onRemove={() => removeLocalUpload(item.key)}
                 />
+              ) : (
+                <div className="flex min-w-0 items-center gap-2 rounded-2xl bg-error-bg p-3 text-error-text" key={item.key}>
+                  <div className="min-w-0 text-xs">
+                    <p className="truncate font-semibold">{item.name}</p>
+                    <p>{t("attachments.pasteFailed")}</p>
+                  </div>
+                  <button type="button" className="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold hover:bg-surface-primary" onClick={() => retryPaste(item)}
+                    aria-label={t("attachments.retryPaste", { filename: item.name })}>
+                    <RotateCcw size={14} /> {t("common.retry")}
+                  </button>
+                  <button type="button" className="composer-icon-button" onClick={() => removeLocalUpload(item.key)}
+                    aria-label={t("attachments.remove", { filename: item.name })}>
+                    <X size={16} />
+                  </button>
+                </div>
               ))}
             </div>
           )}
@@ -400,6 +517,7 @@ export default function ChatInput({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
               placeholder={
                 disabled
                   ? disabledMessage ?? t("chat.configureModel")
@@ -442,6 +560,10 @@ export default function ChatInput({
           {t(touchShortcuts ? "appearance.mobileKeyboard" : "appearance.keyboard")}
         </p>
       </div>
+
+      {preview && (
+        <AttachmentViewer file={preview} name={preview.name} onClose={() => setPreview(null)} />
+      )}
 
       <FormDrawer
         open={pickerOpen}

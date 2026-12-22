@@ -49,6 +49,26 @@ def check_ocr() -> None:
     RapidOCR()
 
 
+def check_media() -> None:
+    import wave
+
+    import av
+    from PIL import Image
+
+    from utils.chat_media import inspect_media, read_media
+
+    path = Path("sample.wav")
+    with wave.open(str(path), "wb") as out:
+        out.setparams((1, 2, 16000, 0, "NONE", ""))
+        out.writeframes(bytes(3200))
+    _, data = read_media(path, dict(inspect_media(path), start_ms=0, end_ms=50))
+    if not data.startswith(b"RIFF"):
+        raise RuntimeError("Audio slicing failed.")
+    Image.new("RGB", (4, 4)).save("sample.png")
+    for codec in ("libx264", "aac"):
+        av.Codec(codec, "w")
+
+
 def check_catalog() -> None:
     from services.catalog_snapshot import BUNDLED, CatalogSnapshot
 
@@ -63,6 +83,7 @@ def run_self_check() -> int:
         "docx": check_docx,
         "ocr": check_ocr,
         "catalog": check_catalog,
+        "media": check_media,
     }
     results: dict[str, dict[str, object]] = {}
     original_directory = Path.cwd()

@@ -117,7 +117,7 @@ class AIChatRequest(BaseModel):
     )
     file_ids: list[str] = Field(
         default_factory=list,
-        description="List of historical file IDs to reuse in the current request.",
+        description="File library IDs to reuse. Thread-only pasted text is excluded.",
         examples=[["A1B2C3"]],
     )
 
@@ -253,7 +253,7 @@ class AIChatHistorySummary(BaseModel):
     )
     requires_image_input: bool = Field(
         default=False,
-        description="Whether the current thread contains image-mode attachments, so the frontend can warn that a text-only model may not use the original images.",
+        description="Legacy indicator of image-mode attachment links. Native delivery depends on current model capabilities and attachment limits.",
         examples=[True],
     )
     context_compacted: bool = Field(
@@ -394,7 +394,7 @@ class AIChatStreamRequest(BaseModel):
     )
     file_ids: list[str] = Field(
         default_factory=list,
-        description="List of historical file IDs to reuse in the current request.",
+        description="File library IDs to reuse. Thread-only pasted text is excluded.",
         examples=[["A1B2C3"]],
     )
     command: AIChatCommand | None = Field(

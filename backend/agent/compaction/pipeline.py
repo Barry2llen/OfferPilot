@@ -11,6 +11,7 @@ from langchain_core.messages import (
 
 from schemas.config.base import Config, ContextCompactionConfig
 from schemas.context_compaction import CompactionStages
+from utils.chat_attachment_content import media_references_only
 
 from ..base import ContextCompactionStatus
 from .budget import DefaultContextBudgetPolicy
@@ -33,7 +34,7 @@ from .protocols import (
     Compactor,
     TokenCounter,
 )
-from .retrieval import bound_registry
+from .retrieval import bound_registry, can_read_image_pages
 from .token_counter import ApproximateTokenCounter
 from .views import (
     model_messages_for_state,
@@ -77,9 +78,12 @@ class PipelineCompactor(Compactor):
         )
         entries = view_entries(raw_messages, snapshot, registry)
         message_groups([entry.rendered for entry in entries])
-        if registry and getattr(
-            request.runtime.state.get("model"), "supports_image_input", False
-        ):
+        if registry:
+            entries = tuple(
+                replace(entry, rendered=media_references_only(entry.rendered))
+                for entry in entries
+            )
+        if registry and can_read_image_pages(request.tools):
             entries = with_image_pages(entries, registry)
         if not request.manual and not request.estimate_only:
             check_progress(raw_messages)

@@ -70,17 +70,19 @@ def create_app(
             auto_update=target_config.model_catalog.auto_update,
         )
         app.state.model_catalog = catalog
-        app.state.context_budget_policy = DefaultContextBudgetPolicy(
-            target_config.context_compaction,
-            ModelCapacityService(
-                target_config.context_compaction, snapshot=catalog.current_snapshot
-            ),
-        )
         app.state.database = configure_database_manager(target_config.database)
         app.state.async_database = configure_async_database_manager(
             target_config.database
         )
         app.state.database.initialize_tables()
+        app.state.context_budget_policy = DefaultContextBudgetPolicy(
+            target_config.context_compaction,
+            ModelCapacityService(
+                target_config.context_compaction,
+                snapshot=catalog.current_snapshot,
+                database=app.state.database,
+            ),
+        )
         app.state.analysis_events = AnalysisEventHub()
         app.state.resume_extraction_jobs = ResumeExtractionJobManager(
             config=target_config,
@@ -91,6 +93,7 @@ def create_app(
             config=target_config,
             database=app.state.database,
             event_hub=app.state.analysis_events,
+            context_budget_policy=app.state.context_budget_policy,
         )
         app.state.checkpointer = DatabaseCheckpointer(
             app.state.database,

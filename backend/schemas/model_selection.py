@@ -286,7 +286,6 @@ class ModelSelectionCreate(_ModelSelectionFields):
                     "provider_name": "default-openai",
                     "model_name": "gpt-4o-mini",
                     "display_name": "Writing assistant",
-                    "supports_image_input": True,
                 }
             ]
         }
@@ -302,7 +301,8 @@ class ModelSelectionCreate(_ModelSelectionFields):
     )
     supports_image_input: bool = Field(
         default=False,
-        description="Legacy image sending preference, independent of detected capabilities.",
+        description="Ignored legacy preference retained for compatibility. Input capabilities are detected automatically.",
+        deprecated=True,
         examples=[True],
     )
     api_mode: Literal["auto", "responses", "chat_completions"] = Field(
@@ -327,7 +327,6 @@ class ModelSelectionUpdate(_ModelSelectionFields):
                     "provider_name": "compatible-main",
                     "model_name": "custom-model",
                     "display_name": "Writing assistant",
-                    "supports_image_input": False,
                 }
             ]
         }
@@ -345,7 +344,8 @@ class ModelSelectionUpdate(_ModelSelectionFields):
     )
     supports_image_input: bool | None = Field(
         default=None,
-        description="Legacy image sending preference. Omit to keep the saved preference.",
+        description="Ignored legacy preference retained for compatibility. Omit to preserve the stored value.",
+        deprecated=True,
         examples=[False],
     )
     api_mode: Literal["auto", "responses", "chat_completions"] | None = Field(
@@ -419,7 +419,8 @@ class ModelSelectionResponse(_ModelSelectionFields):
         description="Exact model ID sent to the provider.", examples=["gpt-4o-mini"]
     )
     supports_image_input: bool = Field(
-        description="Legacy image sending preference, independent of detected capabilities.",
+        description="Stored legacy value. Use metadata.image_input for the automatically detected capability.",
+        deprecated=True,
         examples=[True],
     )
     context_window_tokens: int = Field(

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef, type RefObject } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
@@ -7,6 +7,7 @@ import { ToastProvider } from "@/app/components/ui/toast";
 import type { ChatRun, PendingQueryInput } from "@/app/lib/api/types";
 import i18n from "@/app/lib/i18n";
 import ChatArea from "./chat-area";
+import ChatMessage from "./chat-message";
 import ChatRunPanel from "./chat-run-panel";
 
 const failedRun: ChatRun = {
@@ -26,12 +27,16 @@ const pendingInput: PendingQueryInput = {
 };
 
 beforeAll(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true, value(this: HTMLDialogElement) { this.open = true; },
+  });
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
     configurable: true, value: vi.fn(),
   });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 afterAll(() => {
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
 });
 
@@ -58,6 +63,21 @@ function view({ historyLoading = false, pending = false, pendingInputRef }: {
 
 describe.each(["en-US", "zh-CN"])("chat status visibility in %s", (locale) => {
   beforeEach(async () => { await i18n.changeLanguage(locale); });
+
+  it("loads the original paste only on demand and keeps its scoped download available", async () => {
+    const text = "  source\r\n\t<script>raw</script>\n";
+    const read = vi.fn().mockResolvedValue(new Response(text));
+    vi.stubGlobal("fetch", read);
+    const rawUrl = "/ai/files/paste/raw?thread_id=t";
+    const attachment = { fileId: "paste", originalFilename: "example.txt", injectionMode: "paste", rawUrl };
+    render(<ChatMessage message={{ id: "message", role: "user", content: "", attachments: [attachment] }} />);
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /example.txt/ }));
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(dialog.querySelector("pre")?.textContent).toBe(text));
+    expect(read).toHaveBeenCalledWith(rawUrl, expect.objectContaining({ headers: { "Accept-Language": locale } }));
+    expect(screen.getByRole("link", { name: i18n.t("attachments.download") }).getAttribute("href")).toBe(rawUrl);
+  });
 
   it("shows failed runs, connection state, and submission errors with an empty history", () => {
     render(view());

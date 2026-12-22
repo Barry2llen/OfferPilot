@@ -579,6 +579,7 @@ async def update_model_provider(
     },
 )
 async def delete_model_provider(
+    request: Request,
     provider_name: str = Path(
         ...,
         description="Model provider configuration name to delete.",
@@ -601,6 +602,9 @@ async def delete_model_provider(
             detail=f"Model provider not found: {provider_name}",
         )
     _commit_or_rollback(session)
+    request.app.state.context_budget_policy.capacity_service.forget_provider(
+        provider_name
+    )
     return Response(status_code=204)
 
 

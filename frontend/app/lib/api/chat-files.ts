@@ -1,10 +1,23 @@
-import { apiRequest, apiUrl } from "./client";
+import { apiRequest, apiUrl, localeHeaders } from "./client";
 import type { ChatFileDetail, ChatFileListItem } from "./types";
 
 export const chatFilesApi = {
   list: () => apiRequest<ChatFileListItem[]>("/ai/files"),
 
   get: (fileId: string) => apiRequest<ChatFileDetail>(`/ai/files/${fileId}`),
+
+  threadRawUrl: (threadId: string | null) => (fileId: string, mode: string) => {
+    const url = chatFilesApi.rawUrl(fileId);
+    return mode === "paste" && threadId
+      ? url + "?thread_id=" + encodeURIComponent(threadId)
+      : url;
+  },
+
+  async readText(url: string, signal: AbortSignal) {
+    const response = await fetch(url, { signal, headers: localeHeaders(), cache: "no-store" });
+    if (!response.ok) throw new Error(response.statusText);
+    return response.text();
+  },
 
   rawUrl: (fileId: string) => apiUrl(`/ai/files/${fileId}/raw`),
 };
@@ -42,9 +55,21 @@ export const CHAT_BINARY_EXTENSIONS = [
   ".jpeg",
 ];
 
+export const CHAT_AUDIO = [".mp3", ".wav", ".m4a", ".ogg", ".flac"];
+export const CHAT_VIDEO = [".mp4", ".webm", ".mov", ".mkv"];
+
+export function mediaKind(name: string) {
+  const ext = "." + name.split(".").pop()?.toLowerCase();
+  if (CHAT_AUDIO.includes(ext)) return "audio";
+  if (CHAT_VIDEO.includes(ext)) return "video";
+  return null;
+}
+
 export const CHAT_ATTACHMENT_EXTENSIONS = [
   ...CHAT_TEXT_EXTENSIONS,
   ...CHAT_BINARY_EXTENSIONS,
+  ...CHAT_AUDIO,
+  ...CHAT_VIDEO,
 ];
 
 export const CHAT_ATTACHMENT_ACCEPT = CHAT_ATTACHMENT_EXTENSIONS.join(",");

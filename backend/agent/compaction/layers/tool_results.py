@@ -54,12 +54,26 @@ class ToolResultCompactor:
         limit = (
             min(self.max_characters, 1200) if context.registry else self.max_characters
         )
-        for entry in context.entries:
+        # A freshly requested attachment page must reach at least one inference.
+        # A synthetic image page may follow the same group of parallel calls.
+        latest_batch = len(context.entries)
+        for entry in reversed(context.entries):
+            if (
+                not isinstance(entry.rendered, ToolMessage)
+                and entry.layer != "image_read"
+            ):
+                break
+            latest_batch -= 1
+        for index, entry in enumerate(context.entries):
             message = entry.rendered
             if (
                 not isinstance(message, ToolMessage)
                 or message.name == "query"
                 or message.name in RETRIEVAL_NAMES
+                or (
+                    index >= latest_batch
+                    and message.name in ("read_pasted_text", "read_media_attachment")
+                )
                 or not isinstance(message.content, str)
                 or is_truncated_tool_result(message)
                 or len(message.content) <= limit

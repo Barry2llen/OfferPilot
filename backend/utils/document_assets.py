@@ -16,6 +16,7 @@ from exceptions import (
     UnsupportedResumePreviewFileError,
 )
 from utils import document_parser
+from utils.chat_media import MEDIA_TYPES
 from utils.garble_text import detect_garbled_text
 
 _DIRECT_IMAGE_MIME_TYPES = {
@@ -48,6 +49,7 @@ _TEXT_FILE_SUFFIXES = {
     ".sql",
 }
 _CHAT_SUPPORTED_SUFFIXES = {
+    *MEDIA_TYPES,
     ".pdf",
     ".docx",
     *set(_DIRECT_IMAGE_MIME_TYPES),

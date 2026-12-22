@@ -244,7 +244,7 @@ function toolCallToMessage(entry: ToolCallEntry, id: string): ChatMessage {
 
 function normalizeAttachmentRef(
   attachment: ChatAttachmentRef,
-  rawUrl?: (fileId: string) => string,
+  rawUrl?: ChatStreamLabels["rawAttachmentUrl"],
 ): ChatAttachmentItem {
   return {
     fileId: attachment.file_id,
@@ -252,13 +252,13 @@ function normalizeAttachmentRef(
     mediaType: attachment.media_type,
     injectionMode: attachment.injection_mode,
     pending: false,
-    rawUrl: rawUrl?.(attachment.file_id),
+    rawUrl: rawUrl?.(attachment.file_id, attachment.injection_mode),
   };
 }
 
 export function parseAttachments(
   value: unknown,
-  rawUrl?: (fileId: string) => string,
+  rawUrl?: ChatStreamLabels["rawAttachmentUrl"],
 ): ChatAttachmentItem[] {
   if (!Array.isArray(value)) return [];
 
@@ -349,6 +349,9 @@ export function buildStreamBody(
   if (threadId) formData.append("thread_id", threadId);
   for (const fileId of fileIds) formData.append("file_ids", fileId);
   for (const file of localFiles) formData.append("files", file);
+  for (const index of options?.pastedFileIndices ?? []) {
+    formData.append("pasted_file_indices", String(index));
+  }
   return formData;
 }
 
@@ -518,12 +521,6 @@ export function reduceChatEvent(
     case "thread": {
       if (typeof data.thread_id === "string") {
         effects.push({ type: "thread_updated", threadId: data.thread_id });
-      }
-      if (typeof data.requires_image_input === "boolean") {
-        effects.push({
-          type: "requires_image_input",
-          value: data.requires_image_input,
-        });
       }
       if (next.userMessageId) {
         const resolvedAttachments = parseAttachments(
@@ -947,7 +944,7 @@ function shouldDisplayHistoryMessage(message: ChatMessage): boolean {
 export function mapChatHistory(
   historyMessages: AIChatHistoryMessage[] | ChatHistoryMessage[],
   state: ChatStreamState,
-  rawUrl?: (fileId: string) => string,
+  rawUrl?: ChatStreamLabels["rawAttachmentUrl"],
   contextCompacted = false,
 ): ChatReducerResult {
   let next = resetChatTransient(state);

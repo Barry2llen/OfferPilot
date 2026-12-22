@@ -689,7 +689,7 @@ class ChatRunManager:
                         upload_dir=self.config.chat_file_upload_dir,
                     )
                     for file_id in sub.get("file_ids", []):
-                        files.get_file_detail(file_id)
+                        files.get_file_detail(file_id, thread_id=tid)
 
             await asyncio.to_thread(validate_files)
             initial = messages_from_dict([sub["human_message"]])

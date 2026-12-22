@@ -17,13 +17,18 @@ from agent.compaction.retrieval import context_tools
 from agent.compaction.sources import RETRIEVAL_NAMES
 from agent.graphs.model_call import ModelCallGraph
 from agent.tools.base import normalize_tools, resolve_tools
+from agent.tools.chat_media import media_tools
+from agent.tools.chat_paste import paste_tools
 from db.engine import DatabaseManager
 from db.repositories import ContextCompactionSettingsRepository
 from schemas.config import Config
 from schemas.context_compaction import CompactionStages
+from schemas.model_selection import ModelSelection
 from services.context_compaction_settings_service import (
     ContextCompactionSettingsService,
 )
+from services.media_capabilities import media_protocol
+from services.model_capacity_service import ModelCapacityService
 
 from ...base import BaseAgent, GraphRuntime
 from ...prompts import PromptComposer, PromptFragment
@@ -109,7 +114,12 @@ class SupervisorAgent(BaseAgent[State]):
                 else None,
             )
         )
-        if context_database is not None and resolved_compactor is not None:
+        if context_database is not None:
+            capacity = (
+                context_budget_policy.capacity_service
+                if isinstance(context_budget_policy, DefaultContextBudgetPolicy)
+                else ModelCapacityService(self.config.context_compaction)
+            )
             base_tools = normalize_tools(self.tools)
             self.registry_cache = RegistryCache(context_database)
 
@@ -122,23 +132,40 @@ class SupervisorAgent(BaseAgent[State]):
                 ) or get_config().get("configurable", {}).get("thread_id")
                 if not thread:
                     return business
+                media = media_tools(
+                    context_database,
+                    self.config.chat_file_upload_dir,
+                    str(thread),
+                    runtime.state.get("messages", []),
+                    runtime.state.get("model"),
+                    capacity,
+                )
+                pastes = paste_tools(
+                    context_database,
+                    self.config.chat_file_upload_dir,
+                    str(thread),
+                    runtime.state.get("messages", []),
+                )
+                if resolved_compactor is None:
+                    return (*business, *media, *pastes)
                 registry = await asyncio.to_thread(
                     self.registry_cache.build,
                     str(thread),
                     runtime.state.get("messages", []),
                 )
+                model = runtime.state.get("model")
+                vision = bool(
+                    registry.images
+                    and isinstance(model, ModelSelection)
+                    and await asyncio.to_thread(
+                        media_protocol, model, capacity, "image"
+                    )
+                )
                 return (
                     *[t for t in business if t.name not in RETRIEVAL_NAMES],
-                    *context_tools(
-                        registry,
-                        vision=bool(
-                            getattr(
-                                runtime.state.get("model"),
-                                "supports_image_input",
-                                False,
-                            )
-                        ),
-                    ),
+                    *media,
+                    *pastes,
+                    *context_tools(registry, vision=vision),
                 )
 
             self.tools = with_history
