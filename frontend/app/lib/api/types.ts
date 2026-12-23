@@ -496,7 +496,14 @@ export interface PendingQueryInput extends PendingInputIdentity {
   selection_mode: QuerySelectionMode;
   options: QueryOption[];
 }
-export type PendingInput = PendingQueryInput | PendingErrorInput;
+export interface PendingPermissionInput extends PendingInputIdentity {
+  type: "permission";
+  tool_call_id: string;
+  tool_name: string;
+  reason: string;
+  parameters: Record<string, unknown>;
+}
+export type PendingInput = PendingQueryInput | PendingErrorInput | PendingPermissionInput;
 export interface ChatRun {
   run_id: string;
   thread_id: string;
@@ -515,4 +522,5 @@ export interface ChatRun {
 export type ConnectionState = "connected" | "reconnecting" | "idle";
 export type InputAnswer =
   | QueryAnswer
+  | { type: "permission"; decision: "approve" | "deny" }
   | { type: "retry" };

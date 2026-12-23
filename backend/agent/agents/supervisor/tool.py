@@ -1,4 +1,5 @@
 import asyncio
+from functools import cache
 
 from langchain.tools import BaseTool
 from langgraph.config import get_config
@@ -21,22 +22,21 @@ async def get_all_tools(
     return await get_agent_tools(config=config)
 
 
-def with_host_shell(tools: list[BaseTool], config: Config) -> ToolsBuilder[State]:
+# Probe the fixed host environment at startup, outside any approval request.
+_host_shell = cache(ShellInfo.detect)
+
+
+async def with_host_shell(tools: list[BaseTool], config: Config) -> ToolsBuilder[State]:
     """Bind the application executor to each request's server-side thread."""
-    executor: LocalShellExecutor | None = None
-    detection = asyncio.Lock()
+    info = await asyncio.to_thread(_host_shell)
+    executor = LocalShellExecutor(info, config.shell_output_bytes)
 
     async def build(runtime: GraphRuntime[State]) -> tuple[BaseTool, ...]:
-        nonlocal executor
         thread = runtime.additional_keywords.get("thread_id") or get_config().get(
             "configurable", {}
         ).get("thread_id")
         if not thread:
             return tuple(tools)
-        async with detection:
-            if executor is None:
-                info = await asyncio.to_thread(ShellInfo.detect)
-                executor = LocalShellExecutor(info, config.shell_output_bytes)
         runtime.additional_keywords["shell_metadata"] = (
             "\nHost: " + executor.info.describe(str(thread))
         )

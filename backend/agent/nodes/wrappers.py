@@ -1,7 +1,11 @@
 from collections.abc import Callable
+from copy import deepcopy
 from functools import wraps
 from inspect import iscoroutinefunction
 from typing import Any
+
+from langchain_core.tools import BaseTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from utils.logger import logger
 
@@ -59,20 +63,36 @@ def require_fields(
     return decorator
 
 
-def requires_permission() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """
-    Decorate a tool call function to check for necessary permissions before execution.
-    """
+def requires_permission[T: BaseTool]() -> Callable[[T], T]:
+    """Mark a registered tool without changing the callable or execution schema."""
 
-    def decorator[**P, R](func: Callable[P, R]) -> Callable[P, R]:
-        @wraps(func)
-        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-
-            return func(*args, **kwargs)
-
-        return wrapper
+    def decorator(func: T) -> T:
+        if "reason" in func.args or "reason" in getattr(
+            func.args_schema, "model_fields", {}
+        ):
+            raise ValueError(f"{func.name}: reason is reserved for permission requests")
+        func.metadata = {**(func.metadata or {}), "requires_permission": True}
+        return func
 
     return decorator
 
 
-__all__ = ["require_fields", "requires_permission"]
+def protected(tool: BaseTool) -> bool:
+    return bool((tool.metadata or {}).get("requires_permission"))
+
+
+def model_tool(tool: BaseTool) -> BaseTool:
+    if not protected(tool) or "reason" in tool.args:
+        return tool
+    spec = deepcopy(convert_to_openai_tool(tool))
+    params = spec["function"].setdefault("parameters", {"type": "object"})
+    params.setdefault("properties", {})["reason"] = {
+        "type": "string",
+        "minLength": 1,
+        "description": "Briefly explain the purpose and expected effect in the user's language. Do not retry a denied action.",
+    }
+    params.setdefault("required", []).append("reason")
+    return tool.model_copy(update={"args_schema": params})
+
+
+__all__ = ["model_tool", "protected", "require_fields", "requires_permission"]

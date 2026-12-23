@@ -774,15 +774,25 @@ class ChatRunManager:
                             "tool_name": tool_name,
                             "tool_call_id": data["tool_call_id"],
                         }
+                        denied = getattr(output, "artifact", None)
+                        denied = (
+                            isinstance(denied, dict)
+                            and denied.get("error") == "user_denied"
+                        )
                         if (
-                            not failed
+                            denied
+                            or not failed
                             or tool_name == "shell"
                             or analysis
                             or (web_tool and isinstance(summary, list))
                         ):
                             payload["output"] = summary
                         if failed:
-                            if tool_name in ATTACHMENT_TOOL_NAMES and isinstance(
+                            if denied:
+                                payload["detail"] = translate(
+                                    "permissionDenied", sub["locale"]
+                                )
+                            elif tool_name in ATTACHMENT_TOOL_NAMES and isinstance(
                                 summary, str
                             ):
                                 payload["detail"] = summary
@@ -962,6 +972,8 @@ class ChatRunManager:
             # Let a newly scheduled coroutine enter its cleanup scope before cancelling.
             if not run.cancel_requested:
                 run.cancel_requested = True
+                # Reject late decisions without cancelling the waiter twice.
+                self.broker.closed.add(rid)
                 await asyncio.sleep(0)
                 run.task.cancel()
             await asyncio.gather(run.task, return_exceptions=True)

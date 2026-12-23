@@ -76,7 +76,8 @@ libraries. Installing the deb resolves its declared desktop dependencies.
 ## Host shell and session files
 
 The desktop backend runs Supervisor commands with its own account permissions
-without prompting. Commands can modify or delete files outside the workspace.
+after a separate approval for each call. Any client with backend access can
+approve. Commands can modify or delete files outside the workspace.
 The default directory is `~/.offerpilot/workspaces/<thread_id>/` in packaged
 builds. `OFFER_PILOT_RUNTIME_DIR` overrides the runtime root. Development uses
 the backend working directory. Deleting a conversation removes its workspace.

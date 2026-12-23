@@ -21,7 +21,7 @@ from schemas.command import BaseCommand
 from schemas.config import Config
 
 
-@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize("cancel", [False, True, "deny"])
 def test_shell_stream_history_and_deletion(
     temporary_app_config, monkeypatch, tmp_path, cancel
 ):
@@ -50,7 +50,11 @@ def test_shell_stream_history_and_deletion(
                 return AIMessage(
                     content="",
                     tool_calls=[
-                        {"id": "shell-1", "name": "shell", "args": {"command": command}}
+                        {
+                            "id": "shell-1",
+                            "name": "shell",
+                            "args": {"command": command, "reason": "输出测试内容"},
+                        }
                     ],
                 )
             return AIMessage(content="done")
@@ -59,9 +63,42 @@ def test_shell_stream_history_and_deletion(
     with TestClient(create_app(temporary_app_config)) as client:
         selection = _create_model_selection(client)
         body = {"selection_id": selection, "prompt": "run", "thread_id": "thread-shell"}
+        rid = client.post("/ai/chat/runs", json=body).json()["run_id"]
+        deadline = time.monotonic() + 15
+        while not (
+            cards := client.get(f"/ai/chat/runs/{rid}").json()["pending_inputs"]
+        ):
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        card = cards[0]
+        assert card["parameters"]["cwd"] == str(workspace("thread-shell"))
+        assert (
+            card["parameters"]["timeout"] == 30
+            and card["parameters"]["command"] == command
+        )
+        assert not workspace("thread-shell").exists()
+        url = f"/ai/chat/runs/{rid}/inputs/{card['request_id']}"
+        approval = {"type": "permission", "decision": "approve"}
+        assert (
+            client.post(
+                url, json={"answer": {**approval, "command": "echo changed"}}
+            ).status_code
+            == 422
+        )
+        if cancel == "deny":
+            assert (
+                client.post(
+                    url, json={"answer": {**approval, "decision": "deny"}}
+                ).status_code
+                == 200
+            )
+            stream = client.get(f"/ai/chat/runs/{rid}/events?after=1").text
+            assert "user_denied" in stream and "event: tool_start" not in stream
+            assert not workspace("thread-shell").exists()
+            assert "user_denied" in client.get("/ai/chats/thread-shell/history").text
+            return
+        assert client.post(url, json={"answer": approval}).status_code == 200
         if cancel:
-            rid = client.post("/ai/chat/runs", json=body).json()["run_id"]
-            deadline = time.monotonic() + 15
             while not (workspace("thread-shell") / "started").exists():
                 assert time.monotonic() < deadline
                 time.sleep(0.05)
@@ -71,7 +108,7 @@ def test_shell_stream_history_and_deletion(
             )
             response = client.get(f"/ai/chat/runs/{rid}/events")
         else:
-            response = client.post("/ai/chat/stream", json=body)
+            response = client.get(f"/ai/chat/runs/{rid}/events?after=1")
         assert response.status_code == 200
         assert "shell" in seen[0]
         if cancel:

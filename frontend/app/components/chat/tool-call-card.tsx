@@ -419,6 +419,9 @@ function DefaultSiteIcon() {
 
 function getToolDisplayName(entry: ToolCallEntry): string {
   if (entry.name === "shell") return i18n.t("chat.shell.title");
+  if (entry.output && typeof entry.output === "object" && "error" in entry.output && entry.output.error === "user_denied") {
+    return i18n.t("chat.permission.denied");
+  }
   if (isQueryTool(entry.name) && entry.status === "success") {
     return i18n.t("chat.askedQuestion");
   }

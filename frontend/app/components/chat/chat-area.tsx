@@ -164,7 +164,7 @@ export default function ChatArea({
               />
             ))}
 
-            {isStreaming && liveMessages.length === 0 && (
+            {isStreaming && !activityKey && liveMessages.length === 0 && (
               <ChatMessage
                 key="live-waiting"
                 message={{ id: "live-waiting", role: "assistant", content: "" }}

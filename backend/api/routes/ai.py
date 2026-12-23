@@ -1034,7 +1034,7 @@ async def subscribe_chat_run(
     "/chat/runs/{run_id}/inputs/{request_id}",
     response_model=ChatRunResponse,
     summary="Answer an input request",
-    description="Answer a pending dynamic query with selected_option_ids, optional free_text and note, or submit type=retry for an error. Single mode accepts one option or free text; multiple mode also accepts combinations. Empty answers, duplicate or unknown option IDs and invalid cardinality return 422. Wake the original execution without invoking the graph again. Identical answers (regardless of selection order) are idempotent; conflicting answers return 409.",
+    description="Decide a single permission request with type=permission and decision=approve or deny. Any client with backend access may decide. Parameters cannot be changed. Answer a pending dynamic query with selected_option_ids, optional free_text and note, or submit type=retry for an error. Single mode accepts one option or free text; multiple mode also accepts combinations. Empty answers, duplicate or unknown option IDs and invalid cardinality return 422. Wake the original execution without invoking the graph again. Identical answers (regardless of selection order) are idempotent; conflicting answers return 409.",
     response_description="Current run state.",
     responses=_RUN_ERRORS,
 )
@@ -1067,7 +1067,7 @@ async def cancel_chat_run(request: Request, run_id: str) -> dict[str, Any]:
         "Compatibility entry point for prompt submissions. Execution survives SSE disconnection. "
         "When enabled, Supervisor compacts its model view and requests input when a safe request cannot be prepared. "
         "Transient model failures, including during media delivery, can request retry input in the same run. "
-        "Answers use the separate run input endpoint. Legacy query/retry commands return 410. "
+        "Permission cards use input_required/input_resolved and pending_inputs with type=permission. Answers use the separate run input endpoint. Legacy query/retry commands return 410. "
         + _CHAT_MEDIA_DESCRIPTION
     ),
     response_description=(

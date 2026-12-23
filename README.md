@@ -438,8 +438,12 @@ unchanged.
 ## Host shell
 
 **Every Supervisor can run commands as the FastAPI account.** This includes
-desktop, development and self-hosted instances. There is no approval prompt,
-sandbox or enable switch. Commands can use the network and read, change or
+desktop, development and self-hosted instances. Each call requires manual
+approval in interactive chat. Review the actual command, directory, shell and
+timeout separately from the model's explanation. Any client with API access
+can request and approve commands, including its own. Approval does not
+authenticate a person. There is no sandbox or enable switch.
+Commands can use the network and read, change or
 delete anything that account can access. Restrict API access to trusted users
 and origins, including on local machines. Review the default wildcard CORS
 setting before deployment. Command text and captured output can appear in
@@ -461,7 +465,9 @@ outside the workspace before deleting the chat.
 
 Each call starts a fresh non-interactive process. Changes to environment
 variables or current directory last only for that call. Commands in one
-conversation run in sequence. Other conversations may run concurrently.
+conversation run in the order the backend accepts approvals. Waiting for a
+decision or a turn does not consume the command timeout. Other conversations
+may run concurrently.
 Wait for child processes within the command. Shell exit, cancellation, timeout
 and backend shutdown terminate remaining managed children. Closing an SSE
 connection leaves execution running. The timeout range is 1–300 seconds.

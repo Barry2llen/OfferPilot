@@ -62,6 +62,9 @@ def attachment_error_key(tool_name: str, output: Any) -> str | None:
 def summarize_tool_output(
     tool_name: str, output: Any, *, locale: Locale = DEFAULT_LOCALE
 ) -> Any:
+    artifact = getattr(output, "artifact", None)
+    if isinstance(artifact, dict) and artifact.get("error") == "user_denied":
+        return artifact
     if key := attachment_error_key(tool_name, output):
         return translate(key, locale)
     if tool_name == "shell":

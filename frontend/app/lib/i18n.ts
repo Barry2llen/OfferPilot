@@ -314,6 +314,11 @@ const zhCN = {
     noAnswer: "未记录答案",
     status: "状态",
     waitingUserDecision: "等待用户决定",
+    permission: {
+      title: "请求执行工具", approve: "批准本次", deny: "拒绝", denied: "已拒绝", busy: "正在提交…",
+      reason: "模型给出的理由", parameters: "调用参数", timeout: "超时", seconds: "{{count, number}} 秒",
+      warning: "命令将以宿主机后端账号的权限运行，可访问工作目录以外的文件。",
+    },
     shell: {
       title: "宿主机命令", cwd: "工作目录", stdout: "标准输出", stderr: "错误输出",
       duration: "{{ms}} 毫秒", exit: "退出码 {{code}}", truncated: "输出已截断，仅保留头尾",
@@ -1047,6 +1052,11 @@ const enUS = {
     noAnswer: "No answer recorded",
     status: "Status",
     waitingUserDecision: "Waiting for your decision",
+    permission: {
+      title: "Tool approval", approve: "Approve once", deny: "Deny", denied: "Denied", busy: "Submitting…",
+      reason: "Model’s reason", parameters: "Arguments", timeout: "Timeout", seconds: "{{count, number}} s",
+      warning: "Runs with the host backend account’s permissions and can access files outside this directory.",
+    },
     shell: {
       title: "Host command", cwd: "Working directory", stdout: "Standard output", stderr: "Standard error",
       duration: "{{ms}} ms", exit: "Exit code {{code}}", truncated: "Output truncated to the beginning and end",

@@ -186,6 +186,10 @@ class ChatHistoryService:
             tool_output = (
                 message
                 if str(message_name) in {"shell", QUERY_TOOL_NAME, *ANALYSIS_TOOL_NAMES}
+                or (
+                    isinstance(getattr(message, "artifact", None), dict)
+                    and message.artifact.get("error") == "user_denied"
+                )
                 else content
             )
             content = summarize_tool_output(

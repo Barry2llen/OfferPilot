@@ -113,7 +113,7 @@ def create_app(
         supervisor = SupervisorAgent(
             checkpointer=app.state.checkpointer,
             config=target_config,
-            tools=with_host_shell(supervisor_tools, target_config),
+            tools=await with_host_shell(supervisor_tools, target_config),
             context_database=app.state.database,
             context_budget_policy=app.state.context_budget_policy,
             compaction_model_resolver=DatabaseCompactionModelResolver(

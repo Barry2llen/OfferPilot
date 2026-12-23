@@ -107,3 +107,28 @@ describe.each(["en-US", "zh-CN"])("mobile answer failures in %s", (locale) => {
     expect(onAnswer).toHaveBeenCalledWith(errorInput, { type: "retry" });
   });
 });
+
+describe.each(["en-US", "zh-CN"])("permission cards in %s", (locale) => {
+  it("presents each call independently and submits only its decision", async () => {
+    await i18n.changeLanguage(locale);
+    const shell = { type: "permission" as const, request_id: "r1", run_id: "r", thread_id: "t",
+      tool_call_id: "a", tool_name: "shell", reason: "Inspect files",
+      parameters: { command: "ls -al", cwd: "/tmp/workspaces/test", shell: "/bin/bash", timeout: 30 } };
+    const other = { ...shell, tool_name: "save", request_id: "r2", tool_call_id: "b", parameters: { text: "hello" }};
+    const onAnswer = vi.fn(() => new Promise<void>(() => {}));
+    render(<ToastProvider>
+      <ChatRunPanel runs={[]} inputs={[shell, other]} connectionState="connected"
+        onAnswer={onAnswer} onCancel={async () => {}} onCancelQueued={async () => {}} />
+    </ToastProvider>);
+    expect(screen.getByText(shell.parameters.command)).toBeTruthy();
+    expect(screen.getByText(/hello/)).toBeTruthy();
+    const button = screen.getAllByRole("button", { name: i18n.t("chat.permission.approve") })[0];
+    fireEvent.click(button);
+    fireEvent.click(button);
+    fireEvent.click(screen.getAllByRole("button", { name: i18n.t("chat.permission.deny") })[1]);
+    expect(onAnswer.mock.calls).toEqual([
+      [shell, { type: "permission", decision: "approve" }],
+      [other, { type: "permission", decision: "deny" }],
+    ]);
+  });
+});

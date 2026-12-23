@@ -144,6 +144,40 @@ and their notes. Old-format tool calls and input answers are rejected. No data
 rewrite, database migration, multi-question questionnaire, configurable selection
 limit, new SSE event name, or pre-upgrade run recovery is introduced.
 
+## One-time tool approval
+
+Place `@requires_permission()` above `@tool` to require a decision in the
+model tool node. The model's schema gains a required string `reason`.
+The original function keeps its business arguments and injected runtime.
+A colliding argument name fails registration. Unmarked tools run normally.
+
+The same interactive input mechanism delivers this example in
+`input_required` and `pending_inputs`:
+
+```json
+{
+  "type": "permission", "request_id": "req-1", "run_id": "run-1",
+  "thread_id": "k4m7q2", "tool_call_id": "call-1", "source": "shell",
+  "tool_name": "shell", "reason": "List the saved files",
+  "parameters": {"command": "ls", "cwd": "/app/workspaces/k4m7q2", "shell": "/bin/bash", "timeout": 30}
+}
+```
+
+Post `{"answer":{"type":"permission","decision":"approve"}}` or replace
+`approve` with `deny` at `/ai/chat/runs/{run_id}/inputs/{request_id}`.
+Any client with access to this backend can decide. Deploy only within a
+trusted environment. The first valid decision wins. Identical repeats are
+idempotent during retention, conflicts return 409, expired requests 410
+and attempts to change parameters 422. All subscribers receive
+`input_resolved`. Each new call needs its own approval.
+
+Approval uses validated arguments including defaults. The client cannot
+supply execution data. Rejection yields `user_denied` without a tool start.
+Missing interaction yields `permission_unavailable`. Neither launches the tool.
+Calls can wait independently. Shell commands run serially in approval order
+per conversation. A dependent command should follow in a later model turn.
+Cancellation discards pending and queued calls. No approvals survive restart.
+
 ## Events and frontend reconciliation
 
 Events carry application `run_id`, `thread_id` and monotonic `event_id`. Tool
