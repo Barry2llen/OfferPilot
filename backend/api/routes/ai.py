@@ -59,6 +59,7 @@ from services import (
     ModelSelectionService,
     UploadedChatFile,
 )
+from services.shell import remove_workspace
 from utils.chat_media import MAX_MEDIA_BYTES, MEDIA_TYPES
 from utils.i18n import public_run_error, request_locale
 
@@ -431,7 +432,7 @@ async def get_chat_history(
     summary="Delete AI conversation history",
     description=(
         "Delete the LangGraph checkpoint, checkpoint blobs, and pending writes for a thread_id. "
-        "Deletion waits for admitted preparations and active execution before deleting history and attachment links. "
+        "Deletion removes the managed shell workspace and preserves external directories and link targets. Deletion waits for admitted preparations and active execution before deleting history and attachment links. "
         "Failed cleanup keeps the conversation closed to new runs until deletion succeeds."
     ),
     response_description="Deleted successfully with no response body.",
@@ -457,6 +458,8 @@ async def delete_chat_history(
                 request.app.state.checkpointer,
             )
             deleted = history_service.delete_history(thread_id)
+            if deleted:
+                remove_workspace(thread_id)
             _build_chat_file_service(request, session).delete_thread_attachments(
                 thread_id
             )
@@ -1073,7 +1076,7 @@ async def cancel_chat_run(request: Request, run_id: str) -> dict[str, Any]:
         + _CHAT_MEDIA_DESCRIPTION
     ),
     response_description=(
-        "SSE events include thread, token, reasoning, tool_start/progress/end/error, input_required/resolved, "
+        "Shell tool events include command, working directory and bounded output, even on command failure. SSE events include thread, token, reasoning, tool_start/progress/end/error, input_required/resolved, "
         "run_status, snapshot, final and error. The context_compaction event reports summary attempts, "
         "accepted summaries and failures. Analysis progress identifies its record and tool_call_id. "
         "Web tool_end output lists sources or a localized message for empty results. "

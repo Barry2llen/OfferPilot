@@ -46,6 +46,7 @@ def _metadata(runtime: GraphRuntime[State]) -> str:
     return (
         f"Today is {__import__('datetime').datetime.now().strftime('%Y-%m-%d')}.\n"
         f"You are called as '{_get_model_name(runtime.state)}' in OfferPilot's agent framework."
+        + runtime.additional_keywords.get("shell_metadata", "")
     )
 
 

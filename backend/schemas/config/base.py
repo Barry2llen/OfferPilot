@@ -181,6 +181,12 @@ class Config(BaseModel, frozen=True):
     )
 
     resume_upload_dir: str = "./data/resumes"
+    shell_output_bytes: int = Field(
+        default=32768,
+        ge=1,
+        description="Combined retained shell stdout and stderr bytes.",
+        examples=[32768],
+    )
     chat_file_upload_dir: str = "./data/chat_files"
 
     debug: bool = False
@@ -238,7 +244,8 @@ def load_config(config_path: str = "config.yaml") -> Config:
         return Config(**normalized)
     except ValidationError as error:
         if any(
-            item["loc"][:1] in {("context_compaction",), ("model_catalog",)}
+            item["loc"][:1]
+            in {("context_compaction",), ("model_catalog",), ("shell_output_bytes",)}
             for item in error.errors()
         ):
             raise

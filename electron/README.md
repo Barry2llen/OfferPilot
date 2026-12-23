@@ -73,6 +73,21 @@ sudo apt-get install -y binutils dpkg libgl1 libfontconfig1 libharfbuzz0b fonts-
 The renderer additionally requires the usual Electron GTK/NSS/GBM/audio
 libraries. Installing the deb resolves its declared desktop dependencies.
 
+## Host shell and session files
+
+The desktop backend runs Supervisor commands with its own account permissions
+without prompting. Commands can modify or delete files outside the workspace.
+The default directory is `~/.offerpilot/workspaces/<thread_id>/` in packaged
+builds. `OFFER_PILOT_RUNTIME_DIR` overrides the runtime root. Development uses
+the backend working directory. Deleting a conversation removes its workspace.
+See [host shell permissions and limits](../README.md#host-shell).
+
+The offline `--self-check` also executes a native command in a temporary path
+containing spaces and Chinese characters. The external shell uses the host
+library search paths, excluding the private bundled dependencies. On Windows
+the backend groups commands and their children in a Job Object. On Linux it
+uses a new process group per call.
+
 ## Linux compatibility libraries and offline self-check
 
 Aspose remains the DOCX renderer. The build fetches these pinned Ubuntu archive

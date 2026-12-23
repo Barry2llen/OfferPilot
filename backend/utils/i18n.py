@@ -22,6 +22,14 @@ MESSAGES: dict[str, dict[Locale, str]] = {
         "zh-CN": "未提取到可展示的搜索链接",
         "en-US": "No displayable search links were found",
     },
+    "shellFailed": {
+        "zh-CN": "Shell 命令执行失败。",
+        "en-US": "Shell command failed.",
+    },
+    "shellCancelled": {
+        "zh-CN": "Shell 命令已取消。",
+        "en-US": "Shell command cancelled.",
+    },
     "webToolFailed": {
         "zh-CN": "网页工具调用失败，请稍后重试。",
         "en-US": "The web tool failed. Please try again later.",

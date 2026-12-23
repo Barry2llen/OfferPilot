@@ -435,6 +435,41 @@ returns matching `Content-Language` and localizes known errors and temporary
 progress messages. AI output, user input, and source documents remain
 unchanged.
 
+## Host shell
+
+**Every Supervisor can run commands as the FastAPI account.** This includes
+desktop, development and self-hosted instances. There is no approval prompt,
+sandbox or enable switch. Commands can use the network and read, change or
+delete anything that account can access. Restrict API access to trusted users
+and origins, including on local machines. Review the default wildcard CORS
+setting before deployment. Command text and captured output can appear in
+chat history and model requests. Keep secrets out of commands.
+
+The model receives the operating system, architecture, selected shell, version
+when available and default directory. Windows prefers PowerShell 7 and falls
+back to Windows PowerShell. Linux tries the user's shell, Bash and sh. Commands
+use the host PATH. Missing tools are reported without automatic installation.
+
+The first `shell(command, cwd=None, timeout=30)` call creates
+`workspaces/<thread_id>/` under the backend runtime directory. Special IDs are
+encoded to prevent path and case collisions. Relative paths start there and
+absolute paths are allowed. Files survive restarts and context compaction.
+Deleting the conversation removes that directory and its contents, leaving
+external directories and link targets intact. Copy files you want to keep
+outside the workspace before deleting the chat.
+
+Each call starts a fresh non-interactive process. Changes to environment
+variables or current directory last only for that call. Commands in one
+conversation run in sequence. Other conversations may run concurrently.
+Wait for child processes within the command. Shell exit, cancellation, timeout
+and backend shutdown terminate remaining managed children. Closing an SSE
+connection leaves execution running. The timeout range is 1–300 seconds.
+
+The expandable tool card shows the command, working directory, stdout, stderr,
+exit code, duration and any timeout or truncation. Set `shell_output_bytes`
+in the backend configuration to change the combined 32768-byte output limit.
+Large outputs retain the beginning and end of each stream.
+
 ## Supervisor analysis tools
 
 Chat can run resume and job-description analysis with the selected conversation

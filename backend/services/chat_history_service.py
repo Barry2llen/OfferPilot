@@ -185,7 +185,7 @@ class ChatHistoryService:
         if message_type == "tool" and message_name is not None:
             tool_output = (
                 message
-                if str(message_name) in {QUERY_TOOL_NAME, *ANALYSIS_TOOL_NAMES}
+                if str(message_name) in {"shell", QUERY_TOOL_NAME, *ANALYSIS_TOOL_NAMES}
                 else content
             )
             content = summarize_tool_output(

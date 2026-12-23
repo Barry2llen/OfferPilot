@@ -42,6 +42,9 @@ context_compaction:
   # Per-model overrides in Model Settings take precedence.
   model_context_windows: {}
 
+# Combined stdout and stderr bytes retained per shell command.
+shell_output_bytes: 32768
+
 cors:
   allow_origins:
     - "*"

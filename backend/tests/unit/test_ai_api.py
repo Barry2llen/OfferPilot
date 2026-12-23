@@ -21,6 +21,85 @@ from schemas.command import BaseCommand
 from schemas.config import Config
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+def test_shell_stream_history_and_deletion(
+    temporary_app_config, monkeypatch, tmp_path, cancel
+):
+    import sys
+    import time
+
+    from services.shell import workspace
+
+    monkeypatch.chdir(tmp_path)
+    seen = []
+    command = "echo shell-output; exit 7"
+    if cancel:
+        command = "echo shell-output; echo ready > started; " + (
+            "Start-Sleep 60" if sys.platform == "win32" else "sleep 60"
+        )
+    prompts = []
+
+    class Model:
+        def bind_tools(self, tools):
+            seen.append([tool.name for tool in tools])
+            return self
+
+        async def ainvoke(self, messages):
+            prompts.append(str(messages[0].content))
+            if len(seen) == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"id": "shell-1", "name": "shell", "args": {"command": command}}
+                    ],
+                )
+            return AIMessage(content="done")
+
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", lambda _: Model())
+    with TestClient(create_app(temporary_app_config)) as client:
+        selection = _create_model_selection(client)
+        body = {"selection_id": selection, "prompt": "run", "thread_id": "thread-shell"}
+        if cancel:
+            rid = client.post("/ai/chat/runs", json=body).json()["run_id"]
+            deadline = time.monotonic() + 15
+            while not (workspace("thread-shell") / "started").exists():
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+            assert (
+                client.post(f"/ai/chat/runs/{rid}/cancel").json()["status"]
+                == "cancelled"
+            )
+            response = client.get(f"/ai/chat/runs/{rid}/events")
+        else:
+            response = client.post("/ai/chat/stream", json=body)
+        assert response.status_code == 200
+        assert "shell" in seen[0]
+        if cancel:
+            snapshot = json.loads(response.text.split("data: ", 1)[1])
+            failures = [
+                event["data"]
+                for event in snapshot["events"]
+                if event["event"] == "tool_error"
+            ]
+            assert len(failures) == 1
+            assert failures[0]["output"]["error"] == "cancelled"
+        else:
+            assert "event: tool_error" in response.text
+        assert str(workspace("thread-shell")) in prompts[0]
+        assert ("event: final" in response.text) == (not cancel)
+        history = client.get("/ai/chats/thread-shell/history").json()
+        output = next(m["content"] for m in history["messages"] if m["role"] == "tool")
+        assert output["command"] == command
+        if cancel:
+            assert output["error"] == "cancelled"
+        else:
+            assert output["exit_code"] == 7
+        assert output["stdout"].strip() == "shell-output"
+        assert workspace("thread-shell").is_dir()
+        assert client.delete("/ai/chats/thread-shell").status_code == 204
+        assert not workspace("thread-shell").exists()
+
+
 def test_history_pagination_only_materializes_requested_page(
     temporary_app_config, monkeypatch
 ):

@@ -743,6 +743,7 @@ class ChatRunManager:
                         }
                         if (
                             not failed
+                            or tool_name == "shell"
                             or analysis
                             or (web_tool and isinstance(summary, list))
                         ):
@@ -752,6 +753,10 @@ class ChatRunManager:
                                 summary, str
                             ):
                                 payload["detail"] = summary
+                            elif tool_name == "shell":
+                                payload["detail"] = translate(
+                                    "shellFailed", sub["locale"]
+                                )
                             elif web_tool:
                                 payload["detail"] = translate(
                                     "webToolFailed", sub["locale"]
@@ -852,6 +857,7 @@ class ChatRunManager:
                     result is not None
                     and (
                         tool_name in ANALYSIS_TOOL_NAMES
+                        or tool_name == "shell"
                         or (
                             tool_name in SEARCH_RESULT_TOOL_NAMES
                             and isinstance(result, list)
@@ -861,7 +867,9 @@ class ChatRunManager:
                     final_payload["output"] = result
                 if not succeeded:
                     final_payload["detail"] = (
-                        result
+                        translate("shellCancelled", sub["locale"])
+                        if tool_name == "shell" and status == "cancelled"
+                        else result
                         if tool_name in ATTACHMENT_TOOL_NAMES
                         and isinstance(result, str)
                         else result["error"]

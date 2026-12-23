@@ -77,6 +77,20 @@ def check_catalog() -> None:
         raise RuntimeError("Missing Models.dev license.")
 
 
+def check_shell() -> None:
+    import asyncio
+
+    from services.shell import LocalShellExecutor, ShellInfo
+
+    executor = LocalShellExecutor(ShellInfo.detect())
+    Path("中文 path").mkdir()
+    result = asyncio.run(
+        executor.execute("check", "echo 你好", str(Path("中文 path").absolute()), 15)
+    )
+    if result.exit_code != 0 or "你好" not in result.stdout:
+        raise RuntimeError(str(result))
+
+
 def run_self_check() -> int:
     checks: dict[str, Callable[[], None]] = {
         "pdf": check_pdf,
@@ -84,6 +98,7 @@ def run_self_check() -> int:
         "ocr": check_ocr,
         "catalog": check_catalog,
         "media": check_media,
+        "shell": check_shell,
     }
     results: dict[str, dict[str, object]] = {}
     original_directory = Path.cwd()
