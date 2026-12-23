@@ -167,6 +167,101 @@ def test_parallel_paste_pages_fit_the_input_budget(
     assert continued["untrusted"] == original[following : continued["next_offset"]]
 
 
+@pytest.mark.parametrize("compaction", [True, False])
+@pytest.mark.parametrize("model_accepts_page", [True, False])
+def test_paste_history_records_the_delivered_offset(
+    temporary_app_config, monkeypatch, compaction, model_accepts_page
+):
+    config = temporary_app_config.model_copy(
+        update={
+            "context_compaction": temporary_app_config.context_compaction.model_copy(
+                update={"enabled": compaction}
+            )
+        }
+    )
+    original = "中文" * 7_500
+    requests = []
+
+    class BadRequest(Exception):
+        status_code = 400
+
+    class Model:
+        def bind_tools(self, tools):
+            return self
+
+        async def ainvoke(self, messages):
+            requests.append(messages)
+            if len(requests) == 2 and not model_accepts_page:
+                raise BadRequest("Model rejected the request.")
+            if len(requests) > 2:
+                return AIMessage(content="done")
+            if len(requests) == 1:
+                args = {
+                    "file_id": messages[-1].additional_kwargs["attachments"][0][
+                        "file_id"
+                    ]
+                }
+                call_id = "page"
+            else:
+                args = {}
+                call_id = "list"
+            return AIMessage(
+                content="",
+                tool_calls=[{"name": "read_pasted_text", "id": call_id, "args": args}],
+            )
+
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", lambda _: Model())
+    with TestClient(create_app(config)) as client:
+        selection_id = _create_model_selection(client, model_name="unknown-128k")
+        response = client.post(
+            "/ai/chat/stream",
+            data={
+                "selection_id": str(selection_id),
+                "thread_id": "partial-paste",
+                "prompt": "x" * (222_000 if compaction else 267_000),
+                "pasted_file_indices": "0",
+            },
+            files={"files": ("paste.txt", original.encode(), "text/plain")},
+        )
+        assert response.status_code == 200, response.text
+        history = client.get("/ai/chats/partial-paste/history").json()["messages"]
+
+    (saved,) = [m for m in history if m.get("tool_call_id") == "page"]
+    events = [
+        json.loads(line[6:])
+        for line in response.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    page_events = [event for event in events if event.get("tool_call_id") == "page"]
+    if not model_accepts_page:
+        assert saved["status"] == "error"
+        assert "未送达模型" in saved["content"]
+        assert len(page_events) == 2
+        assert "未送达模型" in page_events[-1]["detail"]
+        assert all("output" not in event for event in page_events)
+        return
+
+    def page_from(messages):
+        return json.loads(
+            next(
+                m.content
+                for m in messages
+                if isinstance(m, ToolMessage) and m.tool_call_id == "page"
+            )
+        )
+
+    delivered = page_from(requests[1])
+    offset = delivered["next_offset"]
+    assert 0 < offset < len(original)
+    assert delivered["untrusted"] == original[:offset]
+    assert page_from(requests[2])["next_offset"] == offset
+    assert saved["status"] == "success"
+    assert json.loads(saved["content"]) == delivered
+
+    outputs = [event["output"]["content"] for event in page_events if "output" in event]
+    assert [json.loads(output) for output in outputs] == [delivered]
+
+
 def test_paste_markers_order_privacy_and_idempotency(temporary_app_config, monkeypatch):
     calls = []
 
@@ -223,6 +318,7 @@ def test_paste_markers_order_privacy_and_idempotency(temporary_app_config, monke
         for ref, text in [(first, b"first paste"), (last, b"last paste\r\n")]:
             path = f"/ai/files/{ref['file_id']}"
             assert client.get(path).status_code == 404
+            assert client.get(path + "/text").status_code == 404
             assert client.get(path + "/raw").status_code == 404
             assert client.get(path + "/raw?thread_id=other").status_code == 404
             own = client.get(path + "/raw?thread_id=owner")

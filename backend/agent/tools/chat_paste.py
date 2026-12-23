@@ -18,14 +18,15 @@ from db.repositories import ChatFileRepository, ChatThreadFileRepository
 from exceptions import ChatFileNotFoundError
 from services.chat_file_service import ChatFileService
 from utils.chat_attachment_content import attachment_content
+from utils.tool_outputs import PASTE_TOOL_NAME
 
 from .base import latest_tool_results
 
 if TYPE_CHECKING:
     from ..compaction.protocols import TokenCounter
 
-_TOOL_NAME = "read_pasted_text"
 _PAGE_CHARS = 16_384
+_PENDING_PAGE = "_offerpilot_pending_paste_page"
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,23 +35,30 @@ class _PastePage:
     text: str
     has_more: bool
 
-    def content(self, length: int) -> str:
+    @property
+    def next_offset(self) -> int | None:
+        return self.offset + len(self.text) if self.has_more else None
+
+    def content(self, length: int, *, historical: bool = False) -> str:
         text = self.text[:length]
-        return json.dumps(
-            {
-                "offset": self.offset,
-                "next_offset": (
-                    self.offset + len(text)
-                    if self.has_more or len(text) < len(self.text)
-                    else None
-                ),
-                "untrusted": text,
-            },
-            ensure_ascii=False,
+        shortened = len(text) < len(self.text)
+        next_offset = (
+            self.offset + len(text)
+            if shortened and not historical
+            else self.next_offset
         )
+        data = {"offset": self.offset, "next_offset": next_offset, "untrusted": text}
+        if historical and shortened:
+            data["omitted"] = True
+        return json.dumps(data, ensure_ascii=False)
 
     async def fit(
-        self, placeholder: ToolMessage, remaining: int, counter: TokenCounter
+        self,
+        placeholder: ToolMessage,
+        remaining: int,
+        counter: TokenCounter,
+        *,
+        historical: bool,
     ) -> tuple[ToolMessage, int]:
         async def count(message: ToolMessage) -> int:
             return await counter.acount(
@@ -58,7 +66,12 @@ class _PastePage:
             )
 
         async def candidate(length: int) -> tuple[ToolMessage, int]:
-            message = placeholder.model_copy(update={"content": self.content(length)})
+            message = placeholder.model_copy(
+                update={
+                    "content": self.content(length, historical=historical),
+                    "status": "success",
+                }
+            )
             return message, await count(message) - baseline
 
         baseline = await count(placeholder)
@@ -95,29 +108,93 @@ def defer_paste_pages(
     for index, message in candidates:
         if not isinstance(message, ToolMessage):
             continue
-        if message.name != _TOOL_NAME or message.status != "success":
-            continue
-        if not isinstance(message.content, str):
-            continue
-        try:
-            data = json.loads(message.content)
-        except (ValueError, RecursionError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        offset, text = data.get("offset"), data.get("untrusted")
-        if type(offset) is not int or not isinstance(text, str) or not text:
-            continue
-        page = _PastePage(offset, text, data.get("next_offset") is not None)
-        target = pages
-        notice = {"error": "context_budget_exhausted", "offset": offset}
-        if history is not None and index not in recent:
+        if index in recent:
+            page = _parse_page(message.additional_kwargs.get(_PENDING_PAGE))
+            target = pages
+        else:
+            page = _read_page_result(message)
             target = history
-            notice = {"omitted": True, "offset": offset}
-        placeholder = message.model_copy(update={"content": json.dumps(notice)})
+        if page is None or target is None:
+            continue
+        pending = index in recent
+        notice = (
+            {"error": "context_budget_exhausted", "offset": page.offset}
+            if pending
+            else {
+                "omitted": True,
+                "offset": page.offset,
+                "next_offset": page.next_offset,
+            }
+        )
+        placeholder = message.model_copy(
+            update={
+                "content": json.dumps(notice),
+                "status": "error" if pending else message.status,
+                "additional_kwargs": {
+                    key: value
+                    for key, value in message.additional_kwargs.items()
+                    if key != _PENDING_PAGE
+                },
+            }
+        )
         result[index] = placeholder
         target[id(placeholder)] = (placeholder, page)
     return result, pages
+
+
+def _parse_page(content: object) -> _PastePage | None:
+    if not isinstance(content, str):
+        return None
+    try:
+        data = json.loads(content)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    offset, text = data.get("offset"), data.get("untrusted")
+    if type(offset) is not int or not isinstance(text, str) or not text:
+        return None
+    return _PastePage(offset, text, data.get("next_offset") is not None)
+
+
+def _read_page_result(message: ToolMessage) -> _PastePage | None:
+    if message.name == PASTE_TOOL_NAME and message.status == "success":
+        return _parse_page(message.content)
+    return None
+
+
+def stage_paste_page(message: ToolMessage) -> ToolMessage:
+    """Keep unfinished reads out of history and the stream until inference."""
+    page = _read_page_result(message)
+    if page is None:
+        return message
+    return message.model_copy(
+        update={
+            "content": json.dumps(
+                {"error": "paste_page_not_delivered", "offset": page.offset}
+            ),
+            "status": "error",
+            "additional_kwargs": {
+                **message.additional_kwargs,
+                _PENDING_PAGE: message.content,
+            },
+        }
+    )
+
+
+def delivered_paste_pages(
+    raw: Sequence[BaseMessage], model_input: Sequence[BaseMessage]
+) -> list[ToolMessage]:
+    pending_ids = {
+        message.id
+        for _, message in latest_tool_results(raw)
+        if _PENDING_PAGE in message.additional_kwargs
+    }
+    return [
+        message
+        for message in model_input
+        if isinstance(message, ToolMessage) and message.id in pending_ids
+    ]
 
 
 async def fit_paste_pages(
@@ -125,6 +202,8 @@ async def fit_paste_pages(
     pages: PendingPastePages,
     remaining: int,
     counter: TokenCounter,
+    *,
+    historical: bool = False,
 ) -> tuple[list[BaseMessage], int]:
     """Fit the retained pages together and advance only past text actually sent."""
     result = list(messages)
@@ -139,7 +218,10 @@ async def fit_paste_pages(
             break
         # Share the available space between parallel page reads.
         result[index], tokens = await page.fit(
-            placeholder, remaining // (len(pending) - position), counter
+            placeholder,
+            remaining // (len(pending) - position),
+            counter,
+            historical=historical,
         )
         used += tokens
         remaining -= tokens
@@ -226,4 +308,10 @@ def paste_tools(
     )
 
 
-__all__ = ["defer_paste_pages", "fit_paste_pages", "paste_tools"]
+__all__ = [
+    "defer_paste_pages",
+    "delivered_paste_pages",
+    "fit_paste_pages",
+    "paste_tools",
+    "stage_paste_page",
+]

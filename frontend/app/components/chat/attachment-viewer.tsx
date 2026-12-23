@@ -2,24 +2,30 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Download, X } from "lucide-react";
-import { chatFilesApi } from "@/app/lib/api/chat-files";
+import { chatFilesApi, isChatTextAttachment } from "@/app/lib/api/chat-files";
 import { getAttachmentKind } from "./chat-attachment-card";
 
-type Source = { url: string; file?: never } | { url?: never; file: File };
+type Source =
+  | { url: string; fileId: string; pasted: boolean; file?: never }
+  | { url?: never; fileId?: never; pasted?: never; file: File };
 
 function TextPreview({ source }: { source: Source }) {
   const { t } = useTranslation();
   const [text, setText] = useState<string | null>();
-  const { file, url } = source;
+  const { file, url, fileId, pasted } = source;
   useEffect(() => {
     const controller = new AbortController();
-    const content = file ? file.text() : chatFilesApi.readText(url, controller.signal);
+    const content = file
+      ? file.text()
+      : pasted
+        ? chatFilesApi.readPastedText(url, controller.signal)
+        : chatFilesApi.readLibraryText(fileId, controller.signal);
     content.then(
       (value) => { if (!controller.signal.aborted) setText(value); },
       () => { if (!controller.signal.aborted) setText(null); },
     );
     return () => controller.abort();
-  }, [file, url]);
+  }, [file, url, fileId, pasted]);
 
   return typeof text === "string" ? (
     <pre tabIndex={0} className="min-h-0 overflow-auto overscroll-contain rounded-xl bg-surface-secondary p-4 font-mono text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</pre>
@@ -57,7 +63,7 @@ export default function AttachmentViewer(props: Source & {
           <h2 className="truncate text-sm font-semibold" title={name}>{name}</h2>
           <button type="button" aria-label={t("attachments.close")} onClick={() => ref.current?.close()} className="rounded-full p-2 hover:bg-surface-secondary"><X size={18} /></button>
         </header>
-        {kind === "text" ? (
+        {isChatTextAttachment(name) ? (
           <TextPreview source={props} />
         ) : !failed && kind === "image" ? (
           <img {...media} alt={name} className="min-h-0 rounded-xl object-contain" />

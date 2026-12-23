@@ -99,7 +99,7 @@ def _automatic(
     estimate_only: bool,
 ) -> tuple[list[BaseMessage], int]:
     result = list(messages)
-    used = count = wire_bytes = 0
+    used = media_tokens = count = wire_bytes = 0
     seen: set[str] = set()
     # A newer turn has priority. Never recover bytes from a summarized prefix.
     for index in reversed(range(len(result))):
@@ -127,23 +127,32 @@ def _automatic(
         new_ids = set(ids) - seen
         seen.update(ids)
         # Count every original in the message before looking at individual support.
-        if count + len(ids) > MAX_AUTO_ITEMS:
+        if len(ids) > MAX_AUTO_ITEMS:
             break
         infos = [json.loads(reader.request(file_id)) for file_id in ids]
         if any("kind" not in info for info in infos):
             continue
-        total = sum(_estimate(info) for info in infos)
-        if used + total > MAX_AUTO_TOKENS or used + total + len(ids) * 32 > remaining:
+        if sum(_estimate(info) for info in infos) > MAX_AUTO_TOKENS:
+            break
+        eligible = [
+            info
+            for info in infos
+            if info["file_id"] in new_ids
+            and info.get("requested")
+            # A/V is sent on submission or explicit subsequent reads.
+            and (index == len(result) - 1 or info["kind"] == "image")
+        ]
+        total = sum(_estimate(info) for info in eligible)
+        if (
+            count + len(eligible) > MAX_AUTO_ITEMS
+            or media_tokens + total > MAX_AUTO_TOKENS
+            or used + total + len(eligible) * 32 > remaining
+        ):
             break
 
         blocks: list[str | dict] = []
         previous_used = used
-        for info in infos:
-            if info["file_id"] not in new_ids or not info.get("requested"):
-                continue
-            if index != len(result) - 1 and info["kind"] != "image":
-                # A/V is only sent on submission or explicit subsequent reads.
-                continue
+        for info in eligible:
             if not estimate_only:
                 try:
                     block = reader.materialize(info)
@@ -170,7 +179,9 @@ def _automatic(
                         block,
                     ]
                 )
-            used += _estimate(info) + 32
+            cost = _estimate(info)
+            media_tokens += cost
+            used += cost + 32
             count += 1
         if blocks:
             original = (

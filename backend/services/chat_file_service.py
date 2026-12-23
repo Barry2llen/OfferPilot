@@ -143,6 +143,20 @@ class ChatFileService:
             filename=record.original_filename,
         )
 
+    def read_text_preview(self, file_id: str) -> str:
+        stored = self.get_file_raw(file_id)
+        path = Path(stored.path)
+        if not is_textual_chat_file(path):
+            raise UnsupportedChatFileError(
+                "Unsupported chat file type for text preview."
+            )
+        try:
+            return decode_text_file(path)
+        except (ResumeParsingError, OSError) as error:
+            raise ChatFileProcessingError(
+                "Could not decode the chat text attachment."
+            ) from error
+
     def store_files(
         self,
         uploaded_files: list[UploadedChatFile],

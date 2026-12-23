@@ -114,6 +114,18 @@ MESSAGES: dict[str, dict[Locale, str]] = {
         "zh-CN": "无法读取附件，请重试。",
         "en-US": "Could not read the attachment. Try again.",
     },
+    "pastePageNotDelivered": {
+        "zh-CN": "本次读取的粘贴文本未送达模型。",
+        "en-US": "The pasted text did not reach the model.",
+    },
+    "attachmentContextBudget": {
+        "zh-CN": "剩余模型上下文不足，无法读取此段附件。",
+        "en-US": "There is not enough model context to read this part of the attachment.",
+    },
+    "chatTextPreviewFailed": {
+        "zh-CN": "无法解码此文本附件，请下载原件查看。",
+        "en-US": "Could not decode this text attachment. Download the original to open it.",
+    },
     "mediaSize": {
         "zh-CN": "每个音频或视频文件不能超过 512 MiB。",
         "en-US": "Media exceeds 512 MiB.",
@@ -715,6 +727,8 @@ def _known_error_message(
         return translate("pasteIndexInvalid", locale)
     if raw == "Pasted text must be a UTF-8 .txt file.":
         return translate("pasteInvalid", locale)
+    if raw == "Could not decode the chat text attachment.":
+        return translate("chatTextPreviewFailed", locale)
     if "uploaded chat file is empty" in lowered or "uploaded file is empty" in lowered:
         return translate("emptyFile", locale)
     if "uploaded file name is required" in lowered:

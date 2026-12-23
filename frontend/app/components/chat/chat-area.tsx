@@ -183,8 +183,14 @@ export default function ChatArea({
         )}
 
         {children}
-        {preview?.rawUrl && (
-          <AttachmentViewer url={preview.rawUrl} name={preview.originalFilename} onClose={() => setPreview(null)} />
+        {preview?.rawUrl && preview.fileId && (
+          <AttachmentViewer
+            url={preview.rawUrl}
+            fileId={preview.fileId}
+            pasted={preview.injectionMode === "paste"}
+            name={preview.originalFilename}
+            onClose={() => setPreview(null)}
+          />
         )}
         <div ref={messagesEndRef} />
       </div>

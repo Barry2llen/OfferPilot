@@ -69,6 +69,13 @@ class ChatFileDetail(ChatFileListItem):
     pass
 
 
+class ChatTextPreview(BaseModel):
+    text: str = Field(
+        description="Decoded attachment text with original line endings.",
+        examples=["First line\r\nSecond line"],
+    )
+
+
 @dataclass(slots=True)
 class StoredChatFile:
     path: str
@@ -76,4 +83,10 @@ class StoredChatFile:
     filename: str
 
 
-__all__ = ["ChatAttachmentRef", "ChatFileDetail", "ChatFileListItem", "StoredChatFile"]
+__all__ = [
+    "ChatAttachmentRef",
+    "ChatFileDetail",
+    "ChatFileListItem",
+    "ChatTextPreview",
+    "StoredChatFile",
+]

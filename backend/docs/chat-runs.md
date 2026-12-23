@@ -249,6 +249,9 @@ documents. Oversize media returns HTTP 413. Unreadable media returns 422.
 Streaming WebM files without a declared duration can use track timestamps
 to determine the available interval.
 Use GET /ai/files/{file_id}/raw for the original, including byte ranges.
+For a reusable text attachment, use GET /ai/files/{file_id}/text to preview
+the text with the same encoding detection used for chat input. The raw
+download retains the source encoding and bytes.
 
 New pictures, audio and video use `injection_mode=media`. Only a reference
 is persisted in the message. The model request is built after resolving
@@ -262,6 +265,8 @@ check includes unsupported items. Exceeding either threshold keeps the
 entire batch as references. The remaining context and encoded byte limits
 also apply. Current attachments take priority over older images. If adding
 an older batch would exceed 16 MiB, the newer batches stay in the request.
+When combining turns, each original is counted once toward the request media
+limits. Text labels and message overhead count toward the context budget.
 Audio and video are sent on submission and explicit reads only.
 Ordinary tool results keep eligible images available for the next inference.
 An explicit media read takes priority over automatic image delivery.
@@ -293,6 +298,7 @@ or a decoding failure.
   relative to the top left. The maximum output area is 4,000,000 pixels.
 - For audio or video, supply `start_ms` inclusive and `end_ms` exclusive.
   Video clips include the frame already visible at the start of the interval.
+  Common display rotations are applied to the encoded frames.
   The maximum interval is 180 seconds for audio and 30 seconds for video.
   On `read_limit` the Agent can request smaller intervals without further
   user approval. It must report any gaps when the budget runs out.
@@ -330,6 +336,8 @@ Deleting the conversation removes the paste. The Supervisor's
 16,384 characters, shortened as needed to fit the model request's remaining
 input budget. `next_offset` advances by the characters delivered to the model.
 Follow it until it is null. `context_budget_exhausted` leaves the offset
-unchanged. With compaction disabled, the latest reads get space first.
-Earlier paste pages may be shortened or omitted in the model request.
-The original remains available at the same file ID and offsets.
+unchanged. The completed tool event and conversation history record the page
+from the successful model request. With compaction disabled, the latest reads
+get space first. Earlier paste content may be shortened or omitted in the
+model request while keeping the recorded continuation offset. The original
+remains available at the same file ID and offsets.

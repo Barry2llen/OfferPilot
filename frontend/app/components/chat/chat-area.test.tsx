@@ -90,6 +90,26 @@ describe.each(["en-US", "zh-CN"])("chat status visibility in %s", (locale) => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("previews decoded library text and keeps the original download", async () => {
+    const text = "中文教育背景\r\n职位要求";
+    const read = vi.fn().mockResolvedValue(Response.json({ text }));
+    vi.stubGlobal("fetch", read);
+    const rawUrl = "/ai/files/library/raw";
+    const attachment = { fileId: "library", originalFilename: "notes.txt", injectionMode: "text", rawUrl };
+    render(
+      <ChatArea messages={[{ id: "message", role: "user", content: "", attachments: [attachment] }]}
+        liveMessages={[]} isStreaming={false} historyLoading={false} streamError={null}
+        hasNoModel={false} onPrompt={() => {}} />
+    );
+    fireEvent.click(screen.getByRole("button", { name: /notes.txt/ }));
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(dialog.querySelector("pre")?.textContent).toBe(text));
+    expect(read).toHaveBeenCalledWith("/ai/files/library/text", expect.objectContaining({
+      headers: expect.objectContaining({ "Accept-Language": locale }),
+    }));
+    expect(screen.getByRole("link", { name: i18n.t("attachments.download") }).getAttribute("href")).toBe(rawUrl);
+  });
+
   it("shows failed runs, connection state, and submission errors with an empty history", () => {
     render(view());
     expect(screen.getByText(i18n.t("welcome.greeting"))).toBeTruthy();

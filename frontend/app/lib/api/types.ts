@@ -318,6 +318,10 @@ export interface ChatFileListItem {
 
 export type ChatFileDetail = ChatFileListItem;
 
+export interface ChatTextPreview {
+  text: string;
+}
+
 // ─── AI Chat ───
 export type AnalysisResourceType = "resume" | "job_description";
 

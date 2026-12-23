@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from fractions import Fraction
 from math import ceil
 from pathlib import Path
+from struct import unpack
 from typing import Any
 
 import av
@@ -37,6 +38,11 @@ MAX_MEDIA_BYTES = 512 << 20
 MAX_PIXELS = 4_000_000
 MAX_MS = {"audio": 180000, "video": 30000}
 _RATE = 16000
+_VIDEO_TRANSPOSES = {
+    90: Image.Transpose.ROTATE_90,
+    180: Image.Transpose.ROTATE_180,
+    270: Image.Transpose.ROTATE_270,
+}
 
 
 def _open(path: Path) -> InputContainer:
@@ -199,13 +205,11 @@ def _video(path: Path, start: int, end: int, pcm: bytes) -> bytes:
         ratio = min(
             1, 1280 / max(stream.codec_context.width, stream.codec_context.height)
         )
+        width = max(2, int(stream.codec_context.width * ratio) // 2 * 2)
+        height = max(2, int(stream.codec_context.height * ratio) // 2 * 2)
         video = dest.add_stream("libx264", rate=30)
-        video.codec_context.width = max(
-            2, int(stream.codec_context.width * ratio) // 2 * 2
-        )
-        video.codec_context.height = max(
-            2, int(stream.codec_context.height * ratio) // 2 * 2
-        )
+        video.codec_context.width = width
+        video.codec_context.height = height
         video.codec_context.pix_fmt = "yuv420p"
         video.codec_context.time_base = Fraction(1, 1000)
         # Keep packets in display order so we can set the last frame's duration.
@@ -236,16 +240,30 @@ def _video(path: Path, start: int, end: int, pcm: bytes) -> bytes:
 
         last = -100
         pending = None
+        transpose = None
         for relative, frame in clip_frames():
             # The first frame may be a hold from before the cut. Its remaining
             # display time can be shorter than one frame at the output rate.
             if last > 0 and relative - last < 32:
                 continue
-            image = frame.reformat(
-                width=video.codec_context.width,
-                height=video.codec_context.height,
-                format="yuv420p",
-            )
+            if last < 0 and (display := frame.side_data.get("DISPLAYMATRIX")):
+                matrix = unpack("=9i", bytes(display))
+                if matrix[0] * matrix[4] > matrix[1] * matrix[3]:
+                    transpose = _VIDEO_TRANSPOSES.get(frame.rotation % 360)
+                # Normalize phone rotations for consumers that ignore metadata.
+                # Preserve other transforms, such as reflection, in the MP4.
+                if transpose in (Image.Transpose.ROTATE_90, Image.Transpose.ROTATE_270):
+                    video.codec_context.width, video.codec_context.height = (
+                        height,
+                        width,
+                    )
+                elif transpose is None:
+                    video.set_display_matrix(matrix)
+            if transpose is None:
+                image = frame.reformat(width=width, height=height, format="yuv420p")
+            else:
+                rgb = frame.reformat(width=width, height=height).to_image()
+                image = av.VideoFrame.from_image(rgb.transpose(transpose))
             last = relative
             image.pts = last
             image.time_base = Fraction(1, 1000)
@@ -285,6 +303,8 @@ def read_media(path: Path, info: dict[str, Any]) -> tuple[str, bytes]:
             crop = ImageOps.exif_transpose(im).crop((x, y, x + w, y + h))
             if crop.mode == "CMYK":
                 crop = crop.convert("RGB")
+            if "transparency" in crop.info:
+                crop = crop.convert("RGBA")
             crop.info.clear()
             crop.save(output, "PNG")
         return "image/png", output.getvalue()

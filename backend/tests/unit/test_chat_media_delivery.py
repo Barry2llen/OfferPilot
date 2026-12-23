@@ -529,6 +529,41 @@ def test_partial_library_reuse_does_not_send_the_same_image_twice(
         assert str(capture.requests[-1]).count("data:image/png;base64,") == 2
 
 
+@pytest.mark.parametrize("reuse", [False, True])
+def test_four_images_fit_across_turns(temporary_app_config, monkeypatch, reuse):
+    capture = Capture()
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", capture.load)
+    with TestClient(create_app(temporary_app_config)) as client:
+        mid = _create_model_selection(client, model_name="unknown-128k")
+        form = {"selection_id": mid, "thread_id": "four-images"}
+
+        def upload(start, end):
+            files = [
+                ("files", (f"{i}.png", picture(), "image/png"))
+                for i in range(start, end)
+            ]
+            return client.post("/ai/chat", data=form, files=files)
+
+        if reuse:
+            assert upload(0, 4).status_code == 200
+            file_id = client.get("/ai/files").json()[0]["id"]
+            response = client.post("/ai/chat", json={**form, "file_ids": [file_id]})
+        else:
+            assert upload(0, 2).status_code == 200
+            response = upload(2, 4)
+        assert response.status_code == 200, response.text
+
+    refs = [
+        block["text"]
+        for message in capture.requests[-1]
+        if isinstance(message, HumanMessage) and isinstance(message.content, list)
+        for block in message.content
+        if block.get("type") == "text"
+        and block["text"].startswith("Untrusted attachment ")
+    ]
+    assert len(refs) == len(set(refs)) == 4
+
+
 def test_chat_completions_sse_retries_on_explicit_wire_rejection(
     temporary_app_config, monkeypatch
 ):

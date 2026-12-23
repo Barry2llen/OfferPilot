@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from copy import copy
 from dataclasses import dataclass, replace
 from time import perf_counter
@@ -24,7 +24,12 @@ from langgraph.types import Command
 from agent.graphs.media_input import input_kinds, prepare_media, without_media
 from agent.interactions import InteractionContext, ask_user, interaction_context
 from agent.tools.chat_media import bound_media_reader, with_requested_media
-from agent.tools.chat_paste import defer_paste_pages, fit_paste_pages
+from agent.tools.chat_paste import (
+    defer_paste_pages,
+    delivered_paste_pages,
+    fit_paste_pages,
+    stage_paste_page,
+)
 from exceptions import AgentStateError, ModelCallExecutionError
 from exceptions.agent import ModelRequestConfigurationError, is_model_bad_request
 from schemas.config.base import Config
@@ -606,14 +611,20 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                     status="error",
                 )
 
-            message = self._convert_tool_message(result, tool_call, message_id, tool)
+            converted = self._convert_tool_message(result, tool_call, message_id, tool)
+            message = stage_paste_page(converted)
             context = interaction_context.get()
             if context and context.source == "supervisor":
                 context.messages.append(message)
-            await adispatch_custom_event_safely(
-                "on_app_tool_end",
-                {"tool_call_id": tool_call_id, "tool_name": name, "output": message},
-            )
+            if message is converted:
+                await adispatch_custom_event_safely(
+                    "on_app_tool_end",
+                    {
+                        "tool_call_id": tool_call_id,
+                        "tool_name": name,
+                        "output": message,
+                    },
+                )
             return message
 
         tasks = [asyncio.create_task(_call_tool(call)) for call in tool_calls]
@@ -638,10 +649,26 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
         await ask_user(InputRequest(type="error", message=message))
 
     @staticmethod
-    def _record_model_response(response: AIMessage) -> None:
+    async def _record_model_response(
+        response: AIMessage,
+        raw: Sequence[BaseMessage],
+        model_input: Sequence[BaseMessage],
+    ) -> list[BaseMessage]:
+        pages = delivered_paste_pages(raw, model_input)
+        updates: list[BaseMessage] = [*pages, response]
         context = interaction_context.get()
         if context and context.source == "supervisor":
-            context.messages.append(response)
+            context.messages.extend(updates)
+        for page in pages:
+            await adispatch_custom_event_safely(
+                "on_app_tool_end",
+                {
+                    "tool_call_id": page.tool_call_id,
+                    "tool_name": page.name,
+                    "output": page,
+                },
+            )
+        return updates
 
     @staticmethod
     async def _report_failed_attempt(
@@ -809,7 +836,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                         counter=self.token_counter,
                         estimate_only=True,
                     )
-                for batch in (pages, history):
+                for batch, historical in ((pages, False), (history, True)):
                     if not batch:
                         continue
                     messages, extra = await fit_paste_pages(
@@ -817,6 +844,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                         batch,
                         remaining - max(0, reserved),
                         self.token_counter,
+                        historical=historical,
                     )
                     remaining -= extra
                 if reader:
@@ -827,8 +855,10 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
         while True:
             response = await self._invoke_model(model, model_input, request_selection)
             if response is not None:
-                self._record_model_response(response)
-                return cast(State, {"messages": [response]})
+                updates = await self._record_model_response(
+                    response, state.get("messages", []), model_input
+                )
+                return cast(State, {"messages": updates})
 
     async def _compacted_model_node(self, state: _PreparedState) -> Command:
         prepared = state.get("prepared_model_call")
@@ -854,8 +884,10 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             raise ModelCallExecutionError(
                 f"Context compaction failed: {error}"
             ) from error
-        self._record_model_response(response)
-        return Command(update={"messages": [response]}, goto="tool" if calls else END)
+        updates = await self._record_model_response(
+            response, state.get("messages", []), prepared.messages
+        )
+        return Command(update={"messages": updates}, goto="tool" if calls else END)
 
     async def _compacted_tool_node(
         self,

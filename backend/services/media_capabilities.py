@@ -46,6 +46,11 @@ _MODALITY = (
     r"(?: (?:inputs?(?: modality)?|modalit(?:y|ies)|content|messages?))?\b"
 )
 _MODALITIES = rf"{_MODALITY}(?:(?:, |,? (?:and|or) ){_MODALITY}){{0,2}}"
+_COMBINED_INPUT = re.compile(
+    r"\b(?:simultaneous\w*|at the same time|in combination|mixed modalities|"
+    r"(?:images?|audio|video|inputs?|modalities) together)\b"
+    r"|(?:同时|混合输入|组合输入)"
+)
 # A restriction on a particular file, message role or request option is not
 # evidence against an entire modality. Accept only an unqualified rejection
 # or a qualifier identifying the model, deployment or endpoint itself.
@@ -55,7 +60,7 @@ _REJECTION = re.compile(
     rf"|({_MODALITIES}) (?:(?:is|are) )?(?:not (?:supported|allowed|accepted|enabled)|"
     r"unsupported|only supported (?:by|for) (?:certain|some|specific) models))"
     r"(?: (?:by|for|in|on|with) (?:this |the )?(?:selected |current |requested )?"
-    r"(?:model|deployment|endpoint))?(?=$|[.!?,;])"
+    rf"(?:model|deployment|endpoint))?(?=$|[.!?;]|,(?! (?:and |or )?{_MODALITY}))"
 )
 
 
@@ -86,7 +91,11 @@ def _rejected_kinds(error: BaseException, kinds: set[str]) -> set[str]:
     message = str(body.get("message") or getattr(error, "message", None) or error)
     reason = str(body.get("code") or code or "").lower()
     text = re.sub(r"[\s_]+", " ", message.lower())
-    if _OTHER_FAILURE.search(text) or _OTHER_FAILURE.search(reason.replace("_", " ")):
+    if (
+        _OTHER_FAILURE.search(text)
+        or _OTHER_FAILURE.search(reason.replace("_", " "))
+        or _COMBINED_INPUT.search(text)
+    ):
         return set()
     if re.search(
         r"\bonly supports? text(?: inputs?)?[.! ]*$|\btext inputs? only\b", text

@@ -338,8 +338,10 @@ tool truncation applies. See [chat attachment limits](chat-runs.md#reading-media
 Current-turn reduction keeps the latest attachment tool exchange intact,
 including parallel calls. When space is tight, it can shorten the accompanying
 assistant prose. Explicit media reads reserve space for the clip and its
-description before pasted text is paginated. Context estimates include eligible
-automatic images and use media metadata without encoding the originals.
+description before pasted text is paginated. After inference succeeds, the
+checkpoint stores the page with the continuation offset that the model received.
+Historical previews retain this offset when truncating the text. Context estimates
+include eligible automatic images and use media metadata without encoding the originals.
 
 For rendered document pages and older embedded images, use
 `list_context_sources(kind="file")` followed by

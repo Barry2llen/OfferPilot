@@ -6,7 +6,7 @@ from typing import Any
 
 from langchain_core.messages import ToolMessage
 
-from utils.tool_outputs import ATTACHMENT_TOOL_NAMES
+from utils.tool_outputs import ATTACHMENT_TOOL_NAMES, PASTE_TOOL_NAME
 
 from ..models import CompactedMessage, CompactionAction, CompactionContext
 from ..sources import RETRIEVAL_NAMES
@@ -197,6 +197,10 @@ class ToolResultCompactor:
             for key in (*ToolResultCompactor._SOURCE_KEYS, "status"):
                 if key in parsed:
                     envelope[key] = parsed[key]
+            if message.name == PASTE_TOOL_NAME:
+                for key in ("offset", "next_offset"):
+                    if key in parsed:
+                        envelope[key] = parsed[key]
         if len(render_json(envelope)) > limit:
             return None
         if isinstance(parsed, dict):

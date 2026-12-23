@@ -103,6 +103,39 @@ def test_upload_reuse_download_and_rejection(temporary_app_config, monkeypatch):
         assert len(client.get("/ai/files").json()) == 1
 
 
+def test_library_text_preview_uses_chat_decoding(temporary_app_config):
+    states = []
+
+    class Fake:
+        async def astream_events(self, state, config, *, version):
+            states.append(state)
+            yield {
+                "event": "on_chain_end",
+                "data": {"output": {"messages": [AIMessage(content="done")]}},
+            }
+
+    source = "中文教育背景\r\n职位要求、公司名称、工作内容以及申请截止时间"
+    original = source.encode("gbk")
+    app = create_app(temporary_app_config)
+    with TestClient(app) as client:
+        model = _create_model_selection(client, model_name="unknown-128k")
+        _install_agent(client, Fake())
+        response = client.post(
+            "/ai/chat",
+            data={"selection_id": str(model)},
+            files={"files": ("notes.txt", original, "text/plain")},
+        )
+        assert response.status_code == 200, response.text
+        assert source in states[0]["messages"][0].content[1]["text"]
+        (item,) = client.get("/ai/files").json()
+        preview = client.get(f"/ai/files/{item['id']}/text")
+        assert preview.status_code == 200
+        assert preview.json() == {"text": source}
+        assert client.get(item["raw_url"]).content == original
+        operation = app.openapi()["paths"]["/ai/files/{file_id}/text"]["get"]
+        assert "application/json" in operation["responses"]["200"]["content"]
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_scoped_read_and_ephemeral_delivery(
     temporary_database_manager, temporary_chat_file_upload_dir, enabled
@@ -218,6 +251,19 @@ def test_image_region(workspace_tmp_dir):
     assert mime == "image/png"
     crop = Image.open(io.BytesIO(data))
     assert crop.size == (1, 1) and crop.getpixel((0, 0)) == (255, 0, 0)
+
+
+def test_image_region_preserves_palette_transparency(workspace_tmp_dir):
+    path = workspace_tmp_dir / "transparent.png"
+    image = Image.new("P", (4, 4))
+    image.putpalette([0, 0, 0, 0, 0, 0])
+    image.putpixel((2, 2), 1)
+    image.save(path, transparency=0)
+    _, data = read_media(path, dict(inspect_media(path), region=[1, 1, 2, 2]))
+    with Image.open(io.BytesIO(data)) as result:
+        assert result.mode == "RGBA"
+        assert result.getpixel((0, 0)) == (0, 0, 0, 0)
+        assert result.getpixel((1, 1)) == (0, 0, 0, 255)
 
 
 @pytest.mark.parametrize("compaction", [True, False])
@@ -476,6 +522,36 @@ def test_video_interval_inside_a_frame(workspace_tmp_dir):
             assert frames[0].to_image().tobytes()[0] > 220
             if end > 3000:
                 assert frames[-1].time == pytest.approx(0.9)
+
+
+@pytest.mark.parametrize(("suffix", "rotation"), [("mov", 90), ("mp4", -90)])
+def test_video_clip_normalizes_display_rotation(workspace_tmp_dir, suffix, rotation):
+    import av
+
+    path = workspace_tmp_dir / f"phone.{suffix}"
+    with av.open(str(path), "w") as dest:
+        video = dest.add_stream("libx264", rate=2)
+        video.codec_context.width = 64
+        video.codec_context.height = 32
+        video.set_display_rotation(rotation)
+        image = Image.new("RGB", (64, 32), "blue")
+        image.paste("red", (0, 0, 32, 32))
+        for pts in range(3):
+            frame = av.VideoFrame.from_image(image)
+            frame.pts = pts
+            dest.mux(video.encode(frame))
+        dest.mux(video.encode(None))
+
+    _, data = read_media(path, dict(inspect_media(path), start_ms=300, end_ms=900))
+    top, bottom = (2, 0) if rotation == 90 else (0, 2)
+    with av.open(io.BytesIO(data)) as result:
+        frames = list(result.decode(video=0))
+        assert len(frames) == 2
+        for frame in frames:
+            assert (frame.width, frame.height, frame.rotation) == (32, 64, 0)
+            rgb = frame.to_image().tobytes()
+            assert rgb[top] > 220
+            assert rgb[-3 + bottom] > 220
 
 
 def test_reject_undeclared_wav_tail(workspace_tmp_dir):

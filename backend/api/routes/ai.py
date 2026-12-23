@@ -50,7 +50,7 @@ from schemas.ai import (
     CompactChatResponse,
     ThinkingOverride,
 )
-from schemas.chat_file import ChatFileDetail, ChatFileListItem
+from schemas.chat_file import ChatFileDetail, ChatFileListItem, ChatTextPreview
 from schemas.chat_run import ChatRunResponse, InputAnswer
 from schemas.model_selection import ModelSelection
 from services import (
@@ -552,6 +552,45 @@ async def get_chat_file_raw(
         media_type=stored.media_type,
         filename=stored.filename,
     )
+
+
+@router.get(
+    "/files/{file_id}/text",
+    response_model=ChatTextPreview,
+    summary="Preview a library text attachment",
+    description=(
+        "Decode a library text attachment using the same encoding detection as chat. "
+        "For a thread-only paste, use the scoped raw URL and read it as UTF-8."
+    ),
+    response_description="Returns the decoded source text without changing the original file.",
+    responses={
+        404: _error_response(
+            "The library file was not found.", example="Chat file not found: A1B2C3"
+        ),
+        415: _error_response(
+            "The library file is not a supported text attachment.",
+            example="Unsupported chat file type for text preview.",
+        ),
+        422: _error_response(
+            "The text could not be decoded.",
+            example="Could not decode the chat text attachment.",
+        ),
+    },
+)
+def get_chat_text_preview(
+    request: Request,
+    file_id: str = Path(..., description="Short library file ID.", examples=["A1B2C3"]),
+    session: Session = Depends(_get_request_db_session),
+) -> ChatTextPreview:
+    try:
+        content = _build_chat_file_service(request, session).read_text_preview(file_id)
+    except ChatFileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except UnsupportedChatFileError as error:
+        raise HTTPException(415, str(error)) from error
+    except ChatFileProcessingError as error:
+        raise HTTPException(422, str(error)) from error
+    return ChatTextPreview(text=content)
 
 
 _CHAT_MEDIA_DESCRIPTION = (
