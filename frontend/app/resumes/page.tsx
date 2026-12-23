@@ -1,3 +1,4 @@
+import NumericText from "@/app/components/ui/numeric-text";
 import FormDrawer from "@/app/components/ui/form-drawer";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -106,11 +107,11 @@ export default function ResumesPage() {
             <h1>{t("nav.resumes")}</h1>
             {!isEmpty && (
               <p className="mt-1 text-sm text-text-muted">
-                {t("resume.stats", {
+                <NumericText>{t("resume.stats", {
                   count: stats.total,
                   total: formatLocaleNumber(stats.total),
                   parsed: formatLocaleNumber(stats.parsed),
-                })}
+                })}</NumericText>
               </p>
             )}
           </div>

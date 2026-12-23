@@ -1,3 +1,4 @@
+import NumericText from "@/app/components/ui/numeric-text";
 import { useId } from "react";
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -61,7 +62,7 @@ export default function ModelCapacityFields({
                 <dd className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1">
                   {available != null ? (
                     <>
-                      <span className="text-3xl leading-none font-semibold tracking-tight tabular-nums">{formatLocaleNumber(available)}</span>
+                      <span className="text-sm font-mono font-medium tabular-nums">{formatLocaleNumber(available)}</span>
                       <span className="text-xs text-text-muted">{t("settings.capacityTokenUnit")}</span>
                       {fallback != null && <Badge variant="warning">{t("settings.capacityFallbackBadge")}</Badge>}
                     </>
@@ -72,11 +73,11 @@ export default function ModelCapacityFields({
               </dl>
               {capacity.trigger_input_tokens != null && (
                 <p className="text-xs text-text-secondary">
-                  {t("chat.contextThreshold", { value: formatLocaleNumber(capacity.trigger_input_tokens) })}
+                  <NumericText>{t("chat.contextThreshold", { value: formatLocaleNumber(capacity.trigger_input_tokens) })}</NumericText>
                 </p>
               )}
               {fallback != null && (
-                <p className="text-xs leading-relaxed text-text-muted">{t("settings.capacityFallback", { value: formatLocaleNumber(fallback) })}</p>
+                <p className="text-xs leading-relaxed text-text-muted"><NumericText>{t("settings.capacityFallback", { value: formatLocaleNumber(fallback) })}</NumericText></p>
               )}
               {capacity.discovery_status === "id_only" && (
                 <p className="text-xs leading-relaxed text-text-muted">{t("discovery.idOnly")}</p>
@@ -109,7 +110,7 @@ export default function ModelCapacityFields({
                     <div key={field} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 py-1.5">
                       <dt className="text-text-secondary">{t(`settings.capacityField_${field}`)}</dt>
                       <dd className="flex flex-wrap items-baseline gap-x-1.5">
-                        <span className="font-medium tabular-nums">{value != null && formatLocaleNumber(value)}</span>
+                        <span className="font-mono font-medium tabular-nums">{value != null && formatLocaleNumber(value)}</span>
                         {source && <span className="text-text-muted">{t(`settings.capacitySource_${source.kind}`)}</span>}
                       </dd>
                     </div>
@@ -149,7 +150,7 @@ export default function ModelCapacityFields({
                     <input
                       id={fieldId}
                       name={key}
-                      className="h-9 min-w-24 flex-1 rounded-lg border border-border-default bg-surface-primary px-2.5 text-sm tabular-nums aria-invalid:border-error-text"
+                      className="h-9 min-w-24 flex-1 rounded-lg border border-border-default bg-surface-primary px-2.5 text-sm font-mono font-medium tabular-nums aria-invalid:border-error-text"
                       type="text"
                       inputMode="numeric"
                       autoComplete="off"

@@ -84,10 +84,10 @@ export function OnlineModels({ provider, mode, extraParams, value, disabled, onS
         <div key={model.id} {...props(i)} aria-selected={model.id === value} className={row + " flex-wrap"}>
           <div className="min-w-32 flex-1 wrap-anywhere">
             <p className="font-medium">{model.id}</p>
-            {model.name && <p className="mt-0.5 text-xs text-text-muted">{model.name}</p>}
+            {model.name && <p className="mt-0.5 text-sm font-medium text-text-muted">{model.name}</p>}
           </div>
           {model.context_window_tokens != null && (
-            <span className="text-xs text-text-secondary tabular-nums">{t("catalog.context")} {formatLocaleNumber(model.context_window_tokens)}</span>
+            <span className="text-xs text-text-secondary tabular-nums">{t("catalog.context")} <span className="font-mono font-medium">{formatLocaleNumber(model.context_window_tokens)}</span></span>
           )}
           {model.features && <InputCapabilities metadata={model.features} compact />}
           {model.id === value && <Check size={16} aria-hidden />}
@@ -147,7 +147,7 @@ export function MetadataLink({ catalog, modelId, link, onChange, disabled, brows
                       <p className="font-medium">{model.name}</p>
                       <p className="mt-0.5 text-xs text-text-muted">{platform} · {model.id}</p>
                     </div>
-                    {model.context != null && <span className="text-xs text-text-muted tabular-nums">{t("catalog.context")} {formatLocaleNumber(model.context)}</span>}
+                    {model.context != null && <span className="text-xs text-text-muted tabular-nums">{t("catalog.context")} <span className="font-mono font-medium">{formatLocaleNumber(model.context)}</span></span>}
                     {selected && <Check size={16} aria-hidden />}
                   </div>
                 );

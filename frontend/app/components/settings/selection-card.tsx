@@ -24,7 +24,7 @@ export default function SelectionCard({
       <div className="flex items-start justify-between gap-4">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-1.5">
-            <h3 className="font-display text-base font-semibold text-text-primary">
+            <h3 className="min-w-0 wrap-anywhere font-display text-sm font-medium text-text-primary">
               {selection.display_name || selection.model_name}
             </h3>
             <Badge variant="info" size="sm">

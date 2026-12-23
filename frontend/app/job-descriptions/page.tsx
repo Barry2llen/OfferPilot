@@ -1,3 +1,4 @@
+import NumericText from "@/app/components/ui/numeric-text";
 import FormDrawer from "@/app/components/ui/form-drawer";
 import { Link } from "react-router";
 import { BriefcaseBusiness, ImagePlus, Link2, Trash2 } from "lucide-react";
@@ -452,7 +453,7 @@ export default function JobDescriptionsPage() {
                   <ImagePlus size={16} aria-hidden="true" />
                   {t("jobDescription.chooseImages")}
                   {imageCount > 0 && (
-                    <span className="rounded-full bg-surface-secondary px-1.5 text-xs tabular-nums text-text-primary">
+                    <span className="rounded-full bg-surface-secondary px-1.5 text-xs font-mono font-medium tabular-nums text-text-primary">
                       {formatLocaleNumber(imageCount)}
                     </span>
                   )}
@@ -506,7 +507,7 @@ export default function JobDescriptionsPage() {
               {t("appearance.savedAnalyses")}
             </h2>
             {data && data.length > 0 && (
-              <span className="text-xs tabular-nums text-text-muted">{formatLocaleNumber(data.length)}</span>
+              <span className="text-xs font-mono font-medium tabular-nums text-text-muted">{formatLocaleNumber(data.length)}</span>
             )}
           </div>
           {data && data.length === 0 ? (
@@ -556,13 +557,14 @@ export default function JobDescriptionsPage() {
                     }
                   />
                   <div className="mt-3 flex items-center justify-between gap-2">
-                    <p className="min-w-0 truncate text-xs tabular-nums text-text-muted">
-                      {formatTime(item.created_at)}
-                      {item.status === "parsed" &&
-                        ` · ${t("jobDescription.blockCount", { count: item.block_count })} · ${t(
-                          "jobDescription.factCount",
-                          { count: item.fact_count },
-                        )}`}
+                    <p className="min-w-0 text-xs leading-5 text-text-muted">
+                      <time dateTime={item.created_at} className="font-mono font-medium tabular-nums">{formatTime(item.created_at)}</time>
+                      {item.status === "parsed" && (
+                        <>
+                          {" · "}<NumericText>{t("jobDescription.blockCount", { count: item.block_count })}</NumericText>
+                          {" · "}<NumericText>{t("jobDescription.factCount", { count: item.fact_count })}</NumericText>
+                        </>
+                      )}
                     </p>
                     <button
                       type="button"

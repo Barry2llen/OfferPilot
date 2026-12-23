@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import "@fontsource-variable/dm-sans/wght.css";
+import "@fontsource-variable/geist-mono/wght.css";
 import { initializeTheme } from "@/app/lib/theme";
 import { getWindowControls } from "@/app/lib/desktop";
 import AppRouter from "@/app/router";

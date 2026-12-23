@@ -1,3 +1,4 @@
+import NumericText from "@/app/components/ui/numeric-text";
 import { Check, ChevronDown, Search } from "lucide-react";
 import { memo, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -160,7 +161,7 @@ export default function ModelIdField({ id, directory, value, onChange, disabled,
                     className={`flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-surface-secondary ${active === index ? "bg-surface-secondary" : ""}`}
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium">{model.name}</div>
+                      <div className="truncate text-sm font-medium">{model.name}</div>
                       <div className="wrap-anywhere text-xs text-text-muted">{model.id}</div>
                     </div>
                     {model.release_date && (
@@ -190,7 +191,7 @@ export default function ModelIdField({ id, directory, value, onChange, disabled,
                   <span className="font-semibold text-text-primary">
                     {t(`catalog.platforms.${directory.id}`, { defaultValue: directory.id })}
                   </span>
-                  <span role="status">{t("chat.modelsCount", { count })}</span>
+                  <span role="status"><NumericText>{t("chat.modelsCount", { count })}</NumericText></span>
                 </div>
                 <span>{t("catalog.priceUnit")}</span>
               </div>
@@ -261,16 +262,16 @@ const ModelOption = memo(function ModelOption({ model, selected, format }: {
     <div className="grid min-w-0 gap-2 rounded-xl p-2 text-xs group-hover:bg-surface-secondary group-data-[active=true]:bg-surface-secondary group-aria-selected:bg-info-bg sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-4">
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-sm font-semibold wrap-anywhere">{model.name}</span>
+          <span className="text-sm font-medium wrap-anywhere">{model.name}</span>
           {facts.released && <time dateTime={model.release_date ?? undefined} className="text-text-muted">{facts.released}</time>}
           {model.status === "deprecated" && <span className="rounded-md bg-warning-bg px-1.5 py-0.5 text-warning-text">{t("catalog.deprecated")}</span>}
           {selected && <Check size={16} aria-hidden className="text-info-text" />}
         </div>
         <div className="mt-0.5 font-mono text-text-muted wrap-anywhere">{model.id}</div>
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-text-secondary tabular-nums">
-          <span>{t("catalog.context")} {facts.context}</span>
-          {model.input_limit != null && <span>{t("catalog.inputLimit")} {facts.inputLimit}</span>}
-          <span>{t("catalog.output")} {facts.output}</span>
+          <span>{t("catalog.context")} <span className="font-mono font-medium">{facts.context}</span></span>
+          {model.input_limit != null && <span>{t("catalog.inputLimit")} <span className="font-mono font-medium">{facts.inputLimit}</span></span>}
+          <span>{t("catalog.output")} <span className="font-mono font-medium">{facts.output}</span></span>
         </div>
         <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-text-secondary">
           <span>{t("catalog.input")} {facts.inputs}</span>
@@ -303,7 +304,7 @@ export function ModelReference({ model }: { model: CatalogModel }) {
   return (
     <section aria-label={t("catalog.reference")} className="rounded-xl bg-surface-secondary px-3.5 py-3 text-xs">
       <div className="flex flex-wrap items-center gap-2">
-        <strong className="min-w-0 font-semibold wrap-anywhere">{model.name}</strong>
+        <strong className="min-w-0 text-sm font-medium wrap-anywhere">{model.name}</strong>
         {info.released && <time dateTime={model.release_date ?? undefined} className="text-text-muted">{info.released}</time>}
         {model.status === "deprecated" && <span className="text-warning-text">{t("catalog.deprecated")}</span>}
         <span className="text-text-muted">{t("catalog.reference")}</span>
@@ -312,7 +313,7 @@ export function ModelReference({ model }: { model: CatalogModel }) {
         {facts.map(([label, value]) => (
           <div key={label}>
             <dt className="text-text-muted">{label}</dt>
-            <dd className="mt-0.5 font-medium tabular-nums wrap-anywhere">{value}</dd>
+            <dd className="mt-0.5 font-medium tabular-nums wrap-anywhere"><NumericText>{value}</NumericText></dd>
           </div>
         ))}
       </dl>

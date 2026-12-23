@@ -28,7 +28,7 @@ function TextPreview({ source }: { source: Source }) {
   }, [file, url, fileId, pasted]);
 
   return typeof text === "string" ? (
-    <pre tabIndex={0} className="min-h-0 overflow-auto overscroll-contain rounded-xl bg-surface-secondary p-4 font-mono text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</pre>
+    <pre tabIndex={0} className="min-h-0 overflow-auto overscroll-contain rounded-xl bg-surface-secondary p-4 font-mono text-[13px] leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</pre>
   ) : (
     <p role="status" className="rounded-xl bg-surface-secondary p-5 text-sm text-text-secondary">
       {t(text === undefined ? "common.loading" : file ? "attachments.pasteReadFailed" : "attachments.unavailable")}

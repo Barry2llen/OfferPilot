@@ -1,3 +1,4 @@
+import NumericText from "@/app/components/ui/numeric-text";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -144,7 +145,7 @@ export default function ResumeDetailPage() {
               {derived.title}
             </h1>
             <p className="mt-2 text-sm leading-6 text-text-secondary">
-              {derived.subtitle}
+              <NumericText>{derived.subtitle}</NumericText>
             </p>
           </div>
 
@@ -259,7 +260,7 @@ function AnalysisContent({
             {resume.parse_error}
           </p>
         ) : (
-          <p className="text-[15px] leading-8 text-text-secondary">
+          <p className="text-[15px] leading-[26px] text-text-secondary">
             {derived.summary}
           </p>
         )}
@@ -313,7 +314,7 @@ function AnalysisContent({
           icon={<TextIcon className="h-5 w-5" />}
           title={t("resume.fullText")}
         >
-          <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-xl border border-border-default bg-surface-secondary p-4 text-[13px] leading-7 text-text-secondary">
+          <pre className="max-h-64 font-sans overflow-auto whitespace-pre-wrap rounded-xl border border-border-default bg-surface-secondary p-4 text-[13px] leading-7 text-text-secondary">
             {resume.raw_text}
           </pre>
         </AnalysisSection>
@@ -452,7 +453,7 @@ function AnalysisSection({
 }) {
   return (
     <section>
-      <h2 className="mb-3 flex items-center gap-2.5 font-display text-lg font-medium text-text-primary">
+      <h2 className="mb-3 flex items-center gap-2.5 font-display text-lg font-semibold text-text-primary">
         <span className="text-text-muted">{icon}</span>
         {title}
       </h2>
@@ -476,10 +477,10 @@ function TimelineSection({
         aria-hidden="true"
         className="absolute -left-[29px] top-1 h-4 w-4 rounded-full border-2 border-border-default bg-surface-primary"
       />
-      <h3 className="font-display text-base font-medium text-text-primary">
+      <h3 className="font-display text-lg font-semibold text-text-primary">
         {section.title || t("resume.chapter", { index: index + 1 })}
       </h3>
-      <p className="mt-2 whitespace-pre-wrap text-[13px] leading-7 text-text-secondary">
+      <p className="mt-2 whitespace-pre-wrap text-sm leading-[25px] text-text-secondary">
         {section.content}
       </p>
       {facts.length > 0 && (
@@ -503,7 +504,7 @@ function FactLine({ fact }: { fact: ResumeFact }) {
         >
           {analysisLabel("factType", fact.fact_type)}
         </Badge>
-        <span className="min-w-0 flex-1 text-[13px] leading-6 text-text-primary">
+        <span className="min-w-0 flex-1 text-sm leading-6 text-text-primary">
           {fact.text}
         </span>
       </div>

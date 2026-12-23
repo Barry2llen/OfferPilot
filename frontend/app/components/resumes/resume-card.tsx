@@ -1,3 +1,4 @@
+import NumericText from "@/app/components/ui/numeric-text";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import i18n from "@/app/lib/i18n";
@@ -105,7 +106,7 @@ export default function ResumeCard({
                   key={`${index}-${item}`}
                   className={index > 0 ? "before:mr-2 before:content-['·']" : undefined}
                 >
-                  {item}
+                  <NumericText>{item}</NumericText>
                 </span>
               ))}
             </p>

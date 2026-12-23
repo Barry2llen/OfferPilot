@@ -1,3 +1,4 @@
+import NumericText from "@/app/components/ui/numeric-text";
 import { ChevronDown, CircleHelp, Image, ImageOff } from "lucide-react";
 import { useMediaQuery } from "@/app/hooks/use-media-query";
 import { shouldOpenUpward, useDismiss } from "@/app/hooks/use-dismiss";
@@ -140,9 +141,7 @@ function SelectionList({
                 {group.provider}
               </span>
               <span className="text-xs text-text-muted">
-                {t("chat.modelsCount", {
-                  count: group.items.length,
-                })}
+                <NumericText>{t("chat.modelsCount", { count: group.items.length })}</NumericText>
               </span>
             </div>
           </div>
@@ -176,7 +175,7 @@ function SelectionList({
                     {group.provider.slice(0, 1).toUpperCase()}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-semibold">
+                    <span className="block truncate text-sm font-medium">
                       {model.display_name || model.model_name}
                     </span>
                     <span
@@ -306,7 +305,7 @@ export default function ModelSelectionPicker({
         title={disabled ? t("chat.modelSwitchDisabled") : selected ? modelLabel(selected) : undefined}
         className={`${selectTriggerClassName("md", "outline")} h-9 w-auto min-w-40 max-w-72`}
       >
-        <span className="min-w-0 flex-1 truncate">
+        <span className="min-w-0 flex-1 truncate font-medium">
           {loading
             ? t("common.loading")
             : selected
@@ -327,9 +326,7 @@ export default function ModelSelectionPicker({
           {renderPickerContent("mt-4 max-h-[22rem] overflow-y-auto pr-1")}
           <div className="mt-3 flex items-center justify-between border-t border-border-light pt-3">
             <span className="text-xs text-text-muted">
-              {t("chat.modelsCount", {
-                count: models.length,
-              })}
+              <NumericText>{t("chat.modelsCount", { count: models.length })}</NumericText>
             </span>
             <Button
               variant="secondary"

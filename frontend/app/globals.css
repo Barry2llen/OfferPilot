@@ -1,9 +1,7 @@
 @import "tailwindcss";
 
 :root {
-  --font-dm-sans: "DM Sans Variable", "DM Sans";
-  --font-outfit: "Outfit Variable", "Outfit";
-  --font-roboto: "Roboto";
+  --font-cjk: "PingFang SC", "Microsoft YaHei", system-ui;
   --electron-titlebar-height: env(titlebar-area-height, 0px);
   --electron-window-controls-width: calc(
     100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)
@@ -14,10 +12,9 @@
   --color-danger-fill: #b91c1c;
   --color-on-accent: var(--inverse);
   --color-primary-50: var(--surface);
-  --font-sans: var(--font-dm-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Helvetica, Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-display: var(--font-dm-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Helvetica, Arial, "PingFang SC", sans-serif;
-  --font-mid: "Poppins", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --font-mono: "SF Mono", "Fira Code", "Consolas", "Courier New", "PingFang SC", "Microsoft YaHei", monospace;
+  --font-sans: "DM Sans Variable", var(--font-cjk), sans-serif;
+  --font-display: var(--font-sans);
+  --font-mono: "Geist Mono Variable", "Consolas", "SF Mono", var(--font-cjk), monospace;
 
   --color-brand-blue: var(--brand-blue);
   --color-brand-pink: #ea5ec1;
@@ -208,6 +205,7 @@ select { max-width: 100%; }
 .chat-history button { border-radius: 8px; }
 .modal-content .chat-history { padding-top: 0; }
 .modal-content .chat-history > div:first-child { padding-top: 0; }
+.sidebar-footer [role="combobox"] { gap: 4px; padding-inline: 5px; }
 .sidebar-footer { margin: 12px 12px 16px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; gap: 4px; }
 /* 72px row + 1px bottom border, so the border line sits exactly under the 72px window controls. */
 .chat-header { display: flex; flex-direction: column; justify-content: center; height: calc(max(72px, var(--electron-titlebar-height)) + 1px); padding: 0 24px; }
@@ -298,8 +296,8 @@ body:has(dialog[open]) .app-main { overflow: hidden; }
   .app-sidebar { width: 100%; border: 0; border-top: 1px solid var(--line); background: var(--canvas); padding-bottom: env(safe-area-inset-bottom); }
   .sidebar-brand, .sidebar-history, .sidebar-footer, .sidebar-resizer { display: none; }
   .primary-nav { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; padding: 6px 8px; }
-  .nav-item { flex-direction: column; gap: 3px; padding: 5px 2px; min-height: 48px; font-size: 11px; text-align: center; }
-  .nav-item span { max-width: 100%; white-space: nowrap; }
+  .nav-item { flex-direction: column; gap: 3px; padding: 5px 2px; min-height: 48px; font-size: 12px; text-align: center; min-width: 0; }
+  .nav-item span { max-width: 100%; overflow-wrap: anywhere; }
   .chat-header { height: auto; padding: 12px 16px; }
   .chat-header-row { flex-wrap: wrap; gap: 8px; }
   .chat-header h2 { font-size: 17px; }
@@ -358,7 +356,7 @@ body:has(dialog[open]) .app-main { overflow: hidden; }
 }
 
 /* Reading typography for chat answers; scoped to rendered Markdown so cards, tables and attachments keep their own sizes. */
-.chat-prose { font-size: 15px; line-height: 1.75; }
+.chat-prose { font-weight: 400; font-size: 15px; line-height: 1.75; }
 .chat-prose p { line-height: 1.75; margin-bottom: .75em; }
 .chat-prose p:last-child { margin-bottom: 0; }
 .chat-prose h1 { font-size: 22px; margin: 22px 0 12px; }
