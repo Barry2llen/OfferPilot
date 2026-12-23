@@ -5,27 +5,212 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import ChatInput from "./chat-input";
+import ChatInput, { type ChatComposerPayload } from "./chat-input";
 import { ToastProvider } from "@/app/components/ui/toast";
+import { buildStreamBody } from "@/app/lib/chat/adapter";
 import i18n from "@/app/lib/i18n";
 
 afterEach(cleanup);
 
-it.each(["en-US", "zh-CN"])("shows image delivery and context notices together once in %s", async (locale) => {
-  await i18n.changeLanguage(locale);
-  const image = i18n.t("chat.threadImageSendingDisabled");
-  const capacity = i18n.t("chat.modelContextWindowWarning");
-  render(
+function paste(text: string) {
+  return fireEvent.paste(screen.getByRole("textbox"), {
+    clipboardData: { getData: (format: string) => format === "text/plain" ? text : "" },
+  });
+}
+
+it("keeps unsent pastes in their own chat and preserves the ordinary draft and uploads when switching history", async () => {
+  await i18n.changeLanguage("en-US");
+  const onSend = vi.fn<(payload: ChatComposerPayload, accepted: () => void) => void>();
+  const view = (threadId: string) => (
     <ToastProvider>
-      <ChatInput onSend={vi.fn()} onStop={vi.fn()} isStreaming={false} disabled={false}
-        noticeMessage={image} warningMessage={capacity} />
-    </ToastProvider>,
+      <ChatInput threadId={threadId} onSend={onSend} onStop={vi.fn()} isStreaming={false} disabled={false} />
+    </ToastProvider>
   );
-  const status = screen.getByText(image).closest('[role="status"]');
-  expect(status).toBeTruthy();
-  expect(screen.getByText(capacity).closest('[role="status"]')).toBe(status);
+  const { rerender } = render(view("a"));
+  const first = "first".repeat(2_000);
+  const second = "second".repeat(2_000);
+  const manual = new File(["manual"], "manual.txt");
+  const textbox = screen.getByRole<HTMLTextAreaElement>("textbox");
+  const send = screen.getByRole("button", { name: "Send" });
+  fireEvent.change(textbox, { target: { value: "draft" } });
+  paste(first);
+  fireEvent.drop(window, { dataTransfer: { files: [manual] } });
+  fireEvent.click(send);
+  // No acceptance callback: the failed submission must be retryable in A only.
+  rerender(view("b"));
+  expect(screen.queryByText("Pasted text 1.txt")).toBeNull();
+  expect(textbox.value).toBe("draft");
+  expect(screen.getByText("manual.txt")).toBeTruthy();
+  paste(second);
+  fireEvent.click(send);
+  const [payload, acceptB] = onSend.mock.calls[1];
+  expect(payload.pastedFileIndices).toEqual([1]);
+  expect(await Promise.all(payload.localFiles.map((file) => file.text()))).toEqual(["manual", second]);
+  rerender(view("a"));
+  act(() => acceptB());
+  fireEvent.click(send);
+  const [retry] = onSend.mock.calls[2];
+  expect(retry.pastedFileIndices).toEqual([0]);
+  expect(await retry.localFiles[0].text()).toBe(first);
+  expect(screen.queryByText("Pasted text 2.txt")).toBeNull();
+});
+
+it("binds later pastes to the newly assigned thread but clears an unassigned paste on explicit reset", async () => {
+  await i18n.changeLanguage("en-US");
+  const onSend = vi.fn();
+  const view = (threadId: string | null, assignedThreadId?: string, resetSignal = 0) => (
+    <ToastProvider>
+      <ChatInput threadId={threadId} assignedThreadId={assignedThreadId} resetSignal={resetSignal}
+        onSend={onSend} onStop={vi.fn()} isStreaming={false} disabled={false} />
+    </ToastProvider>
+  );
+  const { rerender } = render(view(null));
+  paste("x".repeat(8_001));
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  paste("y".repeat(8_001));
+  act(() => onSend.mock.calls[0][1]());
+  rerender(view("a", "a"));
+  expect(screen.queryByText("Pasted text 1.txt")).toBeNull();
+  expect(screen.getByText("Pasted text 2.txt")).toBeTruthy();
+  rerender(view(null, "a", 1));
+  expect(screen.queryByText("Pasted text 2.txt")).toBeNull();
+  paste("z".repeat(8_001));
+  rerender(view(null, "a", 2));
+  expect(screen.queryByText("Pasted text 3.txt")).toBeNull();
+  rerender(view("a", "a", 2));
+  expect(screen.getByText("Pasted text 2.txt")).toBeTruthy();
+});
+
+it("blocks file drops through an open dialog and releases pending image URLs on removal and unmount", async () => {
+  await i18n.changeLanguage("en-US");
+  const revoke = vi.fn();
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL = vi.fn().mockReturnValueOnce("blob:one").mockReturnValueOnce("blob:two");
+    static revokeObjectURL = revoke;
+  });
+  try {
+    const { unmount, rerender } = render(<>
+      <ToastProvider><ChatInput onSend={vi.fn()} onStop={vi.fn()} isStreaming={false} disabled={false} /></ToastProvider>
+      <dialog open><p>Preview</p></dialog>
+    </>);
+    const target = screen.getByText("Preview");
+    const dataTransfer = { types: ["Files"], files: [new File(["image"], "image.png")] };
+    expect(fireEvent.dragOver(target, { dataTransfer })).toBe(false);
+    expect(screen.queryByText(i18n.t("attachments.drop"))).toBeNull();
+    expect(fireEvent.drop(target, { dataTransfer })).toBe(false);
+    expect(screen.queryByText("image.png")).toBeNull();
+    rerender(<ToastProvider><ChatInput onSend={vi.fn()} onStop={vi.fn()} isStreaming={false} disabled={false} /></ToastProvider>);
+    fireEvent.drop(window, { dataTransfer });
+    fireEvent.click(screen.getByRole("button", { name: "Remove image.png" }));
+    expect(revoke.mock.calls).toEqual([["blob:one"]]);
+    fireEvent.drop(window, { dataTransfer });
+    unmount();
+    expect(revoke.mock.calls).toEqual([["blob:one"], ["blob:two"]]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("intercepts only an individual paste above 2,000 estimated tokens and preserves mixed file order", async () => {
+  await i18n.changeLanguage("en-US");
+  const onSend = vi.fn<(payload: ChatComposerPayload) => void>();
+  const { container } = render(<ToastProvider><ChatInput onSend={onSend} onStop={vi.fn()} isStreaming={false} disabled={false} /></ToastProvider>);
+  const draft = "  keep my draft  ";
+  const textbox = screen.getByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.change(textbox, { target: { value: draft } });
+  expect(paste("a".repeat(7_999))).toBe(true);
+  expect(paste("a".repeat(8_000))).toBe(true);
+  expect(paste("🙂".repeat(2_000))).toBe(true);
+
+  const selected = new File(["manual"], "Pasted text 1.txt", { type: "text/plain" });
+  const dropped = new File(["dropped"], "log.txt");
+  const first = "a".repeat(8_001);
+  const second = "  <code>\r\n" + "行".repeat(2_001) + "\n\t ";
+  fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [selected] } });
+  expect(paste(first)).toBe(false);
+  fireEvent.drop(window, { dataTransfer: { files: [dropped] } });
+  expect(paste(second)).toBe(false);
+  expect(textbox.value).toBe(draft);
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  const payload = onSend.mock.calls[0][0];
+  const body = buildStreamBody(1, payload.prompt, null, undefined, { ...payload, fileIds: ["library"] }) as FormData;
+  expect(JSON.parse(String(body.get("command"))).prompt).toBe(draft);
+  expect(body.getAll("file_ids")).toEqual(["library"]);
+  expect(body.getAll("pasted_file_indices")).toEqual(["1", "3"]);
+  expect(await Promise.all((body.getAll("files") as File[]).map((file) => file.text()))).toEqual([
+    "manual", first, "dropped", second,
+  ]);
+});
+
+it.each(["en-US", "zh-CN"])("previews, removes and sends a paste on its own in %s", async (locale) => {
+  await i18n.changeLanguage(locale);
+  const onSend = vi.fn();
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true,
+    value(this: HTMLDialogElement) { this.open = true; },
+  });
+  try {
+    render(<ToastProvider><ChatInput onSend={onSend} onStop={vi.fn()} isStreaming={false} disabled={false} /></ToastProvider>);
+    const filename = i18n.t("attachments.pasteName", { index: "1" });
+    const text = "<b>literal markup</b>\r\n" + "行".repeat(2_001) + "\n ";
+    paste(text);
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("attachments.preview", { filename }) }));
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(dialog.querySelector("pre")?.textContent).toBe(text));
+    expect(dialog.querySelector("b")).toBeNull();
+    fireEvent(dialog, new Event("close"));
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("attachments.remove", { filename }) }));
+    const send = screen.getByRole<HTMLButtonElement>("button", { name: i18n.t("chatRuns.send") });
+    expect(send.disabled).toBe(true);
+    paste(text);
+    fireEvent.click(send);
+    expect(onSend.mock.calls[0][0]).toMatchObject({ prompt: "", pastedFileIndices: [0] });
+    expect(await onSend.mock.calls[0][0].localFiles[0].text()).toBe(text);
+    act(() => onSend.mock.calls[0][1]());
+    expect(send.disabled).toBe(true);
+  } finally {
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+  }
+});
+
+it("retains failed paste text for retry in its original position without allowing a partial send", async () => {
+  await i18n.changeLanguage("en-US");
+  const onSend = vi.fn();
+  render(<ToastProvider><ChatInput onSend={onSend} onStop={vi.fn()} isStreaming={false} disabled={false} /></ToastProvider>);
+  const first = "one\n".repeat(2_001);
+  const second = "two\n".repeat(2_001);
+  vi.stubGlobal("File", class { constructor() { throw new Error("allocation failure"); } });
+  try {
+    paste(first);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  paste(second);
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  expect(onSend).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Retry creating Pasted text 1.txt" }));
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  const files: File[] = onSend.mock.calls[0][0].localFiles;
+  expect(await Promise.all(files.map((file) => file.text()))).toEqual([first, second]);
+});
+
+it("accepts dropped media and selected files, rejects oversize media and sends without text", async () => {
+  await i18n.changeLanguage("en-US");
+  const onSend = vi.fn();
+  const { container } = render(<ToastProvider><ChatInput onSend={onSend} onStop={() => {}} isStreaming={false} disabled={false} /></ToastProvider>);
+  const input = container.querySelector('input[type="file"]')!;
+  const video = new File(["video"], "clip.MOV");
+  const audio = new File(["audio"], "voice.ogg");
+  const large = new File(["large"], "big.mp4");
+  Object.defineProperty(large, "size", { value: 512 * 1024 ** 2 + 1 });
+  fireEvent.drop(window, { dataTransfer: { files: [video, large] } });
+  fireEvent.change(input, { target: { files: [audio] } });
+  expect(screen.getByText(/big.mp4 exceeds/)).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  expect(onSend.mock.calls[0][0].localFiles).toEqual([video, audio]);
 });
 
 it.each(["en-US", "zh-CN"])("announces a model capacity warning without a context indicator in %s", async (locale) => {

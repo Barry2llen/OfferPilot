@@ -692,8 +692,11 @@ async def test_supervisor_summarizes_repeated_attachment_references_and_reuses_s
     )
     evidence = uploaded.human_message.model_copy(update={"id": "upload"})
     layout = attachment_content(evidence)
-    assert layout is not None and len(layout.spans) == 1
-    assert layout.spans[0]["injection_mode"] == ("image" if as_image else "text")
+    assert layout is not None
+    if as_image:
+        assert not layout.spans and layout.refs[0]["injection_mode"] == "media"
+    else:
+        assert len(layout.spans) == 1 and layout.spans[0]["injection_mode"] == "text"
 
     def reference(note: str, message_id: str) -> HumanMessage:
         prepared = service.prepare_prompt(
@@ -956,7 +959,7 @@ async def test_reference_only_legacy_and_empty_text_keep_unique_evidence(
         assert len(evidence.content) == 2
 
 
-async def test_unique_image_is_kept_even_when_the_same_file_has_ocr(
+async def test_legacy_unique_image_is_kept_even_when_the_same_file_has_ocr(
     help_with_chat_files: ChatFileService,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -965,13 +968,24 @@ async def test_unique_image_is_kept_even_when_the_same_file_has_ocr(
         "services.chat_file_service.extract_ocr_text", lambda _: "OCR text"
     )
     vision = selection("vision", vision=True)
+    monkeypatch.setattr(
+        service,
+        "_resolve_injection_mode",
+        lambda _, model: "image" if model is vision else "ocr_text",
+    )
     first = service.prepare_prompt(
         thread_id="image",
         selection=vision,
         prompt="",
         file_ids=[],
         uploaded_files=[
-            UploadedChatFile("evidence.png", "image/png", b"image evidence")
+            UploadedChatFile(
+                "evidence.png",
+                "image/png",
+                b64decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+                ),
+            )
         ],
     )
     ocr = service.prepare_prompt(

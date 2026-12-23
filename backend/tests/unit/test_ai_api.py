@@ -1122,7 +1122,7 @@ def test_ai_chat_stream_endpoint_accepts_attachment_without_prompt(
     assert "alpha" in human_message.content[1]["text"]
 
 
-def test_ai_chat_stream_endpoint_sends_image_attachment_as_image_url_block(
+def test_ai_chat_stream_endpoint_stores_image_reference_before_model_selection(
     temporary_app_config: Config,
     workspace_tmp_dir: Path,
 ) -> None:
@@ -1137,7 +1137,9 @@ def test_ai_chat_stream_endpoint_sends_image_attachment_as_image_url_block(
             supports_image_input=True,
         )
         file_path = workspace_tmp_dir / "flash.png"
-        file_path.write_bytes(b"fake-png")
+        from PIL import Image
+
+        Image.new("RGB", (2, 2), "blue").save(file_path)
 
         class FakeSupervisorAgent:
             async def astream_events(
@@ -1167,9 +1169,9 @@ def test_ai_chat_stream_endpoint_sends_image_attachment_as_image_url_block(
             )
 
     assert response.status_code == 200
-    assert '"requires_image_input": true' in _payload_text(response)
+    assert '"requires_image_input": false' in _payload_text(response)
     assert '"original_filename": "flash.png"' in _payload_text(response)
-    assert '"injection_mode": "image"' in _payload_text(response)
+    assert '"injection_mode": "media"' in _payload_text(response)
 
     human_message = seen_states[0]["messages"][0]
     assert human_message.additional_kwargs["display_content"] == "解析图片"
@@ -1180,10 +1182,8 @@ def test_ai_chat_stream_endpoint_sends_image_attachment_as_image_url_block(
     assert isinstance(human_message.content, list)
     assert human_message.content[0]["type"] == "text"
     assert "flash.png" in human_message.content[0]["text"]
-    assert human_message.content[1] == {
-        "type": "image_url",
-        "image_url": {"url": "data:image/png;base64,ZmFrZS1wbmc="},
-    }
+    assert len(human_message.content) == 1
+    assert "base64" not in str(human_message)
 
 
 def test_ai_chat_history_prefers_display_content_and_returns_attachments(

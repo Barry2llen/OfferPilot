@@ -253,7 +253,8 @@ export interface ModelSelectionResponse extends ModelCapacityOverrides {
   provider: ModelProviderResponse;
   model_name: string;
   display_name?: string | null;
-  supports_image_input: boolean;
+  /** Legacy response field. Input capabilities come from metadata. */
+  supports_image_input?: boolean;
   context_window_tokens: number;
   capacity?: ModelCapacity;
   metadata?: ModelMetadata;
@@ -267,7 +268,6 @@ export interface ModelSelectionCreate extends ModelCapacityOverrides {
   provider_name: string;
   model_name: string;
   display_name?: string | null;
-  supports_image_input?: boolean;
   api_mode?: ApiMode;
   thinking?: ThinkingSettings | null;
   extra_params?: Record<string, unknown>;
@@ -278,7 +278,6 @@ export interface ModelSelectionUpdate extends ModelCapacityOverrides {
   provider_name?: string | null;
   model_name?: string | null;
   display_name?: string | null;
-  supports_image_input?: boolean | null;
   api_mode?: ApiMode;
   thinking?: ThinkingSettings | null;
   extra_params?: Record<string, unknown>;
@@ -318,6 +317,10 @@ export interface ChatFileListItem {
 }
 
 export type ChatFileDetail = ChatFileListItem;
+
+export interface ChatTextPreview {
+  text: string;
+}
 
 // ─── AI Chat ───
 export type AnalysisResourceType = "resume" | "job_description";

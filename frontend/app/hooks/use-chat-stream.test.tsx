@@ -103,6 +103,87 @@ afterEach(() => {
 });
 
 describe("run subscription lifecycle", () => {
+  it("keeps a retained paste's retry key across a new chat and other submissions", async () => {
+    vi.mocked(aiChatApi.listRuns).mockResolvedValue([]);
+    const createRun = vi.mocked(aiChatApi.createRun).mockRejectedValue(new Error("lost response"));
+    const { result, rerender } = renderHook((signal: number) => useChatStream(signal), {
+      initialProps: 0, wrapper: AppProvider,
+    });
+    const options = { localFiles: [new File(["paste"], "paste.txt")], pastedFileIndices: [0] };
+    const submit = (thread: string | null) =>
+      act(async () => { await result.current.startChat(1, "", thread, undefined, options); });
+    await submit("t");
+    await submit(null);
+    await act(async () => { await result.current.startChat(1, "ordinary", "other"); });
+    rerender(1);
+    await submit(null);
+    await submit("t");
+    await act(async () => { await result.current.startChat(1, "ordinary", "other"); });
+    const keys = createRun.mock.calls.map((call) => call[1]);
+    expect(keys[0]).toBe(keys[4]);
+    expect(keys[1]).not.toBe(keys[3]);
+    expect(keys[2]).not.toBe(keys[5]);
+  });
+
+  it.each([false, true])("assigns a first run only to the draft that started it (reset: %s)", async (reset) => {
+    localStorage.clear();
+    const creation = Promise.withResolvers<ChatRun>();
+    vi.mocked(aiChatApi.createRun).mockReturnValue(creation.promise);
+    const { result, rerender } = renderHook((signal: number) => ({
+      chat: useChatStream(signal),
+      thread: useAppContext().state.currentThreadId,
+    }), { initialProps: 0, wrapper: AppProvider });
+    let submission!: Promise<void>;
+    act(() => { submission = result.current.chat.startChat(1, "hello"); });
+    if (reset) rerender(1);
+    await act(async () => {
+      creation.resolve(run);
+      await submission;
+    });
+    expect(result.current.thread).toBe(reset ? null : "t");
+    expect(result.current.chat.assignedThreadId).toBe(reset ? undefined : "t");
+  });
+
+  it("opens pasted text only in its thread across restored history and live snapshots", async () => {
+    const attachments = [
+      { file_id: "paste", original_filename: "Pasted text 1.txt", media_type: "text/plain", injection_mode: "paste" },
+      ...run.resolved_attachments,
+    ];
+    vi.mocked(aiChatApi.getHistory).mockResolvedValue({
+      ...history,
+      messages: [{ ...history.messages[0], content: "", attachments }],
+    });
+    vi.mocked(aiChatApi.listRuns).mockResolvedValue([{ ...run, prompt: "", resolved_attachments: attachments }]);
+    const { result } = mount();
+    await waitFor(() => expect(result.current.chat.messages).toHaveLength(2));
+    for (const message of result.current.chat.messages) {
+      expect(message.attachments?.map((item) => item.rawUrl)).toEqual([
+        "/ai/files/paste/raw?thread_id=t", "/ai/files/file/raw",
+      ]);
+    }
+  });
+
+  it("retains the draft on upload failure and retries with a key scoped to the paste flags", async () => {
+    vi.mocked(aiChatApi.listRuns).mockResolvedValue([]);
+    const { result } = mount();
+    await waitFor(() => expect(result.current.chat.messages).toHaveLength(1));
+    const file = new File(["original"], "Pasted text 1.txt", { type: "text/plain" });
+    const onAccepted = vi.fn();
+    const createRun = vi.mocked(aiChatApi.createRun).mockRejectedValue(new Error("lost response"));
+    for (const pastedFileIndices of [[0], [0], []]) {
+      await act(async () => {
+        await result.current.chat.startChat(1, "", "t", undefined, {
+          localFiles: [file], pastedFileIndices, onAccepted,
+        });
+      });
+    }
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(result.current.chat.streamError).toBe("lost response");
+    const calls = createRun.mock.calls;
+    expect(calls[1][1]).toBe(calls[0][1]);
+    expect(calls[2][1]).not.toBe(calls[0][1]);
+  });
+
   it.each(["single", "multiple"] as const)("restores every %s option on reconnect and refresh without creating a run", async (selection_mode) => {
     const input: PendingQueryInput = {
       type: "query", request_id: "q", run_id: "r", thread_id: "t", tool_call_id: "call",

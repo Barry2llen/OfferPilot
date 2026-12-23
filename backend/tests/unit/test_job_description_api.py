@@ -87,7 +87,7 @@ def _install_fake_jd_workflow(
     monkeypatch: pytest.MonkeyPatch, captured: dict | None = None
 ) -> None:
     class FakeJdAnalysisWorkflow:
-        def __init__(self, config=None) -> None:
+        def __init__(self, config=None, *, context_budget_policy=None) -> None:
             self.config = config
 
         async def astream_events(
@@ -125,7 +125,7 @@ def _install_fake_jd_workflow(
 
 def _install_failing_jd_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
     class FailingJdAnalysisWorkflow:
-        def __init__(self, config=None) -> None:
+        def __init__(self, config=None, *, context_budget_policy=None) -> None:
             self.config = config
 
         async def astream_events(
@@ -206,6 +206,7 @@ def test_analyze_job_description_with_url_passes_source_url(
 
 def test_analyze_job_description_with_uploaded_image(
     temporary_app_config: Config,
+    screenshot_png: bytes,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: dict = {}
@@ -217,7 +218,7 @@ def test_analyze_job_description_with_uploaded_image(
         response = client.post(
             "/job-descriptions",
             data={"selection_id": str(selection_id)},
-            files={"files": ("jd.png", b"fake-image", "image/png")},
+            files={"files": ("jd.png", screenshot_png, "image/png")},
         )
         payload = _sse_payload(response, "final")["job_description"]
         files = client.get("/ai/files")

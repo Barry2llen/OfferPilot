@@ -6,6 +6,8 @@ from typing import Any
 
 from langchain_core.messages import ToolMessage
 
+from utils.tool_outputs import ATTACHMENT_TOOL_NAMES, PASTE_TOOL_NAME
+
 from ..models import CompactedMessage, CompactionAction, CompactionContext
 from ..sources import RETRIEVAL_NAMES
 
@@ -54,12 +56,23 @@ class ToolResultCompactor:
         limit = (
             min(self.max_characters, 1200) if context.registry else self.max_characters
         )
-        for entry in context.entries:
+        # A freshly requested attachment page must reach at least one inference.
+        # A synthetic image page may follow the same group of parallel calls.
+        latest_batch = len(context.entries)
+        for entry in reversed(context.entries):
+            if (
+                not isinstance(entry.rendered, ToolMessage)
+                and entry.layer != "image_read"
+            ):
+                break
+            latest_batch -= 1
+        for index, entry in enumerate(context.entries):
             message = entry.rendered
             if (
                 not isinstance(message, ToolMessage)
                 or message.name == "query"
                 or message.name in RETRIEVAL_NAMES
+                or (index >= latest_batch and message.name in ATTACHMENT_TOOL_NAMES)
                 or not isinstance(message.content, str)
                 or is_truncated_tool_result(message)
                 or len(message.content) <= limit
@@ -184,6 +197,10 @@ class ToolResultCompactor:
             for key in (*ToolResultCompactor._SOURCE_KEYS, "status"):
                 if key in parsed:
                     envelope[key] = parsed[key]
+            if message.name == PASTE_TOOL_NAME:
+                for key in ("offset", "next_offset"):
+                    if key in parsed:
+                        envelope[key] = parsed[key]
         if len(render_json(envelope)) > limit:
             return None
         if isinstance(parsed, dict):

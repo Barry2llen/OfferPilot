@@ -3,6 +3,7 @@ import json
 from collections.abc import Generator
 from dataclasses import dataclass
 from hashlib import sha256
+from pathlib import Path as FilePath
 from typing import Any
 from uuid import uuid4
 
@@ -21,6 +22,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from langchain_core.messages import message_to_dict
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
+from starlette.datastructures import FormData
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from agent.compaction import ContextCompactionError
@@ -48,7 +50,7 @@ from schemas.ai import (
     CompactChatResponse,
     ThinkingOverride,
 )
-from schemas.chat_file import ChatFileDetail, ChatFileListItem
+from schemas.chat_file import ChatFileDetail, ChatFileListItem, ChatTextPreview
 from schemas.chat_run import ChatRunResponse, InputAnswer
 from schemas.model_selection import ModelSelection
 from services import (
@@ -57,6 +59,7 @@ from services import (
     ModelSelectionService,
     UploadedChatFile,
 )
+from utils.chat_media import MAX_MEDIA_BYTES, MEDIA_TYPES
 from utils.i18n import public_run_error, request_locale
 
 router = APIRouter(prefix="/ai", tags=["ai"])
@@ -109,6 +112,7 @@ def _build_chat_file_service(request: Request, session: Session) -> ChatFileServ
         file_repository=ChatFileRepository(session),
         thread_file_repository=ChatThreadFileRepository(session),
         upload_dir=request.app.state.config.chat_file_upload_dir,
+        capacity=request.app.state.context_budget_policy.capacity_service,
     )
 
 
@@ -261,19 +265,39 @@ def _none_if_blank(value: Any) -> str | None:
     return normalized or None
 
 
-async def _read_uploaded_chat_files(form: Any) -> list[UploadedChatFile]:
+async def _read_uploaded_chat_files(form: FormData) -> list[UploadedChatFile]:
+    # A single ordered list keeps paste markers aligned even when aliases mix.
+    files = [
+        item
+        for name, item in form.multi_items()
+        if name in ("files", "files[]") and isinstance(item, StarletteUploadFile)
+    ]
+    valid_indices = {str(index) for index in range(len(files))}
+    pasted: set[str] = set()
+    for key in ("pasted_file_indices", "pasted_file_indices[]"):
+        for index in form.getlist(key):
+            if (
+                not isinstance(index, str)
+                or index not in valid_indices
+                or index in pasted
+            ):
+                raise HTTPException(422, "Invalid pasted file indices.")
+            pasted.add(index)
+
     uploaded_files: list[UploadedChatFile] = []
-    for name in ("files", "files[]"):
-        for item in form.getlist(name):
-            if not isinstance(item, StarletteUploadFile):
-                continue
-            uploaded_files.append(
-                UploadedChatFile(
-                    filename=item.filename or "",
-                    content_type=item.content_type,
-                    content=await _read_upload_file(item),
-                )
+    for position, item in enumerate(files):
+        media = FilePath(item.filename or "").suffix.lower() in MEDIA_TYPES
+        if media and item.size is not None and item.size > MAX_MEDIA_BYTES:
+            raise HTTPException(413, "Media exceeds 512 MiB.")
+        uploaded_files.append(
+            UploadedChatFile(
+                filename=item.filename or "",
+                content_type=item.content_type,
+                content=b"" if media else await _read_upload_file(item),
+                stream=item.file if media else None,
+                pasted=str(position) in pasted,
             )
+        )
     return uploaded_files
 
 
@@ -451,7 +475,7 @@ async def delete_chat_history(
     "/files",
     response_model=list[ChatFileListItem],
     summary="List chat files",
-    description="Return reusable chat attachments and their thread reference counts.",
+    description="Return reusable chat attachments and their thread reference counts. Thread-only pasted text is excluded.",
     response_description="Returns chat attachments ordered by storage time.",
 )
 async def list_chat_files(
@@ -465,7 +489,7 @@ async def list_chat_files(
     "/files/{file_id}",
     response_model=ChatFileDetail,
     summary="Get chat file details",
-    description="Return file details and reference counts for a short chat file ID.",
+    description="Return file details and reference counts for a library file ID. Thread-only pasted text is excluded.",
     response_description="Returns the requested chat file details.",
     responses={
         404: _error_response(
@@ -493,7 +517,7 @@ async def get_chat_file(
     "/files/{file_id}/raw",
     response_class=FileResponse,
     summary="Get raw chat file content",
-    description="Return raw chat file content for preview or confirmation before reuse.",
+    description="Return raw chat file content. Pasted text requires its original thread_id and cannot be reused as a library file.",
     response_description="Returns the raw chat file stream.",
     responses={
         404: _error_response(
@@ -509,10 +533,17 @@ async def get_chat_file_raw(
         description="Short chat file ID.",
         examples=["A1B2C3"],
     ),
+    thread_id: str | None = Query(
+        None,
+        description="Required for thread-only pasted text. Omit for library files.",
+        examples=["conversation-001"],
+    ),
     session: Session = Depends(_get_request_db_session),
 ) -> FileResponse:
     try:
-        stored = _build_chat_file_service(request, session).get_file_raw(file_id)
+        stored = _build_chat_file_service(request, session).get_file_raw(
+            file_id, thread_id=thread_id
+        )
     except ChatFileNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
 
@@ -523,19 +554,159 @@ async def get_chat_file_raw(
     )
 
 
+@router.get(
+    "/files/{file_id}/text",
+    response_model=ChatTextPreview,
+    summary="Preview a library text attachment",
+    description=(
+        "Decode a library text attachment using the same encoding detection as chat. "
+        "For a thread-only paste, use the scoped raw URL and read it as UTF-8."
+    ),
+    response_description="Returns the decoded source text without changing the original file.",
+    responses={
+        404: _error_response(
+            "The library file was not found.", example="Chat file not found: A1B2C3"
+        ),
+        415: _error_response(
+            "The library file is not a supported text attachment.",
+            example="Unsupported chat file type for text preview.",
+        ),
+        422: _error_response(
+            "The text could not be decoded.",
+            example="Could not decode the chat text attachment.",
+        ),
+    },
+)
+def get_chat_text_preview(
+    request: Request,
+    file_id: str = Path(..., description="Short library file ID.", examples=["A1B2C3"]),
+    session: Session = Depends(_get_request_db_session),
+) -> ChatTextPreview:
+    try:
+        content = _build_chat_file_service(request, session).read_text_preview(file_id)
+    except ChatFileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except UnsupportedChatFileError as error:
+        raise HTTPException(415, str(error)) from error
+    except ChatFileProcessingError as error:
+        raise HTTPException(422, str(error)) from error
+    return ChatTextPreview(text=content)
+
+
+_CHAT_MEDIA_DESCRIPTION = (
+    "The 512 MiB per-file limit applies to audio and video only. "
+    "Media without a declared duration can be accepted when track timestamps determine it. "
+    "Images, audio and video are automatically sent in the model's supported formats "
+    "only when the message contains at most 4 media attachments totaling at most "
+    "8192 estimated media tokens. Otherwise the entire batch stays as references. "
+    "Original files remain accessible within the conversation. "
+    "UTF-8 .txt files marked by pasted_file_indices are private to that conversation."
+)
+
+
+_RUN_BODY = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            media: {
+                "schema": {
+                    "type": "object",
+                    "required": ["selection_id"],
+                    "properties": {
+                        "selection_id": {
+                            "type": "integer",
+                            "description": "Model selection ID.",
+                            "example": 1,
+                        },
+                        "prompt": {
+                            "type": "string",
+                            "description": "User text, preserved verbatim. Optional with attachments.",
+                        },
+                        "thread_id": {
+                            "type": "string",
+                            "description": "Existing conversation ID; omitted for a new conversation.",
+                        },
+                        "thinking_override": (
+                            {
+                                "type": "string",
+                                "description": 'JSON-encoded temporary thinking override, e.g. {"value":"high"}.',
+                            }
+                            if media == "multipart/form-data"
+                            else {
+                                "type": "object",
+                                "description": "Temporary thinking value for this run; null value selects the provider default.",
+                                "properties": {
+                                    "value": {
+                                        "anyOf": [
+                                            {"type": "string"},
+                                            {"type": "integer"},
+                                            {"type": "null"},
+                                        ]
+                                    }
+                                },
+                            }
+                        ),
+                        "file_ids": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Reusable library attachment IDs. Pasted text cannot be reused by ID.",
+                        },
+                        "command": {
+                            "type": "string",
+                            "description": "JSON-encoded prompt command. Embed the original prompt here to preserve line endings in multipart requests.",
+                            "example": '{"type":"prompt","prompt":"Compare roles first."}',
+                        }
+                        if media == "multipart/form-data"
+                        else {
+                            "type": "object",
+                            "description": "Prompt command with a type and optional prompt. The command prompt takes precedence when provided.",
+                            "example": {
+                                "type": "prompt",
+                                "prompt": "Compare roles first.",
+                            },
+                        },
+                        **(
+                            {
+                                "files": {
+                                    "description": "Documents, images, MP3/WAV/M4A/OGG/FLAC or MP4/WebM/MOV/MKV. Maximum 512 MiB per audio or video. Media can be read by reference within the thread.",
+                                    "type": "array",
+                                    "items": {"type": "string", "format": "binary"},
+                                },
+                                "pasted_file_indices": {
+                                    "description": "Zero-based positions in files (excluding file_ids) of UTF-8 .txt pastes. Repeat once per pasted file. Each is stored by reference only in this conversation.",
+                                    "type": "array",
+                                    "uniqueItems": True,
+                                    "items": {"type": "integer", "minimum": 0},
+                                    "example": [0, 2],
+                                },
+                            }
+                            if media == "multipart/form-data"
+                            else {}
+                        ),
+                    },
+                }
+            }
+            for media in ("application/json", "multipart/form-data")
+        },
+    }
+}
+
+
 @router.post(
     "/chat",
+    openapi_extra=_RUN_BODY,
     response_model=AIChatResponse,
     summary="Call the AI chat API",
     description=(
         "Call SupervisorAgent with the selected model and persist conversation state through "
-        "DatabaseCheckpointer. Supports JSON requests and multipart requests with files[] / file_ids[]. "
+        "DatabaseCheckpointer. Supports JSON or multipart with files[] / file_ids[]. "
         "Idempotency-Key retries return the persisted result even after the event cache expires. "
         "Requests wait in the conversation FIFO, including behind runs awaiting human input. "
         "A missing key is generated; an empty key or one longer than 128 characters returns 422. "
         "Reusing a key with a different submission locale returns 409. "
         "Supervisor checks the prepared model input against the configured hard limit when compaction is enabled. "
-        "Runs needing human input fail with 502; use the interactive endpoint instead."
+        "Runs needing human input fail with 502; use the interactive endpoint instead. "
+        + _CHAT_MEDIA_DESCRIPTION
     ),
     response_description="Returns the AI response and the conversation thread ID.",
     responses={
@@ -546,6 +717,9 @@ async def get_chat_file_raw(
         404: _error_response(
             "The requested model selection was not found.",
             example="Model selection not found: 1",
+        ),
+        413: _error_response(
+            "Media exceeds 512 MiB.", example="Media exceeds 512 MiB."
         ),
         415: _error_response(
             "The uploaded chat file type is not supported.",
@@ -571,6 +745,7 @@ async def chat(request: Request) -> AIChatResponse:
 def _chat_fingerprint(
     payload: ParsedAIChatPayload, interactive: bool, locale: str
 ) -> str:
+    pasted = [i for i, file in enumerate(payload.uploaded_files) if file.pasted]
     return sha256(
         json.dumps(
             {
@@ -586,8 +761,9 @@ def _chat_fingerprint(
                 "file_ids": payload.file_ids,
                 "interactive": interactive,
                 "locale": locale,
+                **({"pasted_file_indices": pasted} if pasted else {}),
                 "uploads": [
-                    (f.filename, f.content_type, sha256(f.content).hexdigest())
+                    (f.filename, f.content_type, f.digest())
                     for f in payload.uploaded_files
                 ],
             },
@@ -599,6 +775,15 @@ def _chat_fingerprint(
 async def _submit_chat_run(
     request: Request, *, interactive: bool = True
 ) -> dict[str, Any]:
+    try:
+        return await _enqueue_chat(request, interactive)
+    except ChatFileProcessingError as error:
+        raise HTTPException(422, str(error)) from error
+    finally:
+        await request.close()
+
+
+async def _enqueue_chat(request: Request, interactive: bool) -> dict[str, Any]:
     payload = await _parse_ai_chat_payload(request, stream=True)
     if payload.command and payload.command.type != "prompt":
         raise HTTPException(
@@ -681,13 +866,22 @@ async def _submit_chat_run(
                 "locale": request_locale(request),
             }
 
-    return await manager.enqueue(
-        key=key,
-        fingerprint=fingerprint,
-        thread_id=thread_id,
-        prepare=prepare,
-        interactive=interactive,
+    admission = asyncio.create_task(
+        manager.enqueue(
+            key=key,
+            fingerprint=fingerprint,
+            thread_id=thread_id,
+            prepare=prepare,
+            interactive=interactive,
+        )
     )
+    # The queue shields preparation from cancellation. Keep the multipart
+    # streams open until the worker has finished using them.
+    try:
+        return await asyncio.shield(admission)
+    except asyncio.CancelledError:
+        await asyncio.gather(admission, return_exceptions=True)
+        raise
 
 
 _RUN_ERRORS: dict[int | str, dict[str, Any]] = {
@@ -699,6 +893,14 @@ _RUN_ERRORS: dict[int | str, dict[str, Any]] = {
         422: "Invalid submission or answer.",
         429: "The conversation queue is full.",
     }.items()
+}
+
+_SUBMISSION_ERRORS: dict[int | str, dict[str, Any]] = {
+    **_RUN_ERRORS,
+    413: _error_response("Media exceeds 512 MiB.", example="Media exceeds 512 MiB."),
+    415: _error_response(
+        "Unsupported attachment format.", example="Unsupported chat file type: .exe"
+    ),
 }
 
 _CONTEXT_ERRORS: dict[int | str, dict[str, Any]] = {
@@ -752,95 +954,22 @@ async def estimate_chat_context(
     return await _context_request(request, thread_id, body, estimate_only=True)
 
 
-_RUN_BODY = {
-    "requestBody": {
-        "required": True,
-        "content": {
-            media: {
-                "schema": {
-                    "type": "object",
-                    "required": ["selection_id"],
-                    "properties": {
-                        "selection_id": {
-                            "type": "integer",
-                            "description": "Model selection ID.",
-                            "example": 1,
-                        },
-                        "prompt": {
-                            "type": "string",
-                            "description": "User text, preserved verbatim. Optional with attachments.",
-                        },
-                        "thread_id": {
-                            "type": "string",
-                            "description": "Existing conversation ID; omitted for a new conversation.",
-                        },
-                        "thinking_override": (
-                            {
-                                "type": "string",
-                                "description": 'JSON-encoded temporary thinking override, e.g. {"value":"high"}.',
-                            }
-                            if media == "multipart/form-data"
-                            else {
-                                "type": "object",
-                                "description": "Temporary thinking value for this run; null value selects the provider default.",
-                                "properties": {
-                                    "value": {
-                                        "anyOf": [
-                                            {"type": "string"},
-                                            {"type": "integer"},
-                                            {"type": "null"},
-                                        ]
-                                    }
-                                },
-                            }
-                        ),
-                        "file_ids": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "description": "Previously uploaded attachment IDs.",
-                        },
-                        "command": {
-                            "type": "string",
-                            "description": "JSON-encoded prompt command. Embed the original prompt here to preserve line endings in multipart requests.",
-                            "example": '{"type":"prompt","prompt":"Compare roles first."}',
-                        }
-                        if media == "multipart/form-data"
-                        else {
-                            "type": "object",
-                            "description": "Prompt command with a type and optional prompt. The command prompt takes precedence when provided.",
-                            "example": {
-                                "type": "prompt",
-                                "prompt": "Compare roles first.",
-                            },
-                        },
-                        **(
-                            {
-                                "files": {
-                                    "type": "array",
-                                    "items": {"type": "string", "format": "binary"},
-                                }
-                            }
-                            if media == "multipart/form-data"
-                            else {}
-                        ),
-                    },
-                }
-            }
-            for media in ("application/json", "multipart/form-data")
-        },
-    }
-}
-
-
 @router.post(
     "/chat/runs",
     openapi_extra=_RUN_BODY,
     response_model=ChatRunResponse,
     status_code=202,
     summary="Create a chat run",
-    description="Accept JSON or multipart chat input and enqueue it in conversation order. Use Idempotency-Key to safely retry a submission. Missing keys are generated; empty keys or keys longer than 128 characters return 422. A changed submission locale with the same key returns 409.",
+    description=(
+        "Accept JSON or multipart chat input and enqueue it in conversation order. "
+        "Use Idempotency-Key to safely retry a submission. Missing keys are generated; "
+        "empty keys or keys longer than 128 characters return 422. "
+        "A changed submission locale with the same key returns 409. "
+        "After automatic model retries are exhausted by a transient failure, the same run can request retry input. "
+        + _CHAT_MEDIA_DESCRIPTION
+    ),
     response_description="The accepted run and its current queue status.",
-    responses=_RUN_ERRORS,
+    responses=_SUBMISSION_ERRORS,
 )
 async def create_chat_run(
     request: Request,
@@ -886,7 +1015,8 @@ async def get_chat_run(request: Request, run_id: str) -> dict[str, Any]:
     response_description=(
         "Sequenced SSE events or a display snapshot. Web tool results contain source "
         "summaries, a localized message for empty results, or per-URL read failures. "
-        "Mixed batches use tool_end. Entirely failed batches use tool_error."
+        "Mixed batches use tool_end. Entirely failed batches use tool_error. "
+        "Failed media and pasted-text reads emit tool_error with a localized detail."
     ),
     responses=_RUN_ERRORS,
 )
@@ -938,7 +1068,9 @@ async def cancel_chat_run(request: Request, run_id: str) -> dict[str, Any]:
     description=(
         "Compatibility entry point for prompt submissions. Execution survives SSE disconnection. "
         "When enabled, Supervisor compacts its model view and requests input when a safe request cannot be prepared. "
-        "Answers use the separate run input endpoint. Legacy query/retry commands return 410."
+        "Transient model failures, including during media delivery, can request retry input in the same run. "
+        "Answers use the separate run input endpoint. Legacy query/retry commands return 410. "
+        + _CHAT_MEDIA_DESCRIPTION
     ),
     response_description=(
         "SSE events include thread, token, reasoning, tool_start/progress/end/error, input_required/resolved, "
@@ -947,9 +1079,10 @@ async def cancel_chat_run(request: Request, run_id: str) -> dict[str, Any]:
         "Web tool_end output lists sources or a localized message for empty results. "
         "For MCP and SDK reads, failed URLs include url, error (fetch_failed or no_content), "
         "optional http_status and tag. Mixed results use tool_end. If every page fails, "
-        "tool_error carries the list. Connection failures may only include detail."
+        "tool_error carries the list. Connection failures may only include detail. "
+        "Failed media and pasted-text reads emit tool_error with a localized detail."
     ),
-    responses=_RUN_ERRORS,
+    responses=_SUBMISSION_ERRORS,
 )
 async def chat_stream(request: Request) -> StreamingResponse:
     run = await _submit_chat_run(request)

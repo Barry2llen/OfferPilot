@@ -82,7 +82,7 @@ function capacity(values: Partial<ModelCapacity> = {}): ModelCapacity {
 describe.each(["en-US", "zh-CN"])("capacity settings in %s", (locale) => {
   beforeEach(async () => { await i18n.changeLanguage(locale); });
 
-  it("keeps all three capability states independent of the image delivery switch", async () => {
+  it("shows the three detected capability states without a manual switch", async () => {
     const { submit } = renderForm("OpenAI Compatible", {
       ...selection("OpenAI Compatible"),
       metadata: {
@@ -96,9 +96,9 @@ describe.each(["en-US", "zh-CN"])("capacity settings in %s", (locale) => {
     for (const [type, state] of [["image", "catalog.yes"], ["audio", "catalog.no"], ["video", "common.unknown"]]) {
       expect(screen.getByRole("img", { name: new RegExp(i18n.t(`catalog.types.${type}`) + " · " + i18n.t(state)) })).toBeTruthy();
     }
-    expect(screen.getByRole<HTMLInputElement>("switch").checked).toBe(false);
+    expect(screen.queryByRole("switch")).toBeNull();
     const payload = await submit();
-    expect(payload.supports_image_input).toBe(false);
+    expect(payload).not.toHaveProperty("supports_image_input");
     expect(payload.metadata).toBeUndefined();
   });
 

@@ -775,7 +775,7 @@ async def test_legacy_migration_over_summary_budget_keeps_original(
     assert req.runtime.state.get("messages") == raw
 
 
-async def test_image_page_and_ocr_are_really_delivered_once(
+async def test_legacy_image_page_and_ocr_are_really_delivered_once(
     temporary_app_config, monkeypatch
 ):
     from base64 import b64decode
@@ -825,7 +825,12 @@ async def test_image_page_and_ocr_are_really_delivered_once(
         mid, _ = _save_capacity_models(client, 10000, 50000)
         db = app.state.database
         text = _read_selected_model(db, mid)
-        vision = text.model_copy(update={"supports_image_input": True})
+        vision = text.model_copy(
+            update={"model_name": "vision", "supports_image_input": False}
+        )
+        app.state.context_budget_policy.capacity_service.observe_media(
+            text, {"image"}, supported=False
+        )
         graph = app.state.supervisor_agent
         tid = "evidence"
         run: RunnableConfig = {"configurable": {"thread_id": tid}}
@@ -840,6 +845,12 @@ async def test_image_page_and_ocr_are_really_delivered_once(
             )
 
             def upload(model):
+                # Reproduce pre-upgrade checkpoint blocks and matching database grants.
+                monkeypatch.setattr(
+                    service,
+                    "_resolve_injection_mode",
+                    lambda *_: "image" if model is vision else "ocr_text",
+                )
                 return service.prepare_prompt(
                     thread_id=tid,
                     selection=model,
@@ -850,12 +861,18 @@ async def test_image_page_and_ocr_are_really_delivered_once(
 
             image = upload(vision)
             ocr = upload(text)
+            # Older releases predate the attachment layout metadata.
+            from utils.chat_attachment_content import ATTACHMENT_LAYOUT_KEY
+
+            for legacy in (image, ocr):
+                del legacy.additional_kwargs[ATTACHMENT_LAYOUT_KEY]
         await graph.ainvoke(
             {"model": vision, "messages": [image]}, run, durability="sync"
         )
         assert "base64" in str(seen[-1])
         await graph.ainvoke({"model": text, "messages": [ocr]}, run, durability="sync")
-        assert "OCR transcript" in str(seen[-1]) and "base64" not in str(seen[-1])
+        assert "OCR transcript" not in str(seen[-1]) and "base64" not in str(seen[-1])
+        assert "same.png" in str(seen[-1])
         state = await graph.ainvoke(
             {
                 "model": text,

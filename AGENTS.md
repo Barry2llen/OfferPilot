@@ -6,6 +6,13 @@
 - The worktree may contain user changes. Do not revert, overwrite, or format changes outside the current task.
 - This repository combines three formerly independent projects. The root provides shared entry points; after entering a subproject, continue following that directory's `AGENTS.md`.
 
+## Scope of work and code review
+
+- Backward compatibility is generally outside the scope of discussion and review. If a compatibility concern warrants attention, mention it briefly to the user only.
+- Exclude models with context windows smaller than 128K from design, implementation, testing, and review. If such a case warrants attention, mention it briefly to the user only. A 128K context window is in scope.
+
+Neither category should be raised as a formal review finding, required fix, or merge blocker.
+
 ## Repository structure
 
 - `backend/`: Python FastAPI backend for resume files, model configuration, AI chat, LangGraph agents, database access, and checkpoints.

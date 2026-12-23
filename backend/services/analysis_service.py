@@ -17,6 +17,7 @@ from db.repositories import (
     ResumeDocumentRepository,
     ResumeExtractionRepository,
 )
+from exceptions import UnsupportedResumeFileError
 from schemas.config import Config
 from schemas.job_description_analysis import JobDescriptionAnalysisDetail
 from schemas.model_selection import ModelSelection
@@ -28,6 +29,7 @@ from services.jd_analysis_jobs import JdAnalysisJobManager
 from services.job_description_analysis_service import JobDescriptionAnalysisService
 from services.resume_extraction_jobs import ResumeExtractionJobManager
 from services.resume_service import ResumeService, UploadedResumeFile
+from utils.chat_media import MEDIA_TYPES
 from utils.i18n import Locale
 
 
@@ -123,6 +125,8 @@ class AnalysisService:
             service = self._resumes(session)
             if file_id is not None:
                 stored = self._files(session).get_file_raw(file_id)
+                if Path(stored.filename).suffix.lower() in MEDIA_TYPES:
+                    raise UnsupportedResumeFileError("Unsupported resume file type.")
                 detail = service.create_from_file(
                     UploadedResumeFile(
                         filename=stored.filename,

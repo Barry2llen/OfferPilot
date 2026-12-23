@@ -1,4 +1,4 @@
-import { ChevronDown, Image } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useState, useEffect, useMemo, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import Select from "@/app/components/ui/select";
@@ -70,9 +70,6 @@ export default function SelectionForm({
   const [linkDraft, setLinkDraft] = useState<CatalogLink | null>();
   const [displayName, setDisplayName] = useState(initial?.display_name ?? "");
   const [browseId, setBrowseId] = useState<string>();
-  const [supportsImage, setSupportsImage] = useState(
-    initial?.supports_image_input || false
-  );
   const [apiMode, setApiMode] = useState<ApiMode>(initial?.api_mode ?? "auto");
   const [thinking, setThinking] = useState<ThinkingSettings | null>(initial?.thinking ?? null);
   const [extraJson, setExtraJson] = useState(JSON.stringify(initial?.extra_params ?? {}, null, 2));
@@ -157,7 +154,6 @@ export default function SelectionForm({
 
   const providerId = `${id}-provider`;
   const modelId = `${id}-model`;
-  const imageDescriptionId = `${id}-image-description`;
   const apiModeId = `${id}-api-mode`;
   const paramsId = `${id}-params`;
 
@@ -193,7 +189,6 @@ export default function SelectionForm({
       provider_name: providerName,
       model_name: modelName,
       display_name: displayName.trim() || null,
-      supports_image_input: supportsImage,
       api_mode: apiMode,
       thinking: thinking === null || thinking.value === null ? null : thinking,
       extra_params: extraParams,
@@ -297,25 +292,6 @@ export default function SelectionForm({
           <InputCapabilities metadata={capacitySelection.metadata} />
         </section>
       )}
-
-      <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-border-default px-3.5 py-2.5 has-disabled:cursor-default has-disabled:opacity-60">
-        <Image aria-hidden="true" size={17} className="shrink-0 text-text-muted" />
-        <span className="min-w-0 flex-1">
-          <span id={`${id}-image-label`} className="block text-sm font-medium">{t("settings.imageInput")}</span>
-          <span id={imageDescriptionId} className="block text-xs text-text-muted">{t("settings.imageInputDescription")}</span>
-        </span>
-        <input
-          type="checkbox"
-          role="switch"
-          aria-labelledby={`${id}-image-label`}
-          aria-describedby={imageDescriptionId}
-          checked={supportsImage}
-          disabled={submitting}
-          onChange={(event) => setSupportsImage(event.target.checked)}
-          className="peer sr-only"
-        />
-        <span aria-hidden="true" className="relative h-5 w-9 shrink-0 rounded-full border border-border-default bg-surface-secondary transition-colors after:absolute after:top-0.5 after:left-0.5 after:size-3.5 after:rounded-full after:bg-text-muted after:transition-transform peer-checked:border-text-primary peer-checked:bg-text-primary peer-checked:after:translate-x-4 peer-checked:after:bg-on-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2" />
-      </label>
 
       <ModelCapacityFields
         capacity={linkChanged ? undefined : capacitySelection?.capacity}

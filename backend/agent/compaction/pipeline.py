@@ -9,8 +9,11 @@ from langchain_core.messages import (
     BaseMessage,
 )
 
+from agent.tools.chat_media import with_requested_media
+from agent.tools.chat_paste import defer_paste_pages, fit_paste_pages
 from schemas.config.base import Config, ContextCompactionConfig
 from schemas.context_compaction import CompactionStages
+from utils.chat_attachment_content import media_references_only
 
 from ..base import ContextCompactionStatus
 from .budget import DefaultContextBudgetPolicy
@@ -33,7 +36,7 @@ from .protocols import (
     Compactor,
     TokenCounter,
 )
-from .retrieval import bound_registry
+from .retrieval import bound_registry, can_read_image_pages
 from .token_counter import ApproximateTokenCounter
 from .views import (
     model_messages_for_state,
@@ -77,10 +80,21 @@ class PipelineCompactor(Compactor):
         )
         entries = view_entries(raw_messages, snapshot, registry)
         message_groups([entry.rendered for entry in entries])
-        if registry and getattr(
-            request.runtime.state.get("model"), "supports_image_input", False
-        ):
+        if registry:
+            entries = tuple(
+                replace(entry, rendered=media_references_only(entry.rendered))
+                for entry in entries
+            )
+        if registry and can_read_image_pages(request.tools):
             entries = with_image_pages(entries, registry)
+        pages = {}
+        if not request.manual or request.estimate_only:
+            rendered, pages = defer_paste_pages([entry.rendered for entry in entries])
+            if pages:
+                entries = tuple(
+                    replace(entry, rendered=message)
+                    for entry, message in zip(entries, rendered, strict=True)
+                )
         if not request.manual and not request.estimate_only:
             check_progress(raw_messages)
         original = request.runtime.state.get("context_compaction")
@@ -149,17 +163,45 @@ class PipelineCompactor(Compactor):
                     # A failed migration must not replace the previous durable state.
                     raise
                 raise error.with_partial_result(partial)
-        if request.estimate_only:
-            return self._result(
-                context, raw_messages, context.current_tokens, status="complete"
-            )
         if (
             not request.manual
+            and not request.estimate_only
             and stages.auto_compact
             and context.current_tokens >= request.budget.trigger_input_tokens
         ):
             raise ContextCompactionError(
                 "Auto-compaction is required before inference."
+            )
+        if pages:
+            ceiling = request.budget.request_input_ceiling(
+                auto_compact=stages.auto_compact,
+                target=context.target if context.summary is not None else None,
+            )
+            remaining = ceiling - context.current_tokens
+            # Reserve fixed-size clips first. Text pages can use any space left.
+            _, reserved = await with_requested_media(
+                context.model_messages,
+                request.tools,
+                remaining,
+                counter=self.token_counter,
+                estimate_only=True,
+            )
+            messages, extra = await fit_paste_pages(
+                context.model_messages,
+                pages,
+                remaining - max(0, reserved),
+                self.token_counter,
+            )
+            context = context.with_entries(
+                tuple(
+                    replace(entry, rendered=message)
+                    for entry, message in zip(context.entries, messages, strict=True)
+                )
+            ).with_current_tokens(context.current_tokens + extra)
+            original_tokens += extra
+        if request.estimate_only:
+            return self._result(
+                context, raw_messages, context.current_tokens, status="complete"
             )
         if context.summary is not None:
             original_tokens = (

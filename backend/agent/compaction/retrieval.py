@@ -18,6 +18,11 @@ PAGE_TOKENS = 1024
 
 class _ContextTool(StructuredTool):
     _registry: SourceRegistry = PrivateAttr()
+    _vision: bool = PrivateAttr()
+
+
+def can_read_image_pages(tools: Sequence[BaseTool]) -> bool:
+    return any(isinstance(t, _ContextTool) and t._vision for t in tools)
 
 
 def bound_registry(tools: Sequence[BaseTool]) -> SourceRegistry | None:
@@ -190,8 +195,15 @@ def context_tools(registry: SourceRegistry, *, vision: bool = False) -> list[Bas
             fn, handle_validation_error=encode({"error": "invalid_arguments"})
         )
         tool._registry = registry
+        tool._vision = vision
         tools.append(tool)
     return tools
 
 
-__all__ = ["context_tools", "bound_registry", "effective_tool_args", "PAGE_TOKENS"]
+__all__ = [
+    "context_tools",
+    "bound_registry",
+    "can_read_image_pages",
+    "effective_tool_args",
+    "PAGE_TOKENS",
+]

@@ -88,6 +88,14 @@ class ContextBudget:
             before, self.trigger_input_tokens, fixed, self.summary_base_tokens
         )
 
+    def request_input_ceiling(
+        self, *, auto_compact: bool, target: CompactionTarget | None = None
+    ) -> int:
+        ceiling = self.available_input_tokens
+        if auto_compact:
+            ceiling = min(ceiling, self.trigger_input_tokens - 1)
+        return min(ceiling, target.maximum) if target is not None else ceiling
+
 
 @dataclass(frozen=True, slots=True)
 class CompactionTarget:

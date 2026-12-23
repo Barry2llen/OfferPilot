@@ -19,7 +19,7 @@ class ChatAttachmentRef(BaseModel):
         examples=["application/pdf"],
     )
     injection_mode: str = Field(
-        description="Injection mode for this file in the current thread: text, ocr_text, or image.",
+        description="Injection mode for this file in the current thread: text, ocr_text, image, media (original by reference), or paste (thread-only text by reference).",
         examples=["image"],
     )
 
@@ -69,6 +69,13 @@ class ChatFileDetail(ChatFileListItem):
     pass
 
 
+class ChatTextPreview(BaseModel):
+    text: str = Field(
+        description="Decoded attachment text with original line endings.",
+        examples=["First line\r\nSecond line"],
+    )
+
+
 @dataclass(slots=True)
 class StoredChatFile:
     path: str
@@ -76,4 +83,10 @@ class StoredChatFile:
     filename: str
 
 
-__all__ = ["ChatAttachmentRef", "ChatFileDetail", "ChatFileListItem", "StoredChatFile"]
+__all__ = [
+    "ChatAttachmentRef",
+    "ChatFileDetail",
+    "ChatFileListItem",
+    "ChatTextPreview",
+    "StoredChatFile",
+]

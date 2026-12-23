@@ -15,7 +15,6 @@ interface AppState {
   currentModelSelection: number | null;
   modelSelectionInitialized: boolean;
   currentThreadId: string | null;
-  currentThreadRequiresImageInput: boolean;
   agentStatus: AgentStatus;
   chatHistoryVersion: number;
   analysisTasks: Record<string, AnalysisTaskSnapshot>;
@@ -26,7 +25,6 @@ type AppAction =
   | { type: "SET_MODEL_SELECTION"; payload: number | null }
   | { type: "INITIALIZE_MODEL_SELECTION"; payload: number }
   | { type: "SET_THREAD_ID"; payload: string | null }
-  | { type: "SET_THREAD_REQUIRES_IMAGE_INPUT"; payload: boolean }
   | { type: "SET_AGENT_STATUS"; payload: AgentStatus }
   | { type: "BUMP_CHAT_HISTORY_VERSION" }
   | { type: "ANALYSIS_EVENT"; payload: AnalysisEvent };
@@ -37,7 +35,6 @@ const initialState: AppState = {
   currentModelSelection: null,
   modelSelectionInitialized: false,
   currentThreadId: null,
-  currentThreadRequiresImageInput: false,
   agentStatus: "idle",
   chatHistoryVersion: 0,
   analysisTasks: {},
@@ -80,8 +77,6 @@ function appReducer(state: AppState, action: AppAction): AppState {
       };
     case "SET_THREAD_ID":
       return { ...state, currentThreadId: action.payload };
-    case "SET_THREAD_REQUIRES_IMAGE_INPUT":
-      return { ...state, currentThreadRequiresImageInput: action.payload };
     case "SET_AGENT_STATUS":
       return { ...state, agentStatus: action.payload };
     case "BUMP_CHAT_HISTORY_VERSION":
@@ -171,11 +166,6 @@ export function useAppActions() {
     ),
     setThreadId: useCallback(
       (id: string | null) => dispatch({ type: "SET_THREAD_ID", payload: id }),
-      [dispatch],
-    ),
-    setThreadRequiresImageInput: useCallback(
-      (value: boolean) =>
-        dispatch({ type: "SET_THREAD_REQUIRES_IMAGE_INPUT", payload: value }),
       [dispatch],
     ),
     setAgentStatus: useCallback(

@@ -1,3 +1,5 @@
+import { AudioLines, Film } from "lucide-react";
+import { mediaKind } from "@/app/lib/api/chat-files";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import i18n, { formatLocaleNumber } from "@/app/lib/i18n";
@@ -16,6 +18,8 @@ export interface ChatAttachmentDisplayItem {
 }
 
 type AttachmentKind =
+  | "audio"
+  | "video"
   | "image"
   | "pdf"
   | "word"
@@ -71,6 +75,8 @@ const TABLE_EXTENSIONS = new Set(["csv", "tsv", "xlsx", "xls"]);
 const ARCHIVE_EXTENSIONS = new Set(["zip", "7z", "rar", "tar", "gz"]);
 
 const KIND_STYLES: Record<AttachmentKind, { label: string; className: string }> = {
+  audio: { label: "audio", className: "bg-success-bg text-success-text" },
+  video: { label: "video", className: "bg-info-bg text-info-text" },
   image: { label: "IMG", className: "bg-info-bg text-info-text" },
   pdf: { label: "PDF", className: "bg-error-bg text-error-text" },
   word: { label: "DOC", className: "bg-info-bg text-info-text" },
@@ -98,6 +104,8 @@ export function getAttachmentKind(
   const normalizedMediaType = mediaType?.toLowerCase() ?? "";
   const extension = getExtension(filename);
 
+  const kind = mediaKind(filename);
+  if (kind) return kind;
   if (isAttachmentImage(filename, mediaType)) {
     return "image";
   }
@@ -145,12 +153,16 @@ export function formatFileSize(sizeBytes?: number): string | null {
 
 export function formatInjectionMode(mode?: string | null): string | null {
   switch (mode) {
+    case "media":
+      return i18n.t("attachments.media");
     case "image":
       return i18n.t("attachments.image");
     case "ocr_text":
       return "OCR";
     case "text":
       return i18n.t("attachments.text");
+    case "paste":
+      return i18n.t("attachments.paste");
     case undefined:
     case null:
     case "":
@@ -184,6 +196,14 @@ export default function ChatAttachmentCard({
         </span>
       )}
 
+      {onClick && onRemove && (
+        <button
+          type="button"
+          onClick={onClick}
+          className="absolute inset-0 cursor-pointer rounded-2xl focus-visible:-outline-offset-2"
+          aria-label={t("attachments.preview", { filename: attachment.originalFilename })}
+        />
+      )}
       {onRemove && (
         <button
           type="button"
@@ -205,7 +225,7 @@ export default function ChatAttachmentCard({
 
   const isList = variant === "list";
   const rootClassName = [
-    "relative overflow-hidden text-left transition",
+    "relative max-w-full overflow-hidden text-left transition",
     isList
       ? "min-w-0"
       : variant === "grid" || variant === "picker"
@@ -226,7 +246,7 @@ export default function ChatAttachmentCard({
     .filter(Boolean)
     .join(" ");
 
-  if (clickable) {
+  if (clickable && !onRemove) {
     return (
       <button type="button" onClick={onClick} className={rootClassName}>
         {content}
@@ -247,7 +267,7 @@ function RowContent({
   const isList = variant === "list";
   const sizeLabel = formatFileSize(attachment.sizeBytes);
   const modeLabel = formatInjectionMode(attachment.injectionMode);
-  const statusLabel = attachment.pending
+  const statusLabel = attachment.injectionMode === "paste" ? null : attachment.pending
     ? variant === "message"
       ? i18n.t("attachments.processing")
       : i18n.t("attachments.pendingUpload")
@@ -361,14 +381,15 @@ function AttachmentPreview({
   }
 
   const style = KIND_STYLES[kind];
+  const label = kind === "audio" || kind === "video" ? i18n.t(`attachments.${kind}`) : style.label;
   return (
     <div
       className={`${className} flex shrink-0 flex-col items-center justify-center gap-1 ${style.className}`}
-      aria-label={style.label}
+      aria-label={label}
     >
       <FileIcon kind={kind} className={large ? "h-8 w-8" : "h-5 w-5"} />
-      <span className={large ? "text-xs font-bold" : "text-xs font-bold"}>
-        {style.label}
+      <span className="text-xs font-semibold">
+        {label}
       </span>
     </div>
   );
@@ -381,6 +402,8 @@ function FileIcon({
   kind: AttachmentKind;
   className: string;
 }) {
+  if (kind === "audio") return <AudioLines className={className} aria-hidden="true" />;
+  if (kind === "video") return <Film className={className} aria-hidden="true" />;
   if (kind === "image") {
     return (
       <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24">

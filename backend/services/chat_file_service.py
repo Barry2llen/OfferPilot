@@ -1,9 +1,12 @@
 import secrets
+from collections.abc import Iterator
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import BinaryIO, Literal, TypedDict
 
 from langchain_core.messages import HumanMessage
+from PIL import Image
 
 from db.models import ChatFileORM, ChatThreadFileORM
 from db.repositories import ChatFileRepository, ChatThreadFileRepository
@@ -24,12 +27,14 @@ from schemas.chat_file import (
     StoredChatFile,
 )
 from schemas.model_selection import ModelSelection
+from services.model_capacity_service import ModelCapacityService
 from utils.chat_attachment_content import (
     ATTACHMENT_LAYOUT_KEY,
     ATTACHMENT_LAYOUT_VERSION,
     AttachmentSpan,
     visible_attachment_prompt,
 )
+from utils.chat_media import IMAGE_TYPES, MAX_MEDIA_BYTES, MEDIA_TYPES, inspect_media
 from utils.document_assets import (
     ImageURLContentBlock,
     decode_text_file,
@@ -39,6 +44,7 @@ from utils.document_assets import (
     is_textual_chat_file,
     render_file_to_images,
 )
+from utils.model_connection import resolve_model_connection
 
 _FILE_ID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -53,6 +59,26 @@ class UploadedChatFile:
     filename: str
     content_type: str | None
     content: bytes
+    stream: BinaryIO | None = None
+    pasted: bool = False
+
+    def chunks(self) -> Iterator[bytes]:
+        if self.stream is None:
+            yield self.content
+            return
+        self.stream.seek(0)
+        total = 0
+        while chunk := self.stream.read(1024 * 1024):
+            total += len(chunk)
+            if total > MAX_MEDIA_BYTES:
+                raise ChatFileProcessingError("Media exceeds 512 MiB.")
+            yield chunk
+
+    def digest(self) -> str:
+        h = sha256()
+        for chunk in self.chunks():
+            h.update(chunk)
+        return h.hexdigest()
 
 
 @dataclass(slots=True)
@@ -78,10 +104,12 @@ class ChatFileService:
         file_repository: ChatFileRepository,
         thread_file_repository: ChatThreadFileRepository,
         upload_dir: str | Path,
+        capacity: ModelCapacityService | None = None,
     ) -> None:
         self._file_repository = file_repository
         self._thread_file_repository = thread_file_repository
         self._upload_dir = Path(upload_dir)
+        self._capacity = capacity
 
     def list_files(self) -> list[ChatFileListItem]:
         return [
@@ -89,8 +117,12 @@ class ChatFileService:
             for record, reference_count in self._file_repository.list_all_with_reference_count()
         ]
 
-    def get_file_detail(self, file_id: str) -> ChatFileDetail:
-        row = self._file_repository.get_with_reference_count(file_id)
+    def get_file_detail(
+        self, file_id: str, *, thread_id: str | None = None
+    ) -> ChatFileDetail:
+        row = self._file_repository.get_with_reference_count(
+            file_id, thread_id=thread_id
+        )
         if row is None:
             raise ChatFileNotFoundError(f"Chat file not found: {file_id}")
         record, reference_count = row
@@ -98,8 +130,10 @@ class ChatFileService:
             **self._to_list_item(record, reference_count).model_dump()
         )
 
-    def get_file_raw(self, file_id: str) -> StoredChatFile:
-        record = self._file_repository.get_by_id(file_id)
+    def get_file_raw(
+        self, file_id: str, *, thread_id: str | None = None
+    ) -> StoredChatFile:
+        record = self._file_repository.find_accessible(file_id, thread_id=thread_id)
         if record is None:
             raise ChatFileNotFoundError(f"Chat file not found: {file_id}")
 
@@ -109,11 +143,34 @@ class ChatFileService:
             filename=record.original_filename,
         )
 
-    def store_files(self, uploaded_files: list[UploadedChatFile]) -> StoredChatFiles:
+    def read_text_preview(self, file_id: str) -> str:
+        stored = self.get_file_raw(file_id)
+        path = Path(stored.path)
+        if not is_textual_chat_file(path):
+            raise UnsupportedChatFileError(
+                "Unsupported chat file type for text preview."
+            )
+        try:
+            return decode_text_file(path)
+        except (ResumeParsingError, OSError) as error:
+            raise ChatFileProcessingError(
+                "Could not decode the chat text attachment."
+            ) from error
+
+    def store_files(
+        self,
+        uploaded_files: list[UploadedChatFile],
+        *,
+        paste_thread_id: str | None = None,
+    ) -> StoredChatFiles:
         created_file_paths: list[Path] = []
         records: list[ChatFileORM] = []
         try:
             for uploaded_file in uploaded_files:
+                if uploaded_file.pasted and not paste_thread_id:
+                    raise ChatFileProcessingError(
+                        "Pasted text requires a conversation."
+                    )
                 stored = self._create_file_record(uploaded_file)
                 records.append(stored)
                 created_file_paths.append(
@@ -121,6 +178,14 @@ class ChatFileService:
                         stored.storage_path, require_exists=False
                     )
                 )
+                if uploaded_file.pasted:
+                    self._thread_file_repository.create(
+                        ChatThreadFileORM(
+                            thread_id=paste_thread_id,
+                            file_id=stored.id,
+                            injection_mode="paste",
+                        )
+                    )
         except Exception:
             for path in created_file_paths:
                 self._delete_file_quietly(path)
@@ -137,20 +202,12 @@ class ChatFileService:
         file_ids: list[str],
         uploaded_files: list[UploadedChatFile],
     ) -> PreparedChatPrompt:
-        created_file_paths: list[Path] = []
+        uploads = self.store_files(uploaded_files, paste_thread_id=thread_id)
+        created_file_paths = uploads.created_file_paths
         try:
-            stored_records: list[ChatFileORM] = []
-            for uploaded_file in uploaded_files:
-                stored = self._create_file_record(uploaded_file)
-                stored_records.append(stored)
-                created_file_paths.append(
-                    self._resolve_storage_path(
-                        stored.storage_path, require_exists=False
-                    )
-                )
-
+            stored_records = uploads.records
             for file_id in file_ids:
-                record = self._file_repository.get_by_id(file_id)
+                record = self._file_repository.find_accessible(file_id)
                 if record is None:
                     raise ChatFileNotFoundError(f"Chat file not found: {file_id}")
                 stored_records.append(record)
@@ -206,7 +263,7 @@ class ChatFileService:
                     f"- {attachment.file_id} ({attachment.original_filename}, mode={attachment.injection_mode})"
                 )
 
-                if not is_new_to_thread:
+                if not is_new_to_thread or injection_mode in ("media", "paste"):
                     continue
 
                 start = len(content_blocks)
@@ -298,10 +355,18 @@ class ChatFileService:
         filename = Path(uploaded_file.filename).name
         if not filename:
             raise ResumeValidationError("Uploaded file name is required.")
-        if not uploaded_file.content:
+        if not uploaded_file.content and uploaded_file.stream is None:
             raise EmptyChatFileContentError("Uploaded chat file is empty.")
 
         suffix = Path(filename).suffix.lower()
+        if uploaded_file.pasted:
+            invalid_paste = "Pasted text must be a UTF-8 .txt file."
+            if suffix != ".txt" or uploaded_file.stream is not None:
+                raise ChatFileProcessingError(invalid_paste)
+            try:
+                uploaded_file.content.decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise ChatFileProcessingError(invalid_paste) from error
         if suffix == ".doc":
             raise UnsupportedChatFileError("Legacy .doc files are not supported.")
         if not is_supported_chat_file_suffix(suffix):
@@ -311,9 +376,35 @@ class ChatFileService:
 
         saved_path = self._upload_dir / f"{secrets.token_hex(16)}{suffix}"
         saved_path.parent.mkdir(parents=True, exist_ok=True)
-        saved_path.write_bytes(uploaded_file.content)
-
         try:
+            media_type = (
+                "text/plain" if uploaded_file.pasted else uploaded_file.content_type
+            )
+            with saved_path.open("xb") as output:
+                for chunk in uploaded_file.chunks():
+                    output.write(chunk)
+                size = output.tell()
+            if suffix in IMAGE_TYPES:
+                try:
+                    inspect_media(saved_path, validate=True)
+                except (
+                    OSError,
+                    ValueError,
+                    OverflowError,
+                    Image.DecompressionBombError,
+                ) as error:
+                    raise ChatFileProcessingError("Invalid image file.") from error
+                media_type = "image/png" if suffix == ".png" else "image/jpeg"
+            if suffix in MEDIA_TYPES:
+                if size > MAX_MEDIA_BYTES:
+                    raise ChatFileProcessingError("Media exceeds 512 MiB.")
+                try:
+                    inspect_media(saved_path, validate=True)
+                except (ValueError, OSError, OverflowError) as error:
+                    raise ChatFileProcessingError(
+                        "Invalid audio or video file."
+                    ) from error
+                media_type = MEDIA_TYPES[suffix]
             for _ in range(16):
                 file_id = self._generate_file_id()
                 if self._file_repository.get_by_id(file_id) is not None:
@@ -323,8 +414,8 @@ class ChatFileService:
                         id=file_id,
                         storage_path=self._to_storage_path(saved_path),
                         original_filename=filename,
-                        media_type=uploaded_file.content_type,
-                        size_bytes=len(uploaded_file.content),
+                        media_type=media_type,
+                        size_bytes=size,
                     )
                 )
         except Exception:
@@ -340,11 +431,18 @@ class ChatFileService:
         selection: ModelSelection,
     ) -> str:
         file_path = self._resolve_storage_path(record.storage_path)
+        if file_path.suffix.lower() in MEDIA_TYPES.keys() | IMAGE_TYPES:
+            return "media"
         if is_textual_chat_file(file_path):
             return "text"
-        if is_chat_image_document(file_path) and selection.supports_image_input:
-            return "image"
         if is_chat_image_document(file_path):
+            # Preserve the document parser for unknown or text-only models.
+            if self._capacity is not None:
+                facts = self._capacity.resolve(
+                    selection, resolve_model_connection(selection)
+                ).metadata
+                if facts.image_input is True:
+                    return "image"
             return "ocr_text"
         raise UnsupportedChatFileError(
             f"Unsupported chat file type: {file_path.suffix.lower() or '<missing>'}"

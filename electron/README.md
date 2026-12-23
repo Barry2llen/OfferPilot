@@ -93,7 +93,11 @@ running both Ubuntu verification jobs.
 
 The frozen backend supports `--self-check` for PDF rendering, a DOCX round trip to
 PNG, initialization of the bundled OCR models and validation of the bundled
-Models.dev snapshot and license. It does not start HTTP, read
+Models.dev snapshot and license. The media check also exercises Pillow, WAV
+slicing and the H.264 and AAC encoders. The backend bundles PyAV with its
+FFmpeg libraries. System ffmpeg and ffprobe commands are not required.
+The local backend handles clip extraction even when Chromium cannot play a
+source codec. The chat preview always offers the original download. It does not start HTTP, read
 model credentials or make external model calls. Exit 0 means all checks pass;
 nonzero means a dependency or render failed. JSON results are printed to stdout.
 
@@ -125,6 +129,11 @@ A confirmed gateway link or an exact built-in match supplies missing metadata
 after overrides, YAML windows and provider discovery. Requests retain the
 original model ID. Changing the API mode isolates provider observations while
 preserving manual capacity settings and confirmed links.
+The desktop backend creates `tb_model_media_observation` at startup.
+Chat and JD analysis share automatic image capability checks. Older
+`supports_image_input` values can still be loaded and have no effect on
+delivery. Large text pastes are stored with the chat in the backend runtime
+directory and excluded from the reusable library.
 Changing a gateway's search catalog leaves its budget unchanged. The next
 budget calculation uses any successfully updated snapshot, including offline.
 See the [catalog guide](../backend/docs/model-catalog.md) for offline recovery.

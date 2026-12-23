@@ -340,7 +340,9 @@ def _frozen_search_tool(active: dict[str, HistoryTurn | None]) -> BaseTool:
 
 def _mock_jd_workflow(controller: _ActionController) -> type:
     class FrozenJdWorkflow:
-        def __init__(self, config: Config | None = None) -> None:
+        def __init__(
+            self, config: Config | None = None, *, context_budget_policy: object = None
+        ) -> None:
             self.config = config
 
         async def astream_events(

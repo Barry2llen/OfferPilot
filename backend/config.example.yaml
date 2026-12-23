@@ -4,6 +4,8 @@ database:
   echo: false
 
 resume_upload_dir: "./data/resumes"
+# Stores library originals and thread-only pasted text. The media policy
+# uses fixed limits. Capability observations are stored in the database.
 chat_file_upload_dir: "./data/chat_files"
 
 # Configure custom model endpoint credentials in Model Settings.

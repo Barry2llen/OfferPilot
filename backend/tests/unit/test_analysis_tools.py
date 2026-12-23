@@ -104,7 +104,7 @@ def _create_database_selection(database, *, supports_image_input: bool = False) 
 
 
 def _runtime(
-    selection: FakeSelection, *, locale: str = "zh-CN"
+    selection: FakeSelection | ModelSelection, *, locale: str = "zh-CN"
 ) -> ToolRuntime[InteractionContext | None]:
     return ToolRuntime[InteractionContext | None](
         state={"model": selection},
@@ -116,7 +116,7 @@ def _runtime(
     )
 
 
-async def _invoke(tool, args: dict, selection: FakeSelection) -> dict:
+async def _invoke(tool, args: dict, selection: FakeSelection | ModelSelection) -> dict:
     output = await tool.ainvoke({**args, "runtime": _runtime(selection)})
     if isinstance(output, BaseMessage):
         return json.loads(str(output.content))
@@ -325,6 +325,7 @@ def test_resume_analysis_tool_creates_record_from_file_id(
 
 def test_job_description_tool_accepts_text_url_and_image_file(
     temporary_app_config: Config,
+    screenshot_png: bytes,
     temporary_database_manager,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -333,7 +334,7 @@ def test_job_description_tool_accepts_text_url_and_image_file(
     captured: list[dict[str, object]] = []
 
     class FakeJdWorkflow:
-        def __init__(self, config=None) -> None:
+        def __init__(self, config=None, *, context_budget_policy=None) -> None:
             self.config = config
 
         async def astream_events(
@@ -359,7 +360,7 @@ def test_job_description_tool_accepts_text_url_and_image_file(
     monkeypatch.setattr("services.jd_analysis_jobs.JdAnalysisWorkflow", FakeJdWorkflow)
     selection_id = _create_database_selection(database)
     image_id = _store_chat_file(
-        temporary_app_config, database, "jd.png", b"image bytes"
+        temporary_app_config, database, "jd.png", screenshot_png
     )
     dependencies, event_hub = _dependencies(temporary_app_config, database)
     tool = get_analysis_tools(dependencies)[1]
@@ -400,7 +401,7 @@ def test_analysis_tool_returns_failed_status_and_persists_failure(
     database.initialize_tables()
 
     class FailingJdWorkflow:
-        def __init__(self, config=None) -> None:
+        def __init__(self, config=None, *, context_budget_policy=None) -> None:
             self.config = config
 
         async def astream_events(self, selection, **kwargs):

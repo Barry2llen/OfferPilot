@@ -363,7 +363,7 @@ it.each(["zh-CN", "en-US"])("searches by display name, preserves raw IDs and nev
   expect(details.getByText(i18n.t("catalog.no"))).toBeTruthy();
   expect(details.getByText(i18n.t("common.unknown"))).toBeTruthy();
   expect(details.getByText(/0.00005/)).toBeTruthy();
-  expect(screen.getByRole<HTMLInputElement>("switch").checked).toBe(false);
+  expect(screen.queryByRole("switch")).toBeNull();
   choose(i18n.t("catalog.browse"), /DeepSeek/);
   expect(screen.queryByText(i18n.t("catalog.reference"))).toBeNull();
   const newInput = screen.getByRole<HTMLInputElement>("combobox", { name: i18n.t("catalog.modelId") });
@@ -378,8 +378,9 @@ it.each(["zh-CN", "en-US"])("searches by display name, preserves raw IDs and nev
   expect(manual.value).toBe("gateway-custom");
   fireEvent.submit(manual.form!);
   expect(save.mock.calls[0][0]).toMatchObject({
-    provider_name: "Custom", model_name: "gateway-custom", supports_image_input: false,
+    provider_name: "Custom", model_name: "gateway-custom",
   });
+  expect(save.mock.calls[0][0]).not.toHaveProperty("supports_image_input");
   expect(save.mock.calls[0][0]).not.toHaveProperty("catalog_provider_id");
 });
 

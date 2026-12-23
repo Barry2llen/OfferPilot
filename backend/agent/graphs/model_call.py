@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable, Sequence
 from copy import copy
 from dataclasses import dataclass, replace
 from time import perf_counter
@@ -20,16 +21,31 @@ from langgraph.graph import StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Command
 
+from agent.graphs.media_input import input_kinds, prepare_media, without_media
 from agent.interactions import InteractionContext, ask_user, interaction_context
+from agent.tools.chat_media import bound_media_reader, with_requested_media
+from agent.tools.chat_paste import (
+    defer_paste_pages,
+    delivered_paste_pages,
+    fit_paste_pages,
+    stage_paste_page,
+)
 from exceptions import AgentStateError, ModelCallExecutionError
 from exceptions.agent import ModelRequestConfigurationError, is_model_bad_request
 from schemas.config.base import Config
 from schemas.model_selection import ModelSelection
+from services.media_capabilities import media_protocol, record_rejection, record_success
+from services.model_capacity_service import ModelCapacityService
+from utils.chat_attachment_content import media_references_only
 from utils.custom_events import adispatch_custom_event_safely
 from utils.logger import logger
 from utils.message_content import extract_message_reasoning
 from utils.model_connection import resolve_model_connection
-from utils.tool_outputs import ANALYSIS_TOOL_NAMES, is_tool_output_error
+from utils.tool_outputs import (
+    ANALYSIS_TOOL_NAMES,
+    attachment_error_key,
+    is_tool_output_error,
+)
 
 from ..base import BaseAgentState, BaseGraph, InputRequest
 from ..checkpointers import DatabaseCheckpointer
@@ -108,7 +124,9 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 name=tool_call["name"],
             )
 
-        if tool_call["name"] in ANALYSIS_TOOL_NAMES and is_tool_output_error(msg):
+        if attachment_error_key(tool_call["name"], msg) or (
+            tool_call["name"] in ANALYSIS_TOOL_NAMES and is_tool_output_error(msg)
+        ):
             msg.status = "error"
 
         if tool and tool.return_direct and msg.status != "error":
@@ -162,12 +180,15 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
         compactor: Compactor[State] | None = None,
         context_budget_policy: ContextBudgetPolicy | None = None,
         prepare_output_limit: bool = False,
+        media_fallback: Callable[[list[BaseMessage], set[str]], list[BaseMessage]]
+        | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, config=config, **kwargs)
         self.tools = normalize_tools(tools)
         self.compactor = compactor
         self.prepare_output_limit = prepare_output_limit
+        self.media_fallback = media_fallback
         self.token_counter = (
             compactor.token_counter
             if isinstance(compactor, PipelineCompactor)
@@ -179,6 +200,11 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             else DefaultContextBudgetPolicy(self.config.context_compaction)
         )
 
+        self.media_capacity = (
+            self.context_budget_policy.capacity_service
+            if isinstance(self.context_budget_policy, DefaultContextBudgetPolicy)
+            else ModelCapacityService(self.config.context_compaction)
+        )
         prompts = normalize_system_prompts(system_prompts)
         self.system_prompts = prompts if callable(prompts) else lambda runtime: prompts
 
@@ -319,6 +345,20 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 and await saver.is_superseded(registry.thread, parent)
             ):
                 raise ContextCompactionError("Context changed during summarization.")
+        if not manual or estimate_only:
+            ceiling = budget.request_input_ceiling(
+                auto_compact=result.auto_compact_enabled,
+                target=result.target if result.auto_compacted_this_run else None,
+            )
+            projected, extra = await prepare_media(
+                messages,
+                tools,
+                ceiling - tokens,
+                counter=self.token_counter,
+                estimate_only=estimate_only,
+            )
+            messages = tuple(projected)
+            tokens += extra
         prepared = _PreparedModelCall(
             selection,
             request_selection,
@@ -326,7 +366,11 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             tools,
             (*system_prompts, *messages),
         )
-        return prepared, replace(result, compacted_tokens=tokens)
+        return prepared, replace(
+            result,
+            original_tokens=tokens if estimate_only else result.original_tokens,
+            compacted_tokens=tokens,
+        )
 
     async def _prepare_context_node(self, state: State) -> _PreparedState:
         """Prepare and checkpoint the Supervisor model view before inference."""
@@ -567,14 +611,20 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                     status="error",
                 )
 
-            message = self._convert_tool_message(result, tool_call, message_id, tool)
+            converted = self._convert_tool_message(result, tool_call, message_id, tool)
+            message = stage_paste_page(converted)
             context = interaction_context.get()
             if context and context.source == "supervisor":
                 context.messages.append(message)
-            await adispatch_custom_event_safely(
-                "on_app_tool_end",
-                {"tool_call_id": tool_call_id, "tool_name": name, "output": message},
-            )
+            if message is converted:
+                await adispatch_custom_event_safely(
+                    "on_app_tool_end",
+                    {
+                        "tool_call_id": tool_call_id,
+                        "tool_name": name,
+                        "output": message,
+                    },
+                )
             return message
 
         tasks = [asyncio.create_task(_call_tool(call)) for call in tool_calls]
@@ -599,48 +649,139 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
         await ask_user(InputRequest(type="error", message=message))
 
     @staticmethod
-    def _record_model_response(response: AIMessage) -> None:
+    async def _record_model_response(
+        response: AIMessage,
+        raw: Sequence[BaseMessage],
+        model_input: Sequence[BaseMessage],
+    ) -> list[BaseMessage]:
+        pages = delivered_paste_pages(raw, model_input)
+        updates: list[BaseMessage] = [*pages, response]
         context = interaction_context.get()
         if context and context.source == "supervisor":
-            context.messages.append(response)
+            context.messages.extend(updates)
+        for page in pages:
+            await adispatch_custom_event_safely(
+                "on_app_tool_end",
+                {
+                    "tool_call_id": page.tool_call_id,
+                    "tool_name": page.name,
+                    "output": page,
+                },
+            )
+        return updates
+
+    @staticmethod
+    async def _report_failed_attempt(
+        error: Exception, attempt: int, max_attempts: int
+    ) -> None:
+        await adispatch_custom_event_safely(
+            "on_model_call_error",
+            ModelCallErrorEvent(
+                error=str(error), attempt=attempt, max_attempts=max_attempts
+            ),
+        )
+        logger.error(
+            "Model call failed on attempt {}/{} ({}).",
+            attempt,
+            max_attempts,
+            type(error).__name__,
+        )
 
     async def _invoke_model(
         self,
         model: Runnable[LanguageModelInput, AIMessage],
         model_input: list[BaseMessage],
+        selection: ModelSelection | None = None,
     ) -> AIMessage | None:
+        kinds = (
+            input_kinds(model_input) if isinstance(selection, ModelSelection) else set()
+        )
+        if kinds and selection is not None:
+            unavailable = {
+                kind
+                for kind in kinds
+                if not await asyncio.to_thread(
+                    media_protocol, selection, self.media_capacity, kind
+                )
+            }
+            if unavailable:
+                model_input = await asyncio.to_thread(
+                    self.media_fallback or without_media, model_input, unavailable
+                )
+                kinds -= unavailable
         max_retries = self.config.model_call_retry_attempts
+        failed_attempts = max_retries
         for attempt in range(1, max_retries + 1):
             try:
                 started_at = perf_counter()
                 response = await model.ainvoke(model_input)
             except Exception as error:
-                await adispatch_custom_event_safely(
-                    "on_model_call_error",
-                    ModelCallErrorEvent(
-                        error=str(error), attempt=attempt, max_attempts=max_retries
-                    ),
+                rejected = (
+                    await asyncio.to_thread(
+                        record_rejection, selection, self.media_capacity, error, kinds
+                    )
+                    if kinds and selection is not None
+                    else set()
                 )
-                logger.error(
-                    "Model call failed on attempt {}/{} ({}).",
-                    attempt,
-                    max_retries,
-                    type(error).__name__,
-                )
-                if is_model_bad_request(error):
-                    raise ModelRequestConfigurationError(
-                        str(getattr(error, "message", error))
-                    ) from error
-                continue
+                if rejected:
+                    # Retrying inside this inference preserves the bound model, run
+                    # and user message. OCR failures must propagate without retries.
+                    retry_input = await asyncio.to_thread(
+                        self.media_fallback or without_media, model_input, rejected
+                    )
+                    kinds -= rejected
+                    try:
+                        response = await model.ainvoke(retry_input)
+                    except Exception as retry_error:
+                        rejected_again = (
+                            await asyncio.to_thread(
+                                record_rejection,
+                                selection,
+                                self.media_capacity,
+                                retry_error,
+                                kinds,
+                            )
+                            if selection is not None and kinds
+                            else set()
+                        )
+                        context = interaction_context.get()
+                        if (
+                            rejected_again
+                            or is_model_bad_request(retry_error)
+                            or context is None
+                            or context.source != "supervisor"
+                            or not context.interactive
+                        ):
+                            raise ModelRequestConfigurationError(
+                                str(getattr(retry_error, "message", retry_error))
+                            ) from retry_error
+                        # The one automatic downgrade was spent. The user can
+                        # resume the same interactive run after a transient error.
+                        await self._report_failed_attempt(
+                            retry_error, attempt, max_retries
+                        )
+                        failed_attempts = attempt
+                        break
+                else:
+                    await self._report_failed_attempt(error, attempt, max_retries)
+                    if is_model_bad_request(error):
+                        raise ModelRequestConfigurationError(
+                            str(getattr(error, "message", error))
+                        ) from error
+                    continue
 
             duration_ms = max(0, round((perf_counter() - started_at) * 1000))
+            if kinds and selection is not None:
+                await asyncio.to_thread(
+                    record_success, selection, self.media_capacity, kinds
+                )
             if self._record_reasoning_duration(response, duration_ms):
                 await adispatch_custom_event_safely(
                     "on_reasoning_done", {"duration_ms": duration_ms}
                 )
             return response
 
-        message = f"Model call failed after {max_retries} retries."
+        message = f"Model call failed after {failed_attempts} retries."
         logger.error(message)
         await ask_user(InputRequest(type="error", message=message))
         return None
@@ -671,12 +812,53 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             except Exception as error:
                 await self._report_model_load_error(error, selection)
 
-        model_input = [*prompts, *state.get("messages", [])]
+        messages = list(state.get("messages", []))
+        if isinstance(selection, ModelSelection):
+            # Without the compactor, raw historical pages would otherwise
+            # reappear at full length on every subsequent inference.
+            history = {}
+            messages, pages = defer_paste_pages(messages, history=history)
+            reader = bound_media_reader(tools)
+            if reader or pages or history:
+                if reader:
+                    messages = [media_references_only(m) for m in messages]
+                budget = self.context_budget_policy.resolve(selection)
+                used = await self.token_counter.acount(
+                    system_prompts=prompts, messages=messages, tools=tools
+                )
+                remaining = budget.available_input_tokens - used
+                reserved = 0
+                if reader and (pages or history):
+                    _, reserved = await with_requested_media(
+                        messages,
+                        tools,
+                        remaining,
+                        counter=self.token_counter,
+                        estimate_only=True,
+                    )
+                for batch, historical in ((pages, False), (history, True)):
+                    if not batch:
+                        continue
+                    messages, extra = await fit_paste_pages(
+                        messages,
+                        batch,
+                        remaining - max(0, reserved),
+                        self.token_counter,
+                        historical=historical,
+                    )
+                    remaining -= extra
+                if reader:
+                    messages, _ = await prepare_media(
+                        messages, tools, remaining, counter=self.token_counter
+                    )
+        model_input = [*prompts, *messages]
         while True:
-            response = await self._invoke_model(model, model_input)
+            response = await self._invoke_model(model, model_input, request_selection)
             if response is not None:
-                self._record_model_response(response)
-                return cast(State, {"messages": [response]})
+                updates = await self._record_model_response(
+                    response, state.get("messages", []), model_input
+                )
+                return cast(State, {"messages": updates})
 
     async def _compacted_model_node(self, state: _PreparedState) -> Command:
         prepared = state.get("prepared_model_call")
@@ -691,7 +873,9 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             await self._report_model_load_error(error, prepared.selection)
             return Command(goto="compact")
 
-        response = await self._invoke_model(model, list(prepared.messages))
+        response = await self._invoke_model(
+            model, list(prepared.messages), prepared.request_selection
+        )
         if response is None:
             return Command(goto="compact")
         try:
@@ -700,8 +884,10 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             raise ModelCallExecutionError(
                 f"Context compaction failed: {error}"
             ) from error
-        self._record_model_response(response)
-        return Command(update={"messages": [response]}, goto="tool" if calls else END)
+        updates = await self._record_model_response(
+            response, state.get("messages", []), prepared.messages
+        )
+        return Command(update={"messages": updates}, goto="tool" if calls else END)
 
     async def _compacted_tool_node(
         self,

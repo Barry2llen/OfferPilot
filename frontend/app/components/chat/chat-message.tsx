@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
+  ChatAttachmentItem,
   ChatMessage as ChatMessageType,
   ToolCallEntry,
 } from "@/app/lib/chat/types";
@@ -12,11 +13,12 @@ import ToolCallCard from "@/app/components/chat/tool-call-card";
 interface Props {
   message: ChatMessageType;
   streaming?: boolean;
+  onPreview?: (attachment: ChatAttachmentItem) => void;
 }
 
 const CHAT_CONTENT_CLASS = "mx-auto w-full max-w-3xl";
 
-export default function ChatMessage({ message, streaming = false }: Props) {
+export default function ChatMessage({ message, streaming = false, onPreview }: Props) {
   const { t } = useTranslation();
   const isUser = message.role === "user";
   const isTool = message.role === "tool";
@@ -95,7 +97,7 @@ export default function ChatMessage({ message, streaming = false }: Props) {
 
           {hasAttachments && message.attachments && (
             <div
-              className={`mt-2 flex flex-wrap gap-2 ${
+              className={`mt-2 flex max-w-full flex-wrap gap-2 ${
                 isUser ? "justify-end" : "justify-start"
               }`}
             >
@@ -104,6 +106,7 @@ export default function ChatMessage({ message, streaming = false }: Props) {
                   key={`${attachment.fileId ?? "pending"}-${attachment.originalFilename}-${index}`}
                   attachment={attachment}
                   variant="message"
+                  onClick={onPreview && attachment.rawUrl && !attachment.pending ? () => onPreview(attachment) : undefined}
                 />
               ))}
             </div>

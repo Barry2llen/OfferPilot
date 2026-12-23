@@ -53,6 +53,7 @@ from utils.logger import logger
 from utils.stream import render_sse_event, to_jsonable
 from utils.tool_outputs import (
     ANALYSIS_TOOL_NAMES,
+    ATTACHMENT_TOOL_NAMES,
     SEARCH_RESULT_TOOL_NAMES,
     is_tool_output_error,
     summarize_tool_output,
@@ -689,7 +690,7 @@ class ChatRunManager:
                         upload_dir=self.config.chat_file_upload_dir,
                     )
                     for file_id in sub.get("file_ids", []):
-                        files.get_file_detail(file_id)
+                        files.get_file_detail(file_id, thread_id=tid)
 
             await asyncio.to_thread(validate_files)
             initial = messages_from_dict([sub["human_message"]])
@@ -747,7 +748,11 @@ class ChatRunManager:
                         ):
                             payload["output"] = summary
                         if failed:
-                            if web_tool:
+                            if tool_name in ATTACHMENT_TOOL_NAMES and isinstance(
+                                summary, str
+                            ):
+                                payload["detail"] = summary
+                            elif web_tool:
                                 payload["detail"] = translate(
                                     "webToolFailed", sub["locale"]
                                 )
@@ -856,7 +861,10 @@ class ChatRunManager:
                     final_payload["output"] = result
                 if not succeeded:
                     final_payload["detail"] = (
-                        result["error"]
+                        result
+                        if tool_name in ATTACHMENT_TOOL_NAMES
+                        and isinstance(result, str)
+                        else result["error"]
                         if isinstance(result, dict) and result.get("error")
                         else localize_error(
                             "Execution ended; the tool result is unknown.",

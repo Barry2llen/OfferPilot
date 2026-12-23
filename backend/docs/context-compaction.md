@@ -328,14 +328,31 @@ that history. Revoking a required grant or changing its mode invalidates the vie
 * `list_context_sources(kind="", offset=0, limit=8)` returns up to 20 entries in checkpoint order. Kinds are `user`, `assistant`, `call`, `result`, `artifact`, `attachment`, `file`, `resume` and `jd`. Continue with the returned item offset and same filter. User entries include their original one-based index, even if not selected for the handoff.
 * `read_context_source(ref="", offset=0, limit=2000, keyword="", field="", version="", index=None)` accepts either a ref or the stable index of a user source in the current thread. For example, `read_context_source(index=3)` needs no previous listing. It reads a character range of the saved content or a top-level JSON field. Literal matching starts at offset. The response gives the actual offset, length, version, origin, untrusted fragment, omission flag and next offset. Continue without the keyword and keep the same field. A null next offset means the end of the selected content. A nonzero start still means some text was omitted. Unknown and unauthorized references share an error to avoid disclosing existence. A mismatched requested version yields `version_mismatch`.
 
-For an image, use `list_context_sources(kind="file")` followed by
+For original pictures, audio or video, use `read_media_attachment` with
+the file ID and optional region or time interval. For private pasted text,
+use `read_pasted_text`. Omit the ID to list originals visible in this run.
+Both tools stay available after a handoff and when compaction is off. The
+most recent parallel tool results reach the next inference before historical
+tool truncation applies. See [chat attachment limits](chat-runs.md#reading-media-attachments).
+
+Current-turn reduction keeps the latest attachment tool exchange intact,
+including parallel calls. When space is tight, it can shorten the accompanying
+assistant prose. Explicit media reads reserve space for the clip and its
+description before pasted text is paginated. After inference succeeds, the
+checkpoint stores the page with the continuation offset that the model received.
+Historical previews retain this offset when truncating the text. Context estimates
+include eligible automatic images and use media metadata without encoding the originals.
+
+For rendered document pages and older embedded images, use
+`list_context_sources(kind="file")` followed by
 `read_context_source(ref=..., offset=0)`. Offset selects a single zero-based
 page. A vision model gets the actual authorized image block on its next inference.
 The temporary page counts toward T and stays with the active read until delivered.
 Tool history contains a handle, never a copy of the pixels. A text-only selection
 gets `vision_model_required` for an image read. Earlier recognized pictures can be
-represented by handles when switching models. Initial uploads still use the chat
-file service's native image or OCR path. Missing grants or ambiguous old attachment
+represented by handles when switching models. Chat stores new pictures as
+references and projects supported media only into the current request.
+Missing grants or ambiguous old attachment
 layouts block unsafe raw fallback. A summary records known uses and conclusions
 only. Original files, OCR, image bytes and full documents stay out of the manifest.
 

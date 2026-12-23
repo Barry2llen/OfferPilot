@@ -1,18 +1,27 @@
 import asyncio
 import shutil
 from collections.abc import Iterator
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from dotenv import load_dotenv
 from langchain_core.tools import BaseTool
+from PIL import Image
 from ruamel.yaml import YAML
 
 from db.engine import AsyncDatabaseManager, DatabaseManager
 from schemas.config import Config, ModelCatalogConfig, SQLiteDatabaseConfig
 
 load_dotenv(Path.cwd() / ".env", override=False)
+
+
+@pytest.fixture
+def screenshot_png() -> bytes:
+    stream = BytesIO()
+    Image.new("RGB", (20, 10), "white").save(stream, format="PNG")
+    return stream.getvalue()
 
 
 @pytest.fixture

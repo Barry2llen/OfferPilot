@@ -8,11 +8,19 @@ from schemas.model_selection import ModelSelection
 from ...agents.jd_analyzer import JdAnalyzerAgent, State
 from ...annotations.types import MaybeCallable
 from ...base import BaseWorkflow
+from ...compaction import DefaultContextBudgetPolicy
 
 
 class JdAnalysisWorkflow(BaseWorkflow[JobDescription, State]):
-    def __init__(self, config: Config | None = None) -> None:
-        super().__init__(JdAnalyzerAgent(config=config))
+    def __init__(
+        self,
+        config: Config | None = None,
+        *,
+        context_budget_policy: DefaultContextBudgetPolicy | None = None,
+    ) -> None:
+        super().__init__(
+            JdAnalyzerAgent(config=config, context_budget_policy=context_budget_policy)
+        )
 
     @override
     def _construct_initial_state(

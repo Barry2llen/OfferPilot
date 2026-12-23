@@ -13,6 +13,7 @@ from utils.chat_attachment_content import (
 
 from ..errors import ContextCompactionError
 from ..models import CompactedMessage, CompactionAction, CompactionContext
+from ..retrieval import can_read_image_pages
 
 
 class HistoricalAttachmentCompactor:
@@ -23,13 +24,7 @@ class HistoricalAttachmentCompactor:
 
     async def apply(self, context: CompactionContext) -> CompactionContext:
         enabled = self.enabled and context.request.stages.historical_attachments
-        vision = bool(
-            getattr(
-                context.request.runtime.state.get("model"),
-                "supports_image_input",
-                False,
-            )
-        )
+        vision = can_read_image_pages(context.request.tools)
         if not enabled and (vision or not context.registry):
             return context
 
@@ -86,7 +81,10 @@ class HistoricalAttachmentCompactor:
                                 rendered=HumanMessage(
                                     content=compact,
                                     id=message.id,
-                                    additional_kwargs={"_context_files": refs},
+                                    additional_kwargs={
+                                        "_context_files": refs,
+                                        "_context_attachments": layout.refs,
+                                    },
                                 ),
                                 kind="rewrite",
                                 layer=self.name,

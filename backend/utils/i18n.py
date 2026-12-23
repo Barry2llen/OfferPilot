@@ -82,6 +82,70 @@ MESSAGES: dict[str, dict[Locale, str]] = {
         "zh-CN": "未找到 JD 分析记录：{id}",
         "en-US": "JD analysis not found: {id}",
     },
+    "attachmentMissing": {
+        "zh-CN": "找不到附件原件，请重新上传。",
+        "en-US": "The original attachment is missing. Upload it again.",
+    },
+    "attachmentUnavailable": {
+        "zh-CN": "当前会话无法访问此附件。",
+        "en-US": "This attachment is unavailable in the current chat.",
+    },
+    "attachmentArguments": {
+        "zh-CN": "附件读取参数无效。",
+        "en-US": "Invalid attachment read parameters.",
+    },
+    "attachmentRange": {
+        "zh-CN": "附件读取范围无效。",
+        "en-US": "Invalid attachment range.",
+    },
+    "attachmentUnsupported": {
+        "zh-CN": "当前模型或接口不支持此类媒体输入。",
+        "en-US": "The current model or API does not support this media input.",
+    },
+    "attachmentLimit": {
+        "zh-CN": "读取范围过大，需要分段读取附件。",
+        "en-US": "The requested range is too large. Read the attachment in smaller parts.",
+    },
+    "mediaReadFailed": {
+        "zh-CN": "无法解码媒体附件，请检查文件格式。",
+        "en-US": "The media attachment could not be decoded. Check the file format.",
+    },
+    "attachmentReadFailed": {
+        "zh-CN": "无法读取附件，请重试。",
+        "en-US": "Could not read the attachment. Try again.",
+    },
+    "pastePageNotDelivered": {
+        "zh-CN": "本次读取的粘贴文本未送达模型。",
+        "en-US": "The pasted text did not reach the model.",
+    },
+    "attachmentContextBudget": {
+        "zh-CN": "剩余模型上下文不足，无法读取此段附件。",
+        "en-US": "There is not enough model context to read this part of the attachment.",
+    },
+    "chatTextPreviewFailed": {
+        "zh-CN": "无法解码此文本附件，请下载原件查看。",
+        "en-US": "Could not decode this text attachment. Download the original to open it.",
+    },
+    "mediaSize": {
+        "zh-CN": "每个音频或视频文件不能超过 512 MiB。",
+        "en-US": "Media exceeds 512 MiB.",
+    },
+    "imageInvalid": {
+        "zh-CN": "图片无法解码，请检查文件格式。",
+        "en-US": "The image could not be decoded. Check the file format.",
+    },
+    "mediaInvalid": {
+        "zh-CN": "音视频文件已损坏或编码不受支持。",
+        "en-US": "Invalid or unsupported audio or video file.",
+    },
+    "pasteIndexInvalid": {
+        "zh-CN": "粘贴内容对应的文件序号无效或重复。",
+        "en-US": "Pasted file indices are invalid or duplicated.",
+    },
+    "pasteInvalid": {
+        "zh-CN": "粘贴的内容必须是 UTF-8 编码的 .txt 文件。",
+        "en-US": "Pasted text must be a UTF-8 .txt file.",
+    },
     "emptyFile": {
         "zh-CN": "上传的文件为空。",
         "en-US": "The uploaded file is empty.",
@@ -113,6 +177,14 @@ MESSAGES: dict[str, dict[Locale, str]] = {
     "invalidJd": {
         "zh-CN": "JD 输入无效。",
         "en-US": "The JD input is invalid.",
+    },
+    "jdOcrFailed": {
+        "zh-CN": "岗位描述截图识别失败，请上传清晰的截图或直接输入文本。",
+        "en-US": "Could not read the job description screenshot using OCR.",
+    },
+    "jdOcrEmpty": {
+        "zh-CN": "未从岗位描述截图中识别出有效文字，请上传清晰的截图或直接输入文本。",
+        "en-US": "OCR found no readable text in the job description screenshot.",
     },
     "selectionRequired": {
         "zh-CN": "必须提供 selection_id。",
@@ -370,6 +442,8 @@ def _suffix(raw: str, marker: str) -> str:
 
 
 _RUN_ERROR_KEYS: Mapping[str, str] = {
+    "Could not read the job description screenshot using OCR.": "jdOcrFailed",
+    "OCR found no readable text in the job description screenshot.": "jdOcrEmpty",
     "Conversation is busy. Try again later.": "contextBusy",
     "Context compaction is disabled.": "contextDisabled",
     "Chat history not found.": "contextMissing",
@@ -643,6 +717,18 @@ def _known_error_message(
             locale,
             detail=localize_error(_suffix(raw, marker), locale),
         )
+    if "media exceeds 512 mib" in lowered:
+        return translate("mediaSize", locale)
+    if "invalid image file" in lowered:
+        return translate("imageInvalid", locale)
+    if "invalid audio or video file" in lowered:
+        return translate("mediaInvalid", locale)
+    if raw == "Invalid pasted file indices.":
+        return translate("pasteIndexInvalid", locale)
+    if raw == "Pasted text must be a UTF-8 .txt file.":
+        return translate("pasteInvalid", locale)
+    if raw == "Could not decode the chat text attachment.":
+        return translate("chatTextPreviewFailed", locale)
     if "uploaded chat file is empty" in lowered or "uploaded file is empty" in lowered:
         return translate("emptyFile", locale)
     if "uploaded file name is required" in lowered:

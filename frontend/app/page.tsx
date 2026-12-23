@@ -18,7 +18,7 @@ import ChatRunPanel from "@/app/components/chat/chat-run-panel";
 import ThinkingPicker, { type ThinkingOverride } from "@/app/components/chat/thinking-picker";
 import ChatSidebar from "@/app/components/chat/chat-sidebar";
 import type { ModelSelectionResponse } from "@/app/lib/api/types";
-import { shouldWarnForSmallerContextWindow, threadImageWarningKey } from "@/app/lib/chat/model-context-warning";
+import { shouldWarnForSmallerContextWindow } from "@/app/lib/chat/model-context-warning";
 import { plainPreview } from "@/app/lib/chat/preview";
 
 export default function Home() {
@@ -27,13 +27,15 @@ export default function Home() {
   const {
     initializeModelSelection,
     setThreadId,
-    setThreadRequiresImageInput,
     setModelSelection,
     setAgentStatus,
   } = useAppActions();
 
+  // A user-initiated reset is distinct from receiving the first run's thread ID.
+  const [composerResetSignal, setComposerResetSignal] = useState(0);
   const {
     messages,
+    assignedThreadId,
     liveMessages,
     streamError,
     isStreaming,
@@ -50,7 +52,7 @@ export default function Home() {
     cancelRun,
     cancelQueued,
     clearMessages,
-  } = useChatStream();
+  } = useChatStream(composerResetSignal);
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const desktop = useMediaQuery("(min-width: 1200px)");
@@ -63,8 +65,6 @@ export default function Home() {
     useState(false);
   const [thinkingOverride, setThinkingOverride] = useState<ThinkingOverride>();
   const pendingInputRef = useRef<HTMLDivElement>(null);
-  // Bumped by "new chat" so the composer clears its draft and takes focus even on an empty new chat.
-  const [composerResetSignal, setComposerResetSignal] = useState(0);
   const resetAfterHistoryClose = useRef(false);
 
   const currentModel = models.find(
@@ -75,7 +75,6 @@ export default function Home() {
     isStreaming || historyLoading || submitting || pendingInputs.length > 0,
     messages.length, compactContext,
   );
-  const imageWarning = threadImageWarningKey(state.currentThreadRequiresImageInput, currentModel);
   const modelContextWindowWarningMessage = modelContextWindowWarning
     ? t("chat.modelContextWindowWarning")
     : null;
@@ -120,15 +119,14 @@ export default function Home() {
       if (!state.currentThreadId) {
         clearMessages();
       }
+      const { prompt, ...attachments } = payload;
       startChat(
         state.currentModelSelection,
-        payload.prompt,
+        prompt,
         state.currentThreadId,
         undefined,
         {
-          localFiles: payload.localFiles,
-          fileIds: payload.fileIds,
-          draftAttachments: payload.draftAttachments,
+          ...attachments,
           onAccepted,
           thinkingOverride,
         },
@@ -150,9 +148,8 @@ export default function Home() {
       setThinkingOverride(undefined);
       setModelContextWindowWarning(false);
       setThreadId(threadId || null);
-      setThreadRequiresImageInput(false);
     },
-    [setThreadId, setThreadRequiresImageInput, state.currentThreadId],
+    [setThreadId, state.currentThreadId],
   );
 
   const resetComposer = useCallback(() => {
@@ -170,7 +167,6 @@ export default function Home() {
     setThinkingOverride(undefined);
     clearMessages();
     setThreadId(null);
-    setThreadRequiresImageInput(false);
     setAgentStatus("idle");
   }, [
     sidebarOpen,
@@ -179,7 +175,6 @@ export default function Home() {
     clearMessages,
     setAgentStatus,
     setThreadId,
-    setThreadRequiresImageInput,
   ]);
 
   const handleCloseSidebar = useCallback(() => {
@@ -284,6 +279,7 @@ export default function Home() {
         />
 
         <ChatArea
+          key={state.currentThreadId}
           activityKey={pendingInputs.map((input) => input.request_id).join(",")}
           pendingInputRef={pendingInputRef}
           messages={messages}
@@ -307,6 +303,8 @@ export default function Home() {
         </ChatArea>
 
         <ChatInput
+          threadId={state.currentThreadId}
+          assignedThreadId={assignedThreadId}
           onSend={handleSend}
           onStop={stopStream}
           isStreaming={isStreaming}
@@ -322,7 +320,6 @@ export default function Home() {
               trigger={currentModel?.capacity?.trigger_input_tokens ?? 0}
             />
           )}
-          noticeMessage={imageWarning ? t(imageWarning) : null}
           warningMessage={modelContextWindowWarningMessage}
           resetSignal={composerResetSignal}
           trailing={

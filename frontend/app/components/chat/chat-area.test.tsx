@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef, type RefObject } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
@@ -26,12 +26,16 @@ const pendingInput: PendingQueryInput = {
 };
 
 beforeAll(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true, value(this: HTMLDialogElement) { this.open = true; },
+  });
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
     configurable: true, value: vi.fn(),
   });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 afterAll(() => {
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
 });
 
@@ -58,6 +62,53 @@ function view({ historyLoading = false, pending = false, pendingInputRef }: {
 
 describe.each(["en-US", "zh-CN"])("chat status visibility in %s", (locale) => {
   beforeEach(async () => { await i18n.changeLanguage(locale); });
+
+  it("loads the original paste only on demand and keeps its scoped download available", async () => {
+    const text = "  source\r\n\t<script>raw</script>\n";
+    const read = vi.fn().mockResolvedValue(new Response(text));
+    vi.stubGlobal("fetch", read);
+    const rawUrl = "/ai/files/paste/raw?thread_id=t";
+    const attachment = { fileId: "paste", originalFilename: "example.txt", injectionMode: "paste", rawUrl };
+    const area = (historyLoading: boolean, thread = "t") => (
+      <ChatArea key={thread} messages={[{ id: "message", role: "user", content: "", attachments: [attachment] }]}
+        liveMessages={[]} isStreaming={false} historyLoading={historyLoading}
+        streamError={null} hasNoModel={false} onPrompt={() => {}} />
+    );
+    const { rerender } = render(area(false));
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /example.txt/ }));
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(dialog.querySelector("pre")?.textContent).toBe(text));
+    expect(read).toHaveBeenCalledWith(rawUrl, expect.objectContaining({ headers: { "Accept-Language": locale } }));
+    expect(screen.getByRole("link", { name: i18n.t("attachments.download") }).getAttribute("href")).toBe(rawUrl);
+    rerender(area(true));
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    rerender(area(false));
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(read).toHaveBeenCalledTimes(1);
+    rerender(area(true, "other"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("previews decoded library text and keeps the original download", async () => {
+    const text = "中文教育背景\r\n职位要求";
+    const read = vi.fn().mockResolvedValue(Response.json({ text }));
+    vi.stubGlobal("fetch", read);
+    const rawUrl = "/ai/files/library/raw";
+    const attachment = { fileId: "library", originalFilename: "notes.txt", injectionMode: "text", rawUrl };
+    render(
+      <ChatArea messages={[{ id: "message", role: "user", content: "", attachments: [attachment] }]}
+        liveMessages={[]} isStreaming={false} historyLoading={false} streamError={null}
+        hasNoModel={false} onPrompt={() => {}} />
+    );
+    fireEvent.click(screen.getByRole("button", { name: /notes.txt/ }));
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(dialog.querySelector("pre")?.textContent).toBe(text));
+    expect(read).toHaveBeenCalledWith("/ai/files/library/text", expect.objectContaining({
+      headers: expect.objectContaining({ "Accept-Language": locale }),
+    }));
+    expect(screen.getByRole("link", { name: i18n.t("attachments.download") }).getAttribute("href")).toBe(rawUrl);
+  });
 
   it("shows failed runs, connection state, and submission errors with an empty history", () => {
     render(view());
