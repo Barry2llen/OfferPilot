@@ -5,11 +5,16 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 
-from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.tools import BaseTool
 from PIL import Image
 
-from agent.tools.chat_media import MediaReader, bound_media_reader, with_requested_media
+from agent.tools.chat_media import (
+    MediaReader,
+    bound_media_reader,
+    requested_media_results,
+    with_requested_media,
+)
 from exceptions import ChatFileNotFoundError
 from utils.chat_attachment_content import attachment_content
 from utils.chat_media import IMAGE_TYPES, MEDIA_TYPES
@@ -183,9 +188,8 @@ async def prepare_media(
     reader = bound_media_reader(tools)
     if not reader:
         return list(messages), 0
-    if messages and (
-        isinstance(messages[-1], ToolMessage)
-        or messages[-1].additional_kwargs.get("_context_image_pages")
+    if (messages and messages[-1].additional_kwargs.get("_context_image_pages")) or any(
+        requested_media_results(messages)
     ):
         if estimate_only:
             return list(messages), 0

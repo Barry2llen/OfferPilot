@@ -556,6 +556,7 @@ async def get_chat_file_raw(
 
 _CHAT_MEDIA_DESCRIPTION = (
     "The 512 MiB per-file limit applies to audio and video only. "
+    "Media without a declared duration can be accepted when track timestamps determine it. "
     "Images, audio and video are automatically sent in the model's supported formats "
     "only when the message contains at most 4 media attachments totaling at most "
     "8192 estimated media tokens. Otherwise the entire batch stays as references. "
@@ -925,6 +926,7 @@ async def estimate_chat_context(
         "Use Idempotency-Key to safely retry a submission. Missing keys are generated; "
         "empty keys or keys longer than 128 characters return 422. "
         "A changed submission locale with the same key returns 409. "
+        "After automatic model retries are exhausted by a transient failure, the same run can request retry input. "
         + _CHAT_MEDIA_DESCRIPTION
     ),
     response_description="The accepted run and its current queue status.",
@@ -1026,6 +1028,7 @@ async def cancel_chat_run(request: Request, run_id: str) -> dict[str, Any]:
     description=(
         "Compatibility entry point for prompt submissions. Execution survives SSE disconnection. "
         "When enabled, Supervisor compacts its model view and requests input when a safe request cannot be prepared. "
+        "Transient model failures, including during media delivery, can request retry input in the same run. "
         "Answers use the separate run input endpoint. Legacy query/retry commands return 410. "
         + _CHAT_MEDIA_DESCRIPTION
     ),

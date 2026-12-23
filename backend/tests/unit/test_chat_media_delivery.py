@@ -1,10 +1,12 @@
 """Exercise the real submission, checkpoint, graph, retry and history paths offline."""
 
 import io
+from time import monotonic, sleep
 
 import pytest
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import tool
 from PIL import Image
 
 from agent.graphs.media_input import input_kinds
@@ -156,6 +158,117 @@ def test_resume_switch_model_rechecks_native_images(
         history = client.get("/ai/chats/switch/history").json()
         assert "base64" not in str(history)
         assert history["messages"][0]["attachments"][0]["injection_mode"] == "media"
+
+
+@pytest.mark.parametrize("compaction", [True, False])
+def test_image_remains_available_after_a_regular_tool(
+    temporary_app_config, monkeypatch, compaction
+):
+    @tool
+    def lookup_criteria() -> str:
+        """Look up the evaluation criteria."""
+        return "Compare the screenshot with the title in the listing."
+
+    async def supervisor_tools(*, config):
+        return [lookup_criteria]
+
+    class Model(Capture):
+        async def ainvoke(self, messages):
+            self.requests.append(messages)
+            if len(self.requests) == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": "lookup_criteria", "id": "lookup", "args": {}}
+                    ],
+                )
+            return AIMessage(content="Compared.")
+
+    capture = Model()
+    config = temporary_app_config.model_copy(
+        update={
+            "context_compaction": temporary_app_config.context_compaction.model_copy(
+                update={"enabled": compaction}
+            )
+        }
+    )
+    monkeypatch.setattr("main.get_supervisor_tools", supervisor_tools)
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", capture.load)
+    with TestClient(create_app(config)) as client:
+        model_id = _create_model_selection(client, model_name="alias-32")
+        response = client.post(
+            "/ai/chat",
+            data={"selection_id": str(model_id), "prompt": "Compare the screenshot."},
+            files=uploads(),
+        )
+
+    assert response.status_code == 200, response.text
+    assert list(map(input_kinds, capture.requests)) == [{"image", "audio"}, {"image"}]
+    result = capture.requests[-1][-1]
+    assert isinstance(result, ToolMessage)
+    assert result.tool_call_id == "lookup"
+    assert result.content == "Compare the screenshot with the title in the listing."
+
+
+@pytest.mark.parametrize("compaction", [True, False])
+@pytest.mark.parametrize("after_downgrade", [True, False])
+def test_media_timeout_can_retry_the_original_interactive_run(
+    temporary_app_config, monkeypatch, compaction, after_downgrade
+):
+    failures = (
+        [BadRequest("This model does not support audio input.")]
+        if after_downgrade
+        else []
+    )
+    capture = Capture(*failures, TimeoutError("temporary upstream timeout"))
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", capture.load)
+    config = temporary_app_config.model_copy(
+        update={
+            "model_call_retry_attempts": 1,
+            "context_compaction": temporary_app_config.context_compaction.model_copy(
+                update={"enabled": compaction}
+            ),
+        }
+    )
+    with TestClient(create_app(config)) as client:
+        model_id = _create_model_selection(client, model_name="alias-32")
+        submitted = client.post(
+            "/ai/chat/runs",
+            data={"selection_id": str(model_id), "prompt": "Read these."},
+            files=uploads(),
+        )
+        assert submitted.status_code == 202, submitted.text
+        run = submitted.json()
+        path = f"/ai/chat/runs/{run['run_id']}"
+
+        def wait_for(*statuses):
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                current = client.get(path).json()
+                if current["status"] in statuses:
+                    return current
+                sleep(0.01)
+            pytest.fail(f"Run did not reach {statuses!r}")
+
+        current = wait_for("waiting_input", "failed")
+        assert current["status"] == "waiting_input", current
+        (pending,) = current["pending_inputs"]
+        assert pending["type"] == "error"
+        assert len(capture.requests) == (2 if after_downgrade else 1)
+        response = client.post(
+            f"{path}/inputs/{pending['request_id']}", json={"answer": {"type": "retry"}}
+        )
+        assert response.status_code == 200, response.text
+        assert wait_for("completed", "failed")["status"] == "completed"
+        history = client.get(f"/ai/chats/{run['thread_id']}/history").json()["messages"]
+        assert sum(message["role"] == "user" for message in history) == 1
+
+    expected = (
+        [{"image", "audio"}, {"image"}, {"image"}]
+        if after_downgrade
+        else [{"image", "audio"}, {"image", "audio"}]
+    )
+    assert list(map(input_kinds, capture.requests)) == expected
 
 
 @pytest.mark.parametrize(

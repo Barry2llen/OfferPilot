@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import AsyncIterable, Awaitable, Iterable
+from collections.abc import AsyncIterable, Awaitable, Iterable, Iterator, Sequence
 from typing import Protocol
 
+from langchain_core.messages import BaseMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph._internal._typing import StateLike
 
@@ -66,6 +67,20 @@ async def resolve_tools[State: StateLike = BaseAgentState](
     return await _collect_tools(tools_builder(runtime))
 
 
+def latest_tool_results(
+    messages: Sequence[BaseMessage],
+) -> Iterator[tuple[int, ToolMessage]]:
+    """Yield the latest tool batch in reverse order, past any projected image pages."""
+    end = len(messages)
+    if messages and messages[-1].additional_kwargs.get("_context_image_pages"):
+        end -= 1
+    for index in range(end - 1, -1, -1):
+        message = messages[index]
+        if not isinstance(message, ToolMessage):
+            break
+        yield index, message
+
+
 async def get_all_tools(config: Config | None = None) -> list[BaseTool]:
     tools = await get_web_search_tools(config)
     return [*tools, query]
@@ -82,6 +97,7 @@ __all__ = [
     "ToolsBuilder",
     "normalize_tools",
     "resolve_tools",
+    "latest_tool_results",
     "get_all_tools",
     "get_tools",
 ]

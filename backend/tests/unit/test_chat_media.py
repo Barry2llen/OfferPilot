@@ -292,16 +292,25 @@ async def test_graph_delivers_original_then_only_requested_audio(
                 assert wav.readframes(1) == ((i + 1) // 2).to_bytes(2, "little")
 
 
+@pytest.mark.parametrize(
+    ("suffix", "codec", "options"),
+    [("mp4", "libx264", {}), ("webm", "libvpx-vp9", {"live": "1"})],
+)
 def test_video_interval(
-    workspace_tmp_dir, temporary_database_manager, temporary_chat_file_upload_dir
+    workspace_tmp_dir,
+    temporary_database_manager,
+    temporary_chat_file_upload_dir,
+    suffix,
+    codec,
+    options,
 ):
     from fractions import Fraction
 
     import av
 
-    path = workspace_tmp_dir / "scene.mp4"
-    with av.open(str(path), "w") as dest:
-        video = dest.add_stream("libx264", rate=10)
+    path = workspace_tmp_dir / f"scene.{suffix}"
+    with av.open(str(path), "w", options=options) as dest:
+        video = dest.add_stream(codec, rate=10)
         video.codec_context.width = video.codec_context.height = 32
         for i in range(20):
             frame = av.VideoFrame.from_image(
@@ -311,7 +320,11 @@ def test_video_interval(
             frame.time_base = Fraction(1, 10)
             dest.mux(video.encode(frame))
         dest.mux(video.encode(None))
-    info = inspect_media(path)
+    if suffix == "webm":
+        with av.open(str(path), "r") as source:
+            assert source.duration is None and source.streams.video[0].duration is None
+    info = inspect_media(path, validate=True)
+    assert info["duration_ms"] == 2_000
     for start, color in [(1000, 0), (0, 2)]:
         mime, data = read_media(path, dict(info, start_ms=start, end_ms=start + 900))
         assert mime == "video/mp4"
@@ -336,7 +349,7 @@ def test_video_interval(
             prompt="",
             file_ids=[],
             uploaded_files=[
-                UploadedChatFile("scene.mp4", "video/mp4", path.read_bytes())
+                UploadedChatFile(path.name, f"video/{suffix}", path.read_bytes())
             ],
         )
     capacity = Mock()

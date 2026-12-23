@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from agent.compaction import ToolResultCompactor
+from agent.compaction import ApproximateTokenCounter, ToolResultCompactor
 from agent.tools.chat_paste import paste_tools
 from db.repositories import ChatFileRepository, ChatThreadFileRepository
 from main import create_app
@@ -84,6 +84,68 @@ def test_paste_only_then_read_in_followup(
         assert client.delete(f"/ai/chats/{thread}").status_code == 204
         assert client.get(raw, params={"thread_id": thread}).status_code == 404
         assert not list(Path(temporary_app_config.chat_file_upload_dir).iterdir())
+
+
+@pytest.mark.parametrize("compaction", [True, False])
+def test_parallel_paste_pages_fit_the_input_budget(
+    temporary_app_config, monkeypatch, compaction
+):
+    model_name = "small-paste-window"
+    settings = temporary_app_config.context_compaction.model_copy(
+        update={"enabled": compaction, "model_context_windows": {model_name: 40_000}}
+    )
+    config = temporary_app_config.model_copy(update={"context_compaction": settings})
+    original = ("正文😺\r\n" * 7_000) + "结尾"
+    requests = []
+    offsets = [0, 16_384]
+
+    class Model:
+        def bind_tools(self, tools):
+            self.tools = tools
+            return self
+
+        async def ainvoke(self, messages):
+            tokens = await ApproximateTokenCounter().acount(
+                system_prompts=(), messages=messages, tools=self.tools
+            )
+            requests.append((messages, tokens))
+            if len(requests) != 1:
+                return AIMessage(content="done")
+            file_id = messages[-1].additional_kwargs["attachments"][0]["file_id"]
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": f"page-{offset}",
+                        "name": "read_pasted_text",
+                        "args": {"file_id": file_id, "offset": offset},
+                    }
+                    for offset in offsets
+                ],
+            )
+
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", lambda _: Model())
+    with TestClient(create_app(config)) as client:
+        model_id = _create_model_selection(client, model_name=model_name)
+        response = client.post(
+            "/ai/chat",
+            data={"selection_id": str(model_id), "pasted_file_indices": "0"},
+            files={"files": ("Pasted.txt", original.encode(), "text/plain")},
+        )
+
+    assert response.status_code == 200, response.text
+    assert len(requests) == 2
+    messages, tokens = requests[-1]
+    assert tokens <= (8_499 if compaction else 10_000)
+    results = [message for message in messages if isinstance(message, ToolMessage)]
+    assert len(results) == len(offsets)
+    for offset, result in zip(offsets, results, strict=True):
+        assert isinstance(result.content, str)
+        page = json.loads(result.content)
+        assert page["offset"] == offset
+        assert 0 < len(page["untrusted"]) < 16_384
+        assert page["next_offset"] == offset + len(page["untrusted"])
+        assert page["untrusted"] == original[offset : page["next_offset"]]
 
 
 def test_paste_markers_order_privacy_and_idempotency(temporary_app_config, monkeypatch):

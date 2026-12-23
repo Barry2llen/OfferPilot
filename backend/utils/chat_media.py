@@ -4,12 +4,13 @@ import io
 import wave
 from collections.abc import Iterator
 from fractions import Fraction
+from math import ceil
 from pathlib import Path
 from typing import Any
 
 import av
+from av import AudioStream, VideoStream
 from av.container import InputContainer
-from av.video import VideoStream
 from PIL import Image, ImageOps
 
 MEDIA_TYPES = {
@@ -59,6 +60,47 @@ def _open(path: Path) -> InputContainer:
     )
 
 
+def _packet_duration_ms(
+    source: InputContainer, stream: AudioStream | VideoStream, *, validate: bool
+) -> int:
+    time_base = stream.time_base
+    if time_base is None:
+        raise ValueError("invalid_media")
+
+    last_end = None
+    decoded = not validate
+    for packet in source.demux(stream):
+        timestamp = packet.pts if packet.pts is not None else packet.dts
+        if timestamp is not None:
+            end = timestamp + max(packet.duration or 0, 1)
+            last_end = end if last_end is None else max(last_end, end)
+        if not decoded:
+            decoded = bool(packet.decode())
+    if last_end is None or not decoded:
+        raise ValueError("invalid_media")
+    return ceil(last_end * time_base * 1000 - Fraction(source.start_time or 0, 1000))
+
+
+def _duration_ms(
+    source: InputContainer, stream: AudioStream | VideoStream, *, validate: bool
+) -> int:
+    if source.duration and source.duration > 0:
+        duration = (source.duration + 999) // 1000
+    elif stream.duration and stream.duration > 0 and stream.time_base:
+        end = (stream.start_time or 0) + stream.duration
+        duration = ceil(
+            end * stream.time_base * 1000 - Fraction(source.start_time or 0, 1000)
+        )
+    else:
+        # A completed streaming WebM may have timestamps but no duration metadata.
+        return _packet_duration_ms(source, stream, validate=validate)
+
+    # A container can advertise a track without any decodable samples.
+    if validate and next(source.decode(stream), None) is None:
+        raise ValueError("invalid_media")
+    return duration
+
+
 def inspect_media(path: Path, *, validate: bool = False) -> dict[str, Any]:
     suffix = path.suffix.lower()
     if suffix in IMAGE_TYPES:
@@ -75,11 +117,9 @@ def inspect_media(path: Path, *, validate: bool = False) -> dict[str, Any]:
     with _open(path) as source:
         stream = source.streams.best(kind)
         if (
-            stream is None
+            not isinstance(stream, (AudioStream, VideoStream))
             or not stream.codec_context
             or not stream.codec_context.codec
-            or not source.duration
-            or source.duration <= 0
         ):
             raise ValueError("invalid_media")
         if kind == "video" and (
@@ -87,12 +127,10 @@ def inspect_media(path: Path, *, validate: bool = False) -> dict[str, Any]:
             or stream.codec_context.width * stream.codec_context.height > 33_554_432
         ):
             raise ValueError("invalid_media")
-        # A container can advertise a track without any decodable samples.
-        if validate and next(source.decode(stream), None) is None:
+        duration = _duration_ms(source, stream, validate=validate)
+        if duration <= 0:
             raise ValueError("invalid_media")
-        return dict(
-            kind=kind, duration_ms=(source.duration + 999) // 1000, max_ms=MAX_MS[kind]
-        )
+        return dict(kind=kind, duration_ms=duration, max_ms=MAX_MS[kind])
 
 
 def _frames(

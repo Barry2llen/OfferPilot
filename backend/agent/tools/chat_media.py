@@ -3,7 +3,7 @@
 import asyncio
 import base64
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,6 +22,8 @@ from services.media_capabilities import media_protocol
 from services.model_capacity_service import ModelCapacityService
 from utils.chat_attachment_content import attachment_content
 from utils.chat_media import IMAGE_TYPES, MEDIA_TYPES, inspect_media, read_media
+
+from .base import latest_tool_results
 
 _NAME = "read_media_attachment"
 
@@ -199,6 +201,20 @@ def media_tools(
     return (tool,)
 
 
+def requested_media_results(
+    messages: Sequence[BaseMessage],
+) -> Iterator[tuple[int, ToolMessage, dict[str, Any]]]:
+    for index, message in latest_tool_results(messages):
+        if message.name != _NAME or message.status != "success":
+            continue
+        try:
+            info = json.loads(str(message.content))
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(info, dict) and info.get("requested") is True:
+            yield index, message, info
+
+
 async def with_requested_media(
     messages: Sequence[BaseMessage], tools: Sequence[BaseTool], remaining: int
 ) -> list[BaseMessage]:
@@ -212,16 +228,8 @@ async def with_requested_media(
     end = len(result)
     if result and result[-1].additional_kwargs.get("_context_image_pages"):
         end -= 1
-    for i in reversed(range(end)):
-        msg = result[i]
-        if not isinstance(msg, ToolMessage):
-            break
-        if msg.name != _NAME or msg.status != "success":
-            continue
+    for i, msg, info in requested_media_results(messages):
         try:
-            info = json.loads(str(msg.content))
-            if not isinstance(info, dict) or not info.get("requested"):
-                continue
             cost = (
                 4096
                 if info["kind"] == "image"
@@ -279,4 +287,10 @@ async def with_requested_media(
     return result
 
 
-__all__ = ["MediaReader", "bound_media_reader", "media_tools", "with_requested_media"]
+__all__ = [
+    "MediaReader",
+    "bound_media_reader",
+    "media_tools",
+    "requested_media_results",
+    "with_requested_media",
+]

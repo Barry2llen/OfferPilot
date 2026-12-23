@@ -24,6 +24,7 @@ from langgraph.types import Command
 from agent.graphs.media_input import input_kinds, prepare_media, without_media
 from agent.interactions import InteractionContext, ask_user, interaction_context
 from agent.tools.chat_media import bound_media_reader
+from agent.tools.chat_paste import defer_paste_pages, fit_paste_pages
 from exceptions import AgentStateError, ModelCallExecutionError
 from exceptions.agent import ModelRequestConfigurationError, is_model_bad_request
 from schemas.config.base import Config
@@ -334,11 +335,10 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             ):
                 raise ContextCompactionError("Context changed during summarization.")
         if not manual:
-            ceiling = budget.available_input_tokens
-            if result.auto_compact_enabled:
-                ceiling = min(ceiling, budget.trigger_input_tokens - 1)
-            if result.auto_compacted_this_run and result.target:
-                ceiling = min(ceiling, result.target.maximum)
+            ceiling = budget.request_input_ceiling(
+                auto_compact=result.auto_compact_enabled,
+                target=result.target if result.auto_compacted_this_run else None,
+            )
             projected, extra = await prepare_media(
                 messages, tools, ceiling - tokens, estimate_only=estimate_only
             )
@@ -629,6 +629,23 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
         if context and context.source == "supervisor":
             context.messages.append(response)
 
+    @staticmethod
+    async def _report_failed_attempt(
+        error: Exception, attempt: int, max_attempts: int
+    ) -> None:
+        await adispatch_custom_event_safely(
+            "on_model_call_error",
+            ModelCallErrorEvent(
+                error=str(error), attempt=attempt, max_attempts=max_attempts
+            ),
+        )
+        logger.error(
+            "Model call failed on attempt {}/{} ({}).",
+            attempt,
+            max_attempts,
+            type(error).__name__,
+        )
+
     async def _invoke_model(
         self,
         model: Runnable[LanguageModelInput, AIMessage],
@@ -652,6 +669,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 )
                 kinds -= unavailable
         max_retries = self.config.model_call_retry_attempts
+        failed_attempts = max_retries
         for attempt in range(1, max_retries + 1):
             try:
                 started_at = perf_counter()
@@ -674,7 +692,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                     try:
                         response = await model.ainvoke(retry_input)
                     except Exception as retry_error:
-                        if selection is not None and kinds:
+                        rejected_again = (
                             await asyncio.to_thread(
                                 record_rejection,
                                 selection,
@@ -682,25 +700,30 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                                 retry_error,
                                 kinds,
                             )
-                        raise ModelRequestConfigurationError(
-                            str(getattr(retry_error, "message", retry_error))
-                        ) from retry_error
+                            if selection is not None and kinds
+                            else set()
+                        )
+                        context = interaction_context.get()
+                        if (
+                            rejected_again
+                            or is_model_bad_request(retry_error)
+                            or context is None
+                            or context.source != "supervisor"
+                            or not context.interactive
+                        ):
+                            raise ModelRequestConfigurationError(
+                                str(getattr(retry_error, "message", retry_error))
+                            ) from retry_error
+                        # The one automatic downgrade was spent. The user can
+                        # resume the same interactive run after a transient error.
+                        await self._report_failed_attempt(
+                            retry_error, attempt, max_retries
+                        )
+                        failed_attempts = attempt
+                        break
                 else:
-                    await adispatch_custom_event_safely(
-                        "on_model_call_error",
-                        ModelCallErrorEvent(
-                            error=str(error), attempt=attempt, max_attempts=max_retries
-                        ),
-                    )
-                    logger.error(
-                        "Model call failed on attempt {}/{} ({}).",
-                        attempt,
-                        max_retries,
-                        type(error).__name__,
-                    )
-                    if is_model_bad_request(error) or (
-                        kinds and attempt == max_retries
-                    ):
+                    await self._report_failed_attempt(error, attempt, max_retries)
+                    if is_model_bad_request(error):
                         raise ModelRequestConfigurationError(
                             str(getattr(error, "message", error))
                         ) from error
@@ -717,7 +740,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 )
             return response
 
-        message = f"Model call failed after {max_retries} retries."
+        message = f"Model call failed after {failed_attempts} retries."
         logger.error(message)
         await ask_user(InputRequest(type="error", message=message))
         return None
@@ -749,17 +772,24 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 await self._report_model_load_error(error, selection)
 
         messages = list(state.get("messages", []))
-        if isinstance(selection, ModelSelection) and bound_media_reader(tools):
-            messages = [media_references_only(m) for m in messages]
-            budget = self.context_budget_policy.resolve(selection)
-            used = await self.token_counter.acount(
-                system_prompts=tuple(prompts),
-                messages=tuple(messages),
-                tools=tuple(tools),
-            )
-            messages, _ = await prepare_media(
-                messages, tools, budget.available_input_tokens - used
-            )
+        if isinstance(selection, ModelSelection):
+            messages, pages = defer_paste_pages(messages)
+            reader = bound_media_reader(tools)
+            if reader or pages:
+                if reader:
+                    messages = [media_references_only(m) for m in messages]
+                budget = self.context_budget_policy.resolve(selection)
+                used = await self.token_counter.acount(
+                    system_prompts=prompts, messages=messages, tools=tools
+                )
+                remaining = budget.available_input_tokens - used
+                if pages:
+                    messages, extra = await fit_paste_pages(
+                        messages, pages, remaining, self.token_counter
+                    )
+                    remaining -= extra
+                if reader:
+                    messages, _ = await prepare_media(messages, tools, remaining)
         model_input = [*prompts, *messages]
         while True:
             response = await self._invoke_model(model, model_input, request_selection)

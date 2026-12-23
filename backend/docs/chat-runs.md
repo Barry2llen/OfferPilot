@@ -246,6 +246,8 @@ rows are not rewritten, and no schema migration is required.
 The existing multipart chat endpoints accept up to 512 MiB per audio or
 video file. Uploads use the same file IDs, library and thread links as
 documents. Oversize media returns HTTP 413. Unreadable media returns 422.
+Streaming WebM files without a declared duration can use track timestamps
+to determine the available interval.
 Use GET /ai/files/{file_id}/raw for the original, including byte ranges.
 
 New pictures, audio and video use `injection_mode=media`. Only a reference
@@ -260,6 +262,8 @@ check includes unsupported items. Exceeding either threshold keeps the
 entire batch as references. The remaining context and encoded byte limits
 also apply. Current attachments take priority over older images.
 Audio and video are sent on submission and explicit reads only.
+Ordinary tool results keep eligible images available for the next inference.
+An explicit media read takes priority over automatic image delivery.
 
 Chat Completions, Responses, Google and Anthropic can encode image inputs.
 Google can also encode audio and video. Chat Completions can encode audio.
@@ -268,6 +272,9 @@ Explicit rejection removes only the affected media and retries the same
 model once. [Capability observations](model-catalog.md#自动发送媒体) are
 shared with JD screenshot analysis. Normal chat never substitutes a
 summary or OCR transcript.
+After a transient model failure exhausts automatic attempts in interactive
+chat, submit `type=retry` through the pending input endpoint to resume the
+same run. This also applies after a transient failure of the media fallback.
 
 The Supervisor offers `read_media_attachment` for originals visible to the
 active run, including after resuming a thread with compaction on or off.
@@ -311,4 +318,7 @@ from its own conversation. A missing or different thread returns 404.
 Deleting the conversation removes the paste. The Supervisor's
 `read_pasted_text` tool accepts the file ID and optional zero-based
 `offset` and `limit` in Unicode code points. Each read returns up to
-16,384 characters. Follow `next_offset` until it is null.
+16,384 characters, shortened as needed to fit the model request's remaining
+input budget. `next_offset` advances by the characters delivered to the model.
+Follow it until it is null. `context_budget_exhausted` leaves the offset
+unchanged.
