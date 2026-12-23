@@ -451,7 +451,8 @@ back to Windows PowerShell. Linux tries the user's shell, Bash and sh. Commands
 use the host PATH. Missing tools are reported without automatic installation.
 
 The first `shell(command, cwd=None, timeout=30)` call creates
-`workspaces/<thread_id>/` under the backend runtime directory. Special IDs are
+`workspaces/<thread_id>/` under the backend runtime directory. New conversations use six lowercase letters
+and digits, for example `k4m7q2`. Existing IDs stay unchanged. Special IDs are
 encoded to prevent path and case collisions. Relative paths start there and
 absolute paths are allowed. Files survive restarts and context compaction.
 Deleting the conversation removes that directory and its contents, leaving

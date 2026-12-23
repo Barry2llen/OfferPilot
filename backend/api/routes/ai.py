@@ -309,10 +309,6 @@ async def _read_upload_file(file: StarletteUploadFile) -> bytes:
         await file.close()
 
 
-def _make_thread_id(thread_id: str | None) -> str:
-    return thread_id or uuid4().hex
-
-
 def _get_model_selection(selection_id: int, session: Session) -> ModelSelection:
     selection_service = ModelSelectionService(ModelSelectionRepository(session))
     selection = selection_service.get_by_id(selection_id)
@@ -627,7 +623,7 @@ _RUN_BODY = {
                         },
                         "thread_id": {
                             "type": "string",
-                            "description": "Existing conversation ID; omitted for a new conversation.",
+                            "description": "Omit to generate a six-character conversation ID. Supply an existing ID to continue a conversation.",
                         },
                         "thinking_override": (
                             {
@@ -805,9 +801,8 @@ async def _enqueue_chat(request: Request, interactive: bool) -> dict[str, Any]:
     previous = await manager.lookup_key(key, fingerprint)
     if previous:
         return previous
-    thread_id = _make_thread_id(payload.thread_id)
 
-    def prepare() -> dict[str, Any]:
+    def prepare(thread_id: str) -> dict[str, Any]:
         with request.app.state.database.get_session_factory()() as session:
             selection = _get_model_selection(payload.selection_id, session)
             if payload.thinking_override is not None:
@@ -873,7 +868,7 @@ async def _enqueue_chat(request: Request, interactive: bool) -> dict[str, Any]:
         manager.enqueue(
             key=key,
             fingerprint=fingerprint,
-            thread_id=thread_id,
+            thread_id=payload.thread_id,
             prepare=prepare,
             interactive=interactive,
         )

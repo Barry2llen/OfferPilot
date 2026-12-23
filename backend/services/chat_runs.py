@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 from collections import deque
 from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import dataclass, field
@@ -48,6 +49,7 @@ from services.chat_events import (
 from services.chat_file_service import ChatFileService
 from services.model_capacity_service import ModelCapacityService
 from services.model_selection_service import ModelSelectionService
+from services.shell import workspace
 from utils.i18n import localize_error, public_run_error, translate
 from utils.logger import logger
 from utils.stream import render_sse_event, to_jsonable
@@ -58,6 +60,13 @@ from utils.tool_outputs import (
     is_tool_output_error,
     summarize_tool_output,
 )
+
+_THREAD_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
+
+
+def _thread_candidate() -> str:
+    return "".join(secrets.choice(_THREAD_ALPHABET) for _ in range(6))
+
 
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 
@@ -149,13 +158,36 @@ class ChatRunManager:
             )
         return self.describe(row) if row else None
 
+    def _thread_taken(self, candidate: str) -> bool:
+        path = workspace(candidate)
+        return (
+            path.exists()
+            or path.is_symlink()
+            or path.is_junction()
+            or self.repository.thread_exists(candidate)
+        )
+
+    async def _new_thread_id(self) -> str:
+        # Admission holds the lock until the ID is reserved in thread_admissions.
+        for _ in range(16):
+            candidate = _thread_candidate()
+            if (
+                candidate not in self.thread_admissions
+                and candidate not in self.deleting
+                and candidate not in self.compacting
+                and candidate not in self.blocked
+                and not await asyncio.to_thread(self._thread_taken, candidate)
+            ):
+                return candidate
+        raise InteractionError("This conversation cannot accept a new run.")
+
     async def enqueue(
         self,
         *,
         key: str,
         fingerprint: str,
-        thread_id: str,
-        prepare: Callable[[], dict[str, Any]],
+        thread_id: str | None,
+        prepare: Callable[[str], dict[str, Any]],
         interactive: bool = True,
     ) -> dict[str, Any]:
         async with self.admission_lock:
@@ -167,6 +199,7 @@ class ChatRunManager:
                     )
                 task = existing[1]
             else:
+                thread_id = thread_id or await self._new_thread_id()
                 if (
                     self.closing
                     or thread_id in self.compacting
@@ -209,7 +242,7 @@ class ChatRunManager:
         key: str,
         fingerprint: str,
         thread_id: str,
-        prepare: Callable[[], dict[str, Any]],
+        prepare: Callable[[str], dict[str, Any]],
         interactive: bool,
         lock: asyncio.Lock,
     ) -> dict[str, Any]:
@@ -222,7 +255,7 @@ class ChatRunManager:
             if len(self.queues.get(thread_id, ())) >= self.limits.max_queued_per_thread:
                 raise InteractionError("The conversation queue is full.", 429)
             # Only this conversation waits for attachment preparation.
-            submission = await asyncio.to_thread(prepare)
+            submission = await asyncio.to_thread(prepare, thread_id)
             submission["interactive"] = interactive
             row = await asyncio.to_thread(
                 self.repository.create,

@@ -335,7 +335,9 @@ def test_ai_chat_endpoint_generates_thread_id_when_missing(
         )
 
     assert response.status_code == 200
-    assert response.json()["thread_id"]
+    thread_id = response.json()["thread_id"]
+    assert len(thread_id) == 6
+    assert set(thread_id) <= set("0123456789abcdefghjkmnpqrstvwxyz")
     assert response.json()["content"] == "generated thread"
 
 
