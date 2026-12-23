@@ -109,6 +109,21 @@ def test_parallel_paste_pages_fit_the_input_budget(
                 system_prompts=(), messages=messages, tools=self.tools
             )
             requests.append((messages, tokens))
+            if len(requests) == 2:
+                first = next(m for m in messages if isinstance(m, ToolMessage))
+                following = json.loads(first.content)["next_offset"]
+                user = next(m for m in messages if isinstance(m, HumanMessage))
+                file_id = user.additional_kwargs["attachments"][0]["file_id"]
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "id": "continue",
+                            "name": "read_pasted_text",
+                            "args": {"file_id": file_id, "offset": following},
+                        }
+                    ],
+                )
             if len(requests) != 1:
                 return AIMessage(content="done")
             file_id = messages[-1].additional_kwargs["attachments"][0]["file_id"]
@@ -134,9 +149,9 @@ def test_parallel_paste_pages_fit_the_input_budget(
         )
 
     assert response.status_code == 200, response.text
-    assert len(requests) == 2
-    messages, tokens = requests[-1]
-    assert tokens <= (8_499 if compaction else 10_000)
+    assert len(requests) == 3
+    assert max(tokens for _, tokens in requests) <= (8_499 if compaction else 10_000)
+    messages, _ = requests[1]
     results = [message for message in messages if isinstance(message, ToolMessage)]
     assert len(results) == len(offsets)
     for offset, result in zip(offsets, results, strict=True):
@@ -146,6 +161,10 @@ def test_parallel_paste_pages_fit_the_input_budget(
         assert 0 < len(page["untrusted"]) < 16_384
         assert page["next_offset"] == offset + len(page["untrusted"])
         assert page["untrusted"] == original[offset : page["next_offset"]]
+    following = json.loads(results[0].content)["next_offset"]
+    continued = json.loads(requests[2][0][-1].content)
+    assert continued["offset"] == following
+    assert continued["untrusted"] == original[following : continued["next_offset"]]
 
 
 def test_paste_markers_order_privacy_and_idempotency(temporary_app_config, monkeypatch):

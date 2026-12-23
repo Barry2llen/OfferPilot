@@ -69,6 +69,8 @@ def _model() -> ModelSelection:
         ),
         (ProviderError("Bad request", code="unsupported_audio_input"), {"audio"}),
         (ProviderError("当前模型不支持图片输入"), {"image"}),
+        (ProviderError("当前模型不支持图片和音频同时输入"), set()),
+        (ProviderError("不支持图片数量超过一张"), set()),
         (ProviderError("Only supports text input."), {"image", "audio", "video"}),
         (ProviderError("Bad request."), set()),
         (ProviderError("Unsupported modality"), set()),

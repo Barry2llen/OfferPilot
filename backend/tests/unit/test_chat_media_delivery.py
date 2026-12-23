@@ -360,6 +360,22 @@ def test_second_modality_rejection_is_recorded_without_third_request(
         assert metadata["audio_input"] is False and metadata["image_input"] is False
 
 
+def test_older_image_cannot_displace_current_image(temporary_app_config, monkeypatch):
+    capture = Capture()
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", capture.load)
+    monkeypatch.setattr("agent.graphs.media_input._MAX_WIRE_BYTES", 240)
+    with TestClient(create_app(temporary_app_config)) as client:
+        mid = _create_model_selection(client, model_name="alias-32")
+        form = {"selection_id": str(mid), "thread_id": "images"}
+        for name in ("old.png", "new.png"):
+            response = client.post(
+                "/ai/chat", data=form, files={"files": (name, picture())}
+            )
+            assert response.status_code == 200
+    users = [m for m in capture.requests[-1] if isinstance(m, HumanMessage)]
+    assert [input_kinds([m]) for m in users] == [set(), {"image"}]
+
+
 def test_partial_library_reuse_does_not_send_the_same_image_twice(
     temporary_app_config, monkeypatch
 ):

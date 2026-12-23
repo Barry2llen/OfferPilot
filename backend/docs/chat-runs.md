@@ -260,7 +260,8 @@ tokens automatically. Images cost 2,048 tokens each. Audio and video
 cost 100 plus 40 or 400 tokens per second respectively, rounded up. The
 check includes unsupported items. Exceeding either threshold keeps the
 entire batch as references. The remaining context and encoded byte limits
-also apply. Current attachments take priority over older images.
+also apply. Current attachments take priority over older images. If adding
+an older batch would exceed 16 MiB, the newer batches stay in the request.
 Audio and video are sent on submission and explicit reads only.
 Ordinary tool results keep eligible images available for the next inference.
 An explicit media read takes priority over automatic image delivery.
@@ -284,6 +285,7 @@ An empty call lists IDs. A library item must first be attached to the thread.
 - For a picture, pass `region=[x, y, width, height]` in displayed pixels
   relative to the top left. The maximum output area is 4,000,000 pixels.
 - For audio or video, supply `start_ms` inclusive and `end_ms` exclusive.
+  Video clips include the frame already visible at the start of the interval.
   The maximum interval is 180 seconds for audio and 30 seconds for video.
   On `read_limit` the Agent can request smaller intervals without further
   user approval. It must report any gaps when the budget runs out.
@@ -321,4 +323,6 @@ Deleting the conversation removes the paste. The Supervisor's
 16,384 characters, shortened as needed to fit the model request's remaining
 input budget. `next_offset` advances by the characters delivered to the model.
 Follow it until it is null. `context_budget_exhausted` leaves the offset
-unchanged.
+unchanged. With compaction disabled, the latest reads get space first.
+Earlier paste pages may be shortened or omitted in the model request.
+The original remains available at the same file ID and offsets.

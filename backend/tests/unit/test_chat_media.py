@@ -82,6 +82,15 @@ def test_upload_reuse_download_and_rejection(temporary_app_config, monkeypatch):
             ).status_code
             == 422
         )
+        broken = client.post(
+            "/ai/chat",
+            data=form,
+            files={"files": ("broken.ogg", b"OggS")},
+            headers={"Accept-Language": "en-US"},
+        )
+        assert broken.status_code == 422
+        assert broken.headers["Content-Language"] == "en-US"
+        assert broken.json()["detail"] == "Invalid or unsupported audio or video file."
         oversized = client.post(
             "/ai/chat", data=form, files={"files": ("big.wav", data + b"x")}
         )
@@ -426,6 +435,29 @@ def test_unreadable_ocr_does_not_lose_original(
     assert isinstance(block, dict)
     data = base64.b64decode(block["image_url"]["url"].split(",")[1])
     assert Image.open(io.BytesIO(data)).size == (2, 2)
+
+
+def test_video_interval_inside_a_frame(workspace_tmp_dir):
+    import av
+
+    path = workspace_tmp_dir / "slides.mp4"
+    with av.open(str(path), "w") as dest:
+        video = dest.add_stream("libx264", rate=1)
+        video.codec_context.width = video.codec_context.height = 32
+        for i, color in enumerate(("blue", "blue", "red", "blue")):
+            frame = av.VideoFrame.from_image(Image.new("RGB", (32, 32), color))
+            frame.pts = i
+            dest.mux(video.encode(frame))
+        dest.mux(video.encode(None))
+    for end in (2700, 3300):
+        _, data = read_media(path, dict(inspect_media(path), start_ms=2100, end_ms=end))
+        with av.open(io.BytesIO(data)) as src:
+            assert src.duration == pytest.approx((end - 2100) * 1000, abs=1000)
+            frames = list(src.decode(video=0))
+            assert frames[0].time == 0
+            assert frames[0].to_image().getpixel((0, 0))[0] > 220
+            if end > 3000:
+                assert frames[-1].time == pytest.approx(0.9)
 
 
 def test_reject_undeclared_wav_tail(workspace_tmp_dir):

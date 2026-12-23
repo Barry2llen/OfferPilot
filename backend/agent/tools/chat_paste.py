@@ -84,11 +84,17 @@ type PendingPastePages = dict[int, tuple[ToolMessage, _PastePage]]
 
 def defer_paste_pages(
     messages: Sequence[BaseMessage],
+    *,
+    history: PendingPastePages | None = None,
 ) -> tuple[list[BaseMessage], PendingPastePages]:
     """Keep recent reads small while preparing the surrounding conversation."""
     result = list(messages)
     pages: PendingPastePages = {}
-    for index, message in latest_tool_results(messages):
+    recent = dict(latest_tool_results(messages))
+    candidates = enumerate(messages) if history is not None else recent.items()
+    for index, message in candidates:
+        if not isinstance(message, ToolMessage):
+            continue
         if message.name != _TOOL_NAME or message.status != "success":
             continue
         if not isinstance(message.content, str):
@@ -103,15 +109,14 @@ def defer_paste_pages(
         if type(offset) is not int or not isinstance(text, str) or not text:
             continue
         page = _PastePage(offset, text, data.get("next_offset") is not None)
-        placeholder = message.model_copy(
-            update={
-                "content": json.dumps(
-                    {"error": "context_budget_exhausted", "offset": offset}
-                )
-            }
-        )
+        target = pages
+        notice = {"error": "context_budget_exhausted", "offset": offset}
+        if history is not None and index not in recent:
+            target = history
+            notice = {"omitted": True, "offset": offset}
+        placeholder = message.model_copy(update={"content": json.dumps(notice)})
         result[index] = placeholder
-        pages[id(placeholder)] = (placeholder, page)
+        target[id(placeholder)] = (placeholder, page)
     return result, pages
 
 

@@ -773,9 +773,12 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
 
         messages = list(state.get("messages", []))
         if isinstance(selection, ModelSelection):
-            messages, pages = defer_paste_pages(messages)
+            # Without the compactor, raw historical pages would otherwise
+            # reappear at full length on every subsequent inference.
+            history = {}
+            messages, pages = defer_paste_pages(messages, history=history)
             reader = bound_media_reader(tools)
-            if reader or pages:
+            if reader or pages or history:
                 if reader:
                     messages = [media_references_only(m) for m in messages]
                 budget = self.context_budget_policy.resolve(selection)
@@ -783,9 +786,11 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                     system_prompts=prompts, messages=messages, tools=tools
                 )
                 remaining = budget.available_input_tokens - used
-                if pages:
+                for batch in (pages, history):
+                    if not batch:
+                        continue
                     messages, extra = await fit_paste_pages(
-                        messages, pages, remaining, self.token_counter
+                        messages, batch, remaining, self.token_counter
                     )
                     remaining -= extra
                 if reader:

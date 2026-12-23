@@ -98,7 +98,11 @@ def _rejected_kinds(error: BaseException, kinds: set[str]) -> set[str]:
             f"unsupported_{kind}_input",
             f"{kind}_input_not_supported",
             f"unsupported_input_{kind}",
-        } or re.search(rf"(?:不支持|无法接受)(?:输入)?(?:{chinese})", text):
+        } or re.search(
+            rf"(?:不支持|无法接受)(?:输入)?(?:{chinese})(?:输入)?"
+            r"(?=\s*(?:$|[。！？.!?]))",
+            text,
+        ):
             rejected.add(kind)
     # Quotes, JSON list brackets and punctuation are common in provider errors.
     text = re.sub(r"""(?<!\w)'|'(?!\w)|["‘’“”\[\]():]+""", " ", text)

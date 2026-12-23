@@ -11,6 +11,7 @@ from typing import Any
 import av
 from av import AudioStream, VideoStream
 from av.container import InputContainer
+from av.error import FFmpegError
 from PIL import Image, ImageOps
 
 MEDIA_TYPES = {
@@ -102,6 +103,13 @@ def _duration_ms(
 
 
 def inspect_media(path: Path, *, validate: bool = False) -> dict[str, Any]:
+    try:
+        return _inspect_media(path, validate=validate)
+    except FFmpegError as error:
+        raise ValueError("invalid_media") from error
+
+
+def _inspect_media(path: Path, *, validate: bool) -> dict[str, Any]:
     suffix = path.suffix.lower()
     if suffix in IMAGE_TYPES:
         with Image.open(path, formats=["PNG", "JPEG"]) as im:
@@ -200,6 +208,8 @@ def _video(path: Path, start: int, end: int, pcm: bytes) -> bytes:
         )
         video.codec_context.pix_fmt = "yuv420p"
         video.codec_context.time_base = Fraction(1, 1000)
+        # Keep packets in display order so we can set the last frame's duration.
+        video.codec_context.max_b_frames = 0
         video.codec_context.options = {
             "preset": "veryfast",
             "crf": "24",
@@ -210,22 +220,46 @@ def _video(path: Path, start: int, end: int, pcm: bytes) -> bytes:
         audio = dest.add_stream("aac", rate=_RATE) if pcm else None
         if audio:
             audio.codec_context.layout = "mono"
+
+        def clip_frames() -> Iterator[tuple[int, av.VideoFrame]]:
+            previous = None
+            for ms, frame in _frames(source, stream, start, end):
+                if ms <= start:
+                    previous = frame
+                    continue
+                if previous is not None:
+                    yield 0, previous
+                    previous = None
+                yield ms - start, frame
+            if previous is not None:
+                yield 0, previous
+
         last = -100
-        for ms, frame in _frames(source, stream, start, end):
-            if ms < start or ms - start - last < 32:
+        pending = None
+        for relative, frame in clip_frames():
+            if relative - last < 32:
                 continue
             image = frame.reformat(
                 width=video.codec_context.width,
                 height=video.codec_context.height,
                 format="yuv420p",
             )
-            last = ms - start
+            last = relative
             image.pts = last
             image.time_base = Fraction(1, 1000)
-            dest.mux(video.encode(image))
+            for packet in video.encode(image):
+                if pending is not None:
+                    dest.mux(pending)
+                pending = packet
         if last < 0:
             raise ValueError("empty_range")
-        dest.mux(video.encode(None))
+        for packet in video.encode(None):
+            if pending is not None:
+                dest.mux(pending)
+            pending = packet
+        if pending is not None:
+            pending.duration = end - start - last
+            dest.mux(pending)
         if audio:
             for pos in range(0, len(pcm), 2048):
                 chunk = pcm[pos : pos + 2048]
@@ -253,9 +287,12 @@ def read_media(path: Path, info: dict[str, Any]) -> tuple[str, bytes]:
             crop.save(output, "PNG")
         return "image/png", output.getvalue()
     start, end = info["start_ms"], info["end_ms"]
-    pcm = _audio(path, start, end)
-    if info["kind"] == "video":
-        return "video/mp4", _video(path, start, end, pcm)
+    try:
+        pcm = _audio(path, start, end)
+        if info["kind"] == "video":
+            return "video/mp4", _video(path, start, end, pcm)
+    except FFmpegError as error:
+        raise ValueError("invalid_media") from error
     if not pcm:
         raise ValueError("empty_range")
     with wave.open(output, "wb") as wav:

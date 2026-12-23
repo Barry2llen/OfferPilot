@@ -133,6 +133,7 @@ def _automatic(
             break
 
         blocks: list[str | dict] = []
+        previous_used = used
         for info in infos:
             if info["file_id"] not in new_ids or not info.get("requested"):
                 continue
@@ -153,7 +154,8 @@ def _automatic(
                     continue
                 size = len(json.dumps(block))
                 if wire_bytes + size > _MAX_WIRE_BYTES:
-                    return list(messages), 0
+                    # Roll back only this batch, preserving newer turns.
+                    return result, previous_used
                 wire_bytes += size
                 blocks.extend(
                     [
