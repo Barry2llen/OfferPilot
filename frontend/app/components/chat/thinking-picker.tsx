@@ -1,3 +1,4 @@
+import NumericText from "@/app/components/ui/numeric-text";
 import { ChevronDown } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -47,7 +48,7 @@ export default function ThinkingPicker({ model, override, onChange, disabled = f
     ? valueLabel(override.value)
     : savedValue !== null ? valueLabel(savedValue) : t("chat.thinkingDefaultShort");
   // The trigger shows only the value; the accessible name and tooltip still say "thinking intensity".
-  const triggerContent = <span className="truncate">{triggerLabel}</span>;
+  const triggerContent = <span className="truncate"><NumericText>{triggerLabel}</NumericText></span>;
 
   if (type !== "budget") {
     return (

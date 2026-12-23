@@ -34,7 +34,10 @@ it("shows only a ring until hover or focus and restores focus with Escape", asyn
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(ring.textContent).toBe("");
   fireEvent.pointerEnter(ring, { pointerType: "mouse" });
-  expect(screen.getByText("Auto-compact at 9,000 tokens")).toBeTruthy();
+  expect(screen.getByRole("dialog").textContent).toContain("Auto-compact at 9,000 tokens");
+  for (const value of ["20%", "2,000", "10,000", "9,000"]) {
+    expect(screen.getByText(value).classList).toContain("font-mono");
+  }
   const action = screen.getByRole("button", { name: "Compact now" });
   act(() => action.focus());
   fireEvent.keyDown(document, { key: "Escape" });
@@ -59,7 +62,7 @@ it("keeps an error retryable and displays measured savings without double submis
   expect(action.getAttribute("aria-busy")).toBe("true");
   expect(compact).toHaveBeenCalledTimes(2);
   await act(async () => pending.resolve(result));
-  expect(screen.getByText("8,000 → 2,000 Token，释放 75%")).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toBe("8,000 → 2,000 Token，释放 75%");
   fireEvent.pointerDown(document.body);
   expect(screen.queryByRole("dialog")).toBeNull();
 });

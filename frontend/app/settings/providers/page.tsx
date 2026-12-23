@@ -1,3 +1,4 @@
+import NumericText from "@/app/components/ui/numeric-text";
 import InputCapabilities from "@/app/components/settings/input-capabilities";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -434,7 +435,7 @@ function ProviderListItem({ provider, iconId, modelCount, selected, highlight, o
     <span className="mt-3 flex flex-wrap items-center gap-2 text-xs text-text-muted">
       <span className={`h-1.5 w-1.5 rounded-full ${provider.has_api_key ? "bg-success-text" : "bg-warning-text"}`} />
       {t(provider.has_api_key ? "settings.configuredKey" : "settings.unconfiguredKey")}
-      <span>· {t("settings.modelCount", { count: modelCount })}</span>
+      <span>· <NumericText>{t("settings.modelCount", { count: modelCount })}</NumericText></span>
     </span>
   </button>;
 }
@@ -468,7 +469,7 @@ function ProviderModelsPanel({ provider, iconId, selections, deletingSelection, 
     </header>
     {provider.base_url && <p className="my-5 break-all border-y border-border-default py-3 text-sm text-text-secondary">{provider.base_url}</p>}
     <div className="mt-6">
-      <h3 className="mb-4 text-sm font-semibold">{t("settings.modelSelections")} <span className="ml-2 font-normal text-text-muted">{t("settings.modelCount", { count: selections.length })}</span></h3>
+      <h3 className="mb-4 text-sm font-semibold">{t("settings.modelSelections")} <span className="ml-2 font-normal text-text-muted"><NumericText>{t("settings.modelCount", { count: selections.length })}</NumericText></span></h3>
       {selections.length === 0 ? <div className="border-y border-border-default py-8 text-center text-sm text-text-muted">{t("settings.noProviderModels")}</div> : <div className="model-table">
         <div className="model-table-head" aria-hidden="true"><span>{t("catalog.modelId")}</span><span>{t("discovery.inputs")}</span><span>{t("settings.thinking")}</span><span /></div>
         {selections.map((selection) => {
@@ -481,11 +482,11 @@ function ProviderModelsPanel({ provider, iconId, selections, deletingSelection, 
                 {!selection.provider.has_api_key && <Badge variant="warning" size="sm">{t("settings.missingKey")}</Badge>}
               </div>
               {selection.display_name && selection.display_name !== selection.model_name && (
-                <p className="mt-1 text-xs text-text-secondary">{selection.display_name}</p>
+                <p className="mt-1 text-sm font-medium text-text-secondary">{selection.display_name}</p>
               )}
             </div>
             <div className="model-capability"><InputCapabilities metadata={selection.metadata} compact /></div>
-            <p className="model-thinking text-xs text-text-secondary">{thinkingLabel}</p>
+            <p className="model-thinking text-xs text-text-secondary"><NumericText>{thinkingLabel}</NumericText></p>
             <div className="model-actions flex items-center gap-1"><Button variant="ghost" size="sm" onClick={() => onEditSelection(selection)}>{t("common.edit")}</Button><Button variant="ghost" size="sm" disabled={deletingSelection === selection.id} onClick={() => onDeleteSelection(selection)} className="text-error-text">{t(deletingSelection === selection.id ? "settings.deleting" : "common.delete")}</Button></div>
           </div>;
         })}

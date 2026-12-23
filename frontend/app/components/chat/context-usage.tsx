@@ -1,3 +1,4 @@
+import NumericText from "@/app/components/ui/numeric-text";
 import { useEffect, useId, useRef, useState } from "react";
 import { FoldVertical, LoaderCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -37,6 +38,9 @@ export default function ContextUsage({
     ? t("chat.contextEstimate", { used: formatLocaleNumber(used), limit: formatLocaleNumber(limit) })
     : t(empty ? "chat.compactEmpty" : busy ? "chat.contextBusy" : usage?.status === "unavailable"
         ? "chat.contextUnavailable" : "chat.contextEstimating");
+  const triggerLabel = result?.auto_compact_enabled === false
+    ? t("chat.autoSummaryOff")
+    : t("chat.contextTrigger", { value: formatLocaleNumber(threshold) });
   const status = working ? t("chat.contextCompacting")
     : usage?.error ?? (usage?.status === "done" ? usage.feedback
       : automatic === "failed" ? t("chat.contextCompactionFailed")
@@ -100,7 +104,7 @@ export default function ContextUsage({
             className="select-menu max-h-[min(25rem,60dvh)] overflow-y-auto rounded-2xl border border-border-light bg-surface-primary p-4 text-xs leading-relaxed text-text-secondary shadow-elevated">
             <div className="flex items-center justify-between gap-2">
               <h3 id={`${id}-title`} className="text-sm font-semibold text-text-primary">{t("chat.contextUsage")}</h3>
-              {used !== undefined && <span className="text-sm font-semibold tabular-nums text-text-primary">{percentage}</span>}
+              {used !== undefined && <span className="text-sm font-mono font-medium tabular-nums text-text-primary">{percentage}</span>}
             </div>
             {used !== undefined && (
               <div className="relative my-2.5 h-1.5 rounded-full bg-border-light" aria-hidden>
@@ -109,10 +113,10 @@ export default function ContextUsage({
                 <div className="absolute -top-0.5 h-2.5 w-px bg-text-muted" style={{ left: `${100 * threshold / limit}%` }} />
               </div>
             )}
-            <p className="mt-1 tabular-nums">{estimate}</p>
-            <p className="text-text-muted">{result?.auto_compact_enabled === false ? t("chat.autoSummaryOff") : t("chat.contextTrigger", { value: formatLocaleNumber(threshold) })}</p>
+            <p className="mt-1"><NumericText>{estimate}</NumericText></p>
+            <p className="text-text-muted"><NumericText>{triggerLabel}</NumericText></p>
             <div role="status" aria-live="polite" className={`mt-2 wrap-anywhere empty:hidden ${danger ? "text-error-text" : "text-text-primary"}`}>
-              {status}
+              {status && <NumericText>{status}</NumericText>}
             </div>
             <div className="mt-3 flex items-center justify-between gap-2 border-t border-border-light pt-3">
               <kbd className="rounded-md bg-surface-secondary px-1.5 py-0.5 font-mono text-text-secondary">/compact</kbd>

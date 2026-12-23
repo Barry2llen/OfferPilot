@@ -82,7 +82,7 @@ export default function MarkdownContent({
     code({ children, className }) {
       return (
         <code
-          className={`rounded px-1 py-0.5 font-mono text-[0.9em] ${codeClass} ${className ?? ""}`}
+          className={`rounded px-1 py-0.5 font-mono text-[13px] font-normal ${codeClass} ${className ?? ""}`}
         >
           {children}
         </code>
@@ -138,7 +138,7 @@ function CodeBlockWrapper({ children, codeClass, borderClass }: { children: Reac
     <div className="relative group my-2">
       <pre
         ref={preRef}
-        className={`max-w-full overflow-x-auto rounded-lg border ${borderClass} ${codeClass} p-3 pr-11 text-[13px] leading-relaxed [&>code]:rounded-none [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[1em]`}
+        className={`max-w-full overflow-x-auto rounded-lg border ${borderClass} ${codeClass} p-3 pr-11 text-[13px] leading-relaxed [&>code]:rounded-none [&>code]:bg-transparent [&>code]:p-0`}
       >
         {children}
       </pre>

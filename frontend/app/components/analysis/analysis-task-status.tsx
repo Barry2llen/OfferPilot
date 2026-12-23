@@ -25,7 +25,7 @@ export default function AnalysisTaskStatus({ task }: AnalysisTaskStatusProps) {
         <span className={failed ? "text-error-text" : "text-text-secondary"}>
           {message}
         </span>
-        <span className="shrink-0 font-mono text-text-muted">{progress}%</span>
+        <span className="shrink-0 font-mono font-medium tabular-nums text-text-muted">{progress}%</span>
       </div>
       <div
         className="h-1.5 overflow-hidden rounded-full bg-surface-primary"

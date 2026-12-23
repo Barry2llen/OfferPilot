@@ -124,7 +124,7 @@ export default function JobDescriptionDetailPage() {
           <Metric label={t("jobDescription.detailCompany")} value={data.company_name || result?.company_name} />
           <Metric label={t("jobDescription.detailLocation")} value={data.primary_location || result?.primary_location} />
           <Metric label={t("jobDescription.salary")} value={salary} />
-          <Metric label={t("jobDescription.completedAt")} value={formatTime(data.completed_at)} />
+          <Metric label={t("jobDescription.completedAt")} value={formatTime(data.completed_at)} dateTime={data.completed_at} />
         </div>
         {data.source_url && (
           <a
@@ -182,7 +182,7 @@ export default function JobDescriptionDetailPage() {
 
       <Card shadow="none" radius="lg" padding="lg">
         <h2 className="mb-3 text-base font-semibold text-text-primary">{t("jobDescription.rawText")}</h2>
-        <pre className="max-h-[520px] whitespace-pre-wrap rounded-2xl bg-surface-secondary p-4 text-sm leading-6 text-text-primary">
+        <pre className="max-h-[520px] font-sans whitespace-pre-wrap rounded-2xl bg-surface-secondary p-4 text-sm leading-6 text-text-primary">
           {data.raw_text || t("jobDescription.noRawText")}
         </pre>
       </Card>
@@ -190,13 +190,17 @@ export default function JobDescriptionDetailPage() {
   );
 }
 
-function Metric({ label, value }: { label: string; value?: string | null }) {
+function Metric({ label, value, dateTime }: { label: string; value?: string | null; dateTime?: string | null }) {
   return (
     <div>
       <p className="mb-1 text-xs text-text-muted">{label}</p>
-      <p className="truncate text-sm font-semibold text-text-primary">
-        {value || i18n.t("jobDescription.notIdentified")}
-      </p>
+      {dateTime ? (
+        <time dateTime={dateTime} className="block font-mono text-xs font-medium tabular-nums text-text-primary">{value}</time>
+      ) : (
+        <p className="truncate text-sm font-semibold text-text-primary">
+          {value || i18n.t("jobDescription.notIdentified")}
+        </p>
+      )}
     </div>
   );
 }

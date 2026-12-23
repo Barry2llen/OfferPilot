@@ -21,6 +21,7 @@ export default function Sidebar({ historyRef, width, onWidthChange, onWidthCommi
 }) {
   const { t } = useTranslation();
   const [theme, setTheme] = useTheme();
+  const footerTrigger = width < 228 ? "[&>.truncate]:sr-only" : "";
   const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
   return <aside className="app-sidebar">
     <div className="sidebar-brand app-region-drag">
@@ -35,10 +36,10 @@ export default function Sidebar({ historyRef, width, onWidthChange, onWidthCommi
     </nav>
     <div className="sidebar-history" ref={historyRef} />
     <footer className="sidebar-footer">
-      <Select<Locale> aria-label={t("language.switchTo")} variant="ghost" size="sm" placement="top" className="min-w-0" triggerClassName="px-2"
+      <Select<Locale> aria-label={t("language.switchTo")} variant="ghost" size="sm" placement="top" className="min-w-0" triggerClassName={footerTrigger} title={t("language.switchTo")}
         icon={<Languages size={15} aria-hidden="true" />} value={getCurrentLocale()} onChange={(value) => void setLocale(value)}
         options={[{ value: "zh-CN", label: t("language.chinese") }, { value: "en-US", label: t("language.english") }]} />
-      <Select<ThemeMode> aria-label={t("appearance.theme")} variant="ghost" size="sm" placement="top" align="end" className="min-w-0" triggerClassName="px-2"
+      <Select<ThemeMode> aria-label={t("appearance.theme")} variant="ghost" size="sm" placement="top" align="end" className="min-w-0" triggerClassName={footerTrigger} title={t("appearance.theme")}
         icon={<ThemeIcon size={15} aria-hidden="true" />} value={theme} onChange={setTheme}
         options={(["light", "dark", "system"] as const).map((mode) => ({ value: mode, label: t(`appearance.${mode}`) }))} />
     </footer>

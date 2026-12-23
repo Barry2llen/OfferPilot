@@ -1,3 +1,4 @@
+import NumericText from "@/app/components/ui/numeric-text";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "motion/react";
@@ -113,7 +114,7 @@ export default function ToolCallCard({
             </span>
             {summary && (
               <span className="mt-0.5 block truncate text-xs text-text-muted">
-                {summary}
+                {isAnalysis ? <NumericText>{summary}</NumericText> : summary}
               </span>
             )}
           </span>
@@ -183,7 +184,7 @@ function AnalysisToolDetails({ analysis }: { analysis: AnalysisToolProgress }) {
     <div className="space-y-2 text-xs leading-relaxed text-text-secondary">
       <div className="flex items-center justify-between gap-2">
         <span>{detail}</span>
-        <span className="shrink-0 text-text-muted">{progress}%</span>
+        <span className="shrink-0 font-mono font-medium tabular-nums text-text-muted">{progress}%</span>
       </div>
       <div
         className="h-1.5 overflow-hidden rounded-full bg-surface-secondary"
