@@ -1,6 +1,7 @@
 """Exercise the real submission, checkpoint, graph, retry and history paths offline."""
 
 import io
+import json
 from time import monotonic, sleep
 
 import pytest
@@ -51,6 +52,137 @@ def uploads():
         ("files", ("one.png", picture(), "image/png")),
         ("files", ("two.wav", recording(1), "audio/wav")),
     ]
+
+
+def test_context_estimate_counts_automatic_images(temporary_app_config, monkeypatch):
+    capture = Capture()
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", capture.load)
+    app = create_app(temporary_app_config)
+    with TestClient(app) as client:
+        mid = _create_model_selection(client, model_name="alias-32")
+        response = client.post(
+            "/ai/chat",
+            data={"selection_id": str(mid), "thread_id": "estimate"},
+            files=uploads()[:1] * 4,
+        )
+        assert response.status_code == 200
+
+        def estimate():
+            res = client.post("/ai/chats/estimate/context", json={"selection_id": mid})
+            assert res.status_code == 200
+            data = res.json()
+            assert data["before_tokens"] == data["after_tokens"]
+            return data["after_tokens"]
+
+        before = estimate()
+        app.state.context_budget_policy.capacity_service.observe_media(
+            _read_selected_model(app.state.database, mid), {"image"}, supported=False
+        )
+        assert before - estimate() == 4 * (2048 + 32)
+        assert len(capture.requests) == 1
+
+
+def test_active_turn_keeps_parallel_attachment_reads(temporary_app_config, monkeypatch):
+    class Reader(Capture):
+        async def ainvoke(self, messages):
+            self.requests.append(messages)
+            if len(self.requests) > 1:
+                return AIMessage(content="done")
+            audio, paste = messages[-1].additional_kwargs["attachments"]
+            return AIMessage(
+                content="Reading. " * 1500,
+                tool_calls=[
+                    {
+                        "id": "clip",
+                        "name": "read_media_attachment",
+                        "args": {
+                            "file_id": audio["file_id"],
+                            "start_ms": 0,
+                            "end_ms": 1000,
+                        },
+                    },
+                    {
+                        "id": "page",
+                        "name": "read_pasted_text",
+                        "args": {"file_id": paste["file_id"]},
+                    },
+                ],
+            )
+
+    capture = Reader()
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", capture.load)
+    with TestClient(create_app(temporary_app_config)) as client:
+        mid = _create_model_selection(client, model_name="alias-32")
+        # A long prompt leaves room for the reads but triggers current-turn
+        # reduction when the assistant adds prose before its parallel calls.
+        res = client.post(
+            "/ai/chat",
+            data={
+                "selection_id": str(mid),
+                "prompt": "x" * 239_000,
+                "pasted_file_indices": "1",
+            },
+            files=[
+                ("files", ("sample.wav", recording(181), "audio/wav")),
+                ("files", ("paste.txt", b"evidence " * 1200, "text/plain")),
+            ],
+        )
+        assert res.status_code == 200, res.text
+    first, second = capture.requests
+    assert not input_kinds(first)
+    assert input_kinds(second) == {"audio"}
+    results = {
+        m.tool_call_id: json.loads(str(m.content))
+        for m in second
+        if isinstance(m, ToolMessage)
+    }
+    assert results["clip"]["requested"]
+    assert results["page"]["untrusted"].startswith("evidence ")
+    assert "Reading. " * 100 not in str(second)
+
+
+@pytest.mark.parametrize("kind", ["media", "paste"])
+def test_attachment_failure_is_localized_in_events_and_history(
+    temporary_app_config, monkeypatch, kind
+):
+    name = "read_media_attachment" if kind == "media" else "read_pasted_text"
+
+    class Reader(Capture):
+        async def ainvoke(self, messages):
+            self.requests.append(messages)
+            if len(self.requests) == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"name": name, "args": {"file_id": "absent"}, "id": "missing"}
+                    ],
+                )
+            return AIMessage(content="done")
+
+    capture = Reader()
+    monkeypatch.setattr("agent.graphs.model_call.load_chat_model", capture.load)
+    with TestClient(create_app(temporary_app_config)) as client:
+        mid = _create_model_selection(client, model_name="alias-32")
+        response = client.post(
+            "/ai/chat/stream",
+            data={
+                "selection_id": str(mid),
+                "thread_id": "missing",
+                "pasted_file_indices": "1",
+            },
+            files=[*uploads()[:1], ("files", ("paste.txt", b"sample", "text/plain"))],
+            headers={"Accept-Language": "zh-CN"},
+        )
+        assert "event: tool_error" in response.text
+        assert "当前会话无法访问此附件" in response.text
+        assert "event: tool_end" not in response.text
+        assert "unknown_or_out_of_scope" in str(capture.requests[1])
+        history = client.get(
+            "/ai/chats/missing/history", headers={"Accept-Language": "en-US"}
+        ).json()
+        tool = next(m for m in history["messages"] if m["role"] == "tool")
+        assert tool["status"] == "error"
+        assert "unavailable in the current chat" in tool["content"]
 
 
 @pytest.mark.parametrize("path", ["/ai/chat", "/ai/chat/stream"])
@@ -400,8 +532,6 @@ def test_partial_library_reuse_does_not_send_the_same_image_twice(
 def test_chat_completions_sse_retries_on_explicit_wire_rejection(
     temporary_app_config, monkeypatch
 ):
-    import json
-
     import httpx
 
     requests = []

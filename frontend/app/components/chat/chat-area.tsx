@@ -2,9 +2,11 @@ import type { ReactNode, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import ChatMessage from "@/app/components/chat/chat-message";
+import AttachmentViewer from "./attachment-viewer";
 import ChatWelcome from "@/app/components/chat/chat-welcome";
 import Spinner from "@/app/components/ui/spinner";
 import type {
+  ChatAttachmentItem,
   ChatMessage as ChatMessageType,
 } from "@/app/lib/chat/types";
 
@@ -39,6 +41,7 @@ export default function ChatArea({
   onPrompt,
 }: ChatAreaProps) {
   const { t } = useTranslation();
+  const [preview, setPreview] = useState<ChatAttachmentItem | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [isAutoScrollEnabled, setIsAutoScrollEnabled] = useState(true);
@@ -145,13 +148,14 @@ export default function ChatArea({
         ) : (
           <div>
             {messages.map((msg, index) => (
-              <ChatMessage key={getMessageKey(msg, index)} message={msg} />
+              <ChatMessage key={getMessageKey(msg, index)} message={msg} onPreview={setPreview} />
             ))}
 
             {liveMessages.map((msg, index) => (
               <ChatMessage
                 key={getMessageKey(msg, index)}
                 message={msg}
+                onPreview={setPreview}
                 streaming={
                   msg.role === "assistant" &&
                   isStreaming &&
@@ -179,6 +183,9 @@ export default function ChatArea({
         )}
 
         {children}
+        {preview?.rawUrl && (
+          <AttachmentViewer url={preview.rawUrl} name={preview.originalFilename} onClose={() => setPreview(null)} />
+        )}
         <div ref={messagesEndRef} />
       </div>
 

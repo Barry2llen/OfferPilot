@@ -9,6 +9,7 @@ from langchain_core.messages import (
     BaseMessage,
 )
 
+from agent.tools.chat_media import with_requested_media
 from agent.tools.chat_paste import defer_paste_pages, fit_paste_pages
 from schemas.config.base import Config, ContextCompactionConfig
 from schemas.context_compaction import CompactionStages
@@ -87,7 +88,7 @@ class PipelineCompactor(Compactor):
         if registry and can_read_image_pages(request.tools):
             entries = with_image_pages(entries, registry)
         pages = {}
-        if not request.manual:
+        if not request.manual or request.estimate_only:
             rendered, pages = defer_paste_pages([entry.rendered for entry in entries])
             if pages:
                 entries = tuple(
@@ -176,10 +177,19 @@ class PipelineCompactor(Compactor):
                 auto_compact=stages.auto_compact,
                 target=context.target if context.summary is not None else None,
             )
+            remaining = ceiling - context.current_tokens
+            # Reserve fixed-size clips first. Text pages can use any space left.
+            _, reserved = await with_requested_media(
+                context.model_messages,
+                request.tools,
+                remaining,
+                counter=self.token_counter,
+                estimate_only=True,
+            )
             messages, extra = await fit_paste_pages(
                 context.model_messages,
                 pages,
-                ceiling - context.current_tokens,
+                remaining - max(0, reserved),
                 self.token_counter,
             )
             context = context.with_entries(

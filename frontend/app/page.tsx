@@ -279,6 +279,7 @@ export default function Home() {
         />
 
         <ChatArea
+          key={state.currentThreadId}
           activityKey={pendingInputs.map((input) => input.request_id).join(",")}
           pendingInputRef={pendingInputRef}
           messages={messages}

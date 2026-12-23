@@ -281,6 +281,13 @@ The Supervisor offers `read_media_attachment` for originals visible to the
 active run, including after resuming a thread with compaction on or off.
 An empty call lists IDs. A library item must first be attached to the thread.
 
+When a media or pasted-text tool reports a read error, the stream emits
+`tool_error` with a localized detail. History shows the error in the language
+of the history request. The model still receives the structured error code
+and any suggested smaller ranges. A successful media descriptor acknowledges
+the request only. The next inference may still report an exhausted budget
+or a decoding failure.
+
 - Supply only `file_id` to read a whole original within the limits.
 - For a picture, pass `region=[x, y, width, height]` in displayed pixels
   relative to the top left. The maximum output area is 4,000,000 pixels.

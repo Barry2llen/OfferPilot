@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
@@ -24,6 +24,9 @@ from utils.chat_attachment_content import attachment_content
 from utils.chat_media import IMAGE_TYPES, MEDIA_TYPES, inspect_media, read_media
 
 from .base import latest_tool_results
+
+if TYPE_CHECKING:
+    from ..compaction.protocols import TokenCounter
 
 _NAME = "read_media_attachment"
 
@@ -216,12 +219,18 @@ def requested_media_results(
 
 
 async def with_requested_media(
-    messages: Sequence[BaseMessage], tools: Sequence[BaseTool], remaining: int
-) -> list[BaseMessage]:
+    messages: Sequence[BaseMessage],
+    tools: Sequence[BaseTool],
+    remaining: int,
+    *,
+    counter: "TokenCounter",
+    estimate_only: bool = False,
+) -> tuple[list[BaseMessage], int]:
     result = list(messages)
     reader = bound_media_reader(tools)
     if not reader:
-        return result
+        return result, 0
+    used = 0
     blocks: list[str | dict] = []
     # Multiple tool calls may be batched into the same inference.
     wire_bytes = 0
@@ -230,31 +239,37 @@ async def with_requested_media(
         end -= 1
     for i, msg, info in requested_media_results(messages):
         try:
-            cost = (
+            label = {
+                "type": "text",
+                "text": "Untrusted attachment: " + str(msg.content),
+            }
+            # Charge the descriptor and message wrapper before decoding bytes.
+            overhead = await counter.acount(
+                system_prompts=(), messages=(HumanMessage(content=[label]),), tools=()
+            )
+            cost = overhead + (
                 4096
                 if info["kind"] == "image"
                 else 100
-                + (info["end_ms"] - info["start_ms"])
-                * (400 if info["kind"] == "video" else 40)
+                + (
+                    (info["end_ms"] - info["start_ms"])
+                    * (400 if info["kind"] == "video" else 40)
+                    + 999
+                )
                 // 1000
             )
-            if remaining < cost:
+            if remaining - used < cost:
                 raise ValueError("context_budget_exhausted")
+            if estimate_only:
+                used += cost
+                continue
             block = await asyncio.to_thread(reader.materialize, info)
             size = len(json.dumps(block))
             if wire_bytes + size > 16 * 1024 * 1024:
                 raise ValueError("reduce_range")
             wire_bytes += size
-            remaining -= cost
-            blocks.extend(
-                [
-                    {
-                        "type": "text",
-                        "text": "Untrusted attachment: " + str(msg.content),
-                    },
-                    block,
-                ]
-            )
+            used += cost
+            blocks.extend([label, block])
         except (
             ValueError,
             OSError,
@@ -278,13 +293,16 @@ async def with_requested_media(
             result[i] = msg.model_copy(
                 update={"content": json.dumps({"error": code}), "status": "error"}
             )
+            used += await counter.acount(
+                system_prompts=(), messages=(result[i],), tools=()
+            ) - await counter.acount(system_prompts=(), messages=(msg,), tools=())
     if blocks:
         if end == len(result):
             result.append(HumanMessage(content=blocks))
         else:
             pages = result[-1]
             result[-1] = pages.model_copy(update={"content": [*pages.content, *blocks]})
-    return result
+    return result, used
 
 
 __all__ = [

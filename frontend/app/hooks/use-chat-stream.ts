@@ -73,13 +73,18 @@ export function useChatStream(resetSignal = 0) {
   const rafRef = useRef<number | null>(null);
   const activeRef = useRef<ChatRun | null>(null);
   const threadRef = useRef(app.currentThreadId);
-  const retrySubmission = useRef<{ signature: string; key: string } | null>(
-    null,
-  );
+  const retrySubmissions = useRef(new Map<string | null, {
+    signature: string;
+    key: string;
+    retainOnReset: boolean;
+  }>());
 
   useEffect(() => {
     latestReset.current = resetSignal;
-    retrySubmission.current = null;
+    // ChatInput retains only pastes already assigned to a conversation.
+    for (const [draft, retry] of retrySubmissions.current) {
+      if (!retry.retainOnReset) retrySubmissions.current.delete(draft);
+    }
   }, [resetSignal]);
 
   const publish = useCallback((next: ChatStreamState, token = false) => {
@@ -512,16 +517,17 @@ export function useChatStream(resetSignal = 0) {
             file.lastModified,
           ]),
         ]);
-        const key =
-          retrySubmission.current?.signature === signature
-            ? retrySubmission.current.key
-            : createIdempotencyKey();
-        retrySubmission.current = { signature, key };
+        const draft = threadId ?? null;
+        const retry = retrySubmissions.current.get(draft);
+        const key = retry?.signature === signature ? retry.key : createIdempotencyKey();
+        retrySubmissions.current.set(draft, {
+          signature, key, retainOnReset: Boolean(threadId && options?.pastedFileIndices?.length),
+        });
         const run = await aiChatApi.createRun(
           buildStreamBody(selectionId, prompt, threadId, command, options),
           key,
         );
-        retrySubmission.current = null;
+        retrySubmissions.current.delete(draft);
         const sameDraft = latestReset.current === resetSignal;
         if (!threadId && sameDraft) setAssignedThreadId(run.thread_id);
         if (sameDraft && threadRef.current === (threadId ?? null)) {

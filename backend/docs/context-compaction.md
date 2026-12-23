@@ -335,6 +335,12 @@ Both tools stay available after a handoff and when compaction is off. The
 most recent parallel tool results reach the next inference before historical
 tool truncation applies. See [chat attachment limits](chat-runs.md#reading-media-attachments).
 
+Current-turn reduction keeps the latest attachment tool exchange intact,
+including parallel calls. When space is tight, it can shorten the accompanying
+assistant prose. Explicit media reads reserve space for the clip and its
+description before pasted text is paginated. Context estimates include eligible
+automatic images and use media metadata without encoding the originals.
+
 For rendered document pages and older embedded images, use
 `list_context_sources(kind="file")` followed by
 `read_context_source(ref=..., offset=0)`. Offset selects a single zero-based

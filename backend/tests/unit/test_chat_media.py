@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import wave
+from functools import partial
 from unittest.mock import Mock
 
 import pytest
@@ -10,7 +11,9 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, ToolMessage
 from PIL import Image
 
-from agent.tools.chat_media import media_tools, with_requested_media
+from agent.compaction import ApproximateTokenCounter
+from agent.tools.chat_media import media_tools
+from agent.tools.chat_media import with_requested_media as project_media
 from db.repositories import ChatFileRepository, ChatThreadFileRepository
 from main import create_app
 from services.chat_file_service import ChatFileService, UploadedChatFile
@@ -18,6 +21,8 @@ from tests.unit.test_ai_api import _create_model_selection, _install_agent
 from tests.unit.test_context_compaction_integration import selection
 from utils.chat_attachment_content import attachment_content
 from utils.chat_media import inspect_media, read_media
+
+with_requested_media = partial(project_media, counter=ApproximateTokenCounter())
 
 
 def recording(seconds=2):
@@ -170,7 +175,14 @@ def test_scoped_read_and_ephemeral_delivery(
         )
         assert json.loads(result)["requested"]
         tail = ToolMessage(content=result, name=tool.name, tool_call_id="a")
-        projected = asyncio.run(with_requested_media([tail], tools("one"), 10000))
+        projected, used = asyncio.run(with_requested_media([tail], tools("one"), 10000))
+        assert used > 140
+        estimate, cost = asyncio.run(
+            with_requested_media([tail], tools("one"), 10000, estimate_only=True)
+        )
+        assert estimate == [tail] and cost == used
+        denied, _ = asyncio.run(with_requested_media([tail], tools("one"), used - 1))
+        assert "context_budget_exhausted" in denied[0].content
         block = projected[-1].content[-1]
         assert isinstance(block, dict)
         data = block["input_audio"]["data"]
@@ -184,13 +196,13 @@ def test_scoped_read_and_ephemeral_delivery(
                     with_requested_media(
                         [tail, AIMessage(content="ok")], tools("one"), 10000
                     )
-                )
+                )[0]
             )
             == 2
         )
         assert (
             "budget_exhausted"
-            in asyncio.run(with_requested_media([tail], tools("one"), 0))[0].content
+            in asyncio.run(with_requested_media([tail], tools("one"), 0))[0][0].content
         )
     first.created_file_paths[0].unlink()
     assert "original_missing" in tool.invoke({"file_id": file_id})
@@ -375,7 +387,7 @@ def test_video_interval(
         {"file_id": prepared.attachments[0].file_id, "start_ms": 1000, "end_ms": 1900}
     )
     msg = ToolMessage(content=result, name=tool.name, tool_call_id="video")
-    view = asyncio.run(with_requested_media([msg], [tool], 10000))
+    view, _ = asyncio.run(with_requested_media([msg], [tool], 10000))
     parts = _convert_to_parts(view[-1].content)
     blob = parts[-1].inline_data
     assert blob and blob.mime_type == "video/mp4" and blob.data
@@ -430,7 +442,7 @@ def test_unreadable_ocr_does_not_lose_original(
     )
     result = tool.invoke({"file_id": item.file_id, "region": [2, 2, 2, 2]})
     msg = ToolMessage(content=result, name=tool.name, tool_call_id="read")
-    view = asyncio.run(with_requested_media([msg], [tool], 5000))
+    view, _ = asyncio.run(with_requested_media([msg], [tool], 5000))
     block = view[-1].content[-1]
     assert isinstance(block, dict)
     data = base64.b64decode(block["image_url"]["url"].split(",")[1])
@@ -449,13 +461,19 @@ def test_video_interval_inside_a_frame(workspace_tmp_dir):
             frame.pts = i
             dest.mux(video.encode(frame))
         dest.mux(video.encode(None))
+    _, data = read_media(path, dict(inspect_media(path), start_ms=1990, end_ms=2990))
+    with av.open(io.BytesIO(data), "r") as src:
+        frames = list(src.decode(video=0))
+        assert frames[0].to_image().tobytes()[2] > 220
+        assert frames[1].time == pytest.approx(0.010)
+        assert frames[1].to_image().tobytes()[0] > 220
     for end in (2700, 3300):
         _, data = read_media(path, dict(inspect_media(path), start_ms=2100, end_ms=end))
-        with av.open(io.BytesIO(data)) as src:
+        with av.open(io.BytesIO(data), "r") as src:
             assert src.duration == pytest.approx((end - 2100) * 1000, abs=1000)
             frames = list(src.decode(video=0))
             assert frames[0].time == 0
-            assert frames[0].to_image().getpixel((0, 0))[0] > 220
+            assert frames[0].to_image().tobytes()[0] > 220
             if end > 3000:
                 assert frames[-1].time == pytest.approx(0.9)
 

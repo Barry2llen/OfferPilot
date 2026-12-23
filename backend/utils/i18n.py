@@ -82,6 +82,38 @@ MESSAGES: dict[str, dict[Locale, str]] = {
         "zh-CN": "未找到 JD 分析记录：{id}",
         "en-US": "JD analysis not found: {id}",
     },
+    "attachmentMissing": {
+        "zh-CN": "找不到附件原件，请重新上传。",
+        "en-US": "The original attachment is missing. Upload it again.",
+    },
+    "attachmentUnavailable": {
+        "zh-CN": "当前会话无法访问此附件。",
+        "en-US": "This attachment is unavailable in the current chat.",
+    },
+    "attachmentArguments": {
+        "zh-CN": "附件读取参数无效。",
+        "en-US": "Invalid attachment read parameters.",
+    },
+    "attachmentRange": {
+        "zh-CN": "附件读取范围无效。",
+        "en-US": "Invalid attachment range.",
+    },
+    "attachmentUnsupported": {
+        "zh-CN": "当前模型或接口不支持此类媒体输入。",
+        "en-US": "The current model or API does not support this media input.",
+    },
+    "attachmentLimit": {
+        "zh-CN": "读取范围过大，需要分段读取附件。",
+        "en-US": "The requested range is too large. Read the attachment in smaller parts.",
+    },
+    "mediaReadFailed": {
+        "zh-CN": "无法解码媒体附件，请检查文件格式。",
+        "en-US": "The media attachment could not be decoded. Check the file format.",
+    },
+    "attachmentReadFailed": {
+        "zh-CN": "无法读取附件，请重试。",
+        "en-US": "Could not read the attachment. Try again.",
+    },
     "mediaSize": {
         "zh-CN": "每个音频或视频文件不能超过 512 MiB。",
         "en-US": "Media exceeds 512 MiB.",

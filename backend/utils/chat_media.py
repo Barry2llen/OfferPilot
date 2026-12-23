@@ -237,7 +237,9 @@ def _video(path: Path, start: int, end: int, pcm: bytes) -> bytes:
         last = -100
         pending = None
         for relative, frame in clip_frames():
-            if relative - last < 32:
+            # The first frame may be a hold from before the cut. Its remaining
+            # display time can be shorter than one frame at the output rate.
+            if last > 0 and relative - last < 32:
                 continue
             image = frame.reformat(
                 width=video.codec_context.width,

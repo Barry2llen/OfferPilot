@@ -7,7 +7,6 @@ import { ToastProvider } from "@/app/components/ui/toast";
 import type { ChatRun, PendingQueryInput } from "@/app/lib/api/types";
 import i18n from "@/app/lib/i18n";
 import ChatArea from "./chat-area";
-import ChatMessage from "./chat-message";
 import ChatRunPanel from "./chat-run-panel";
 
 const failedRun: ChatRun = {
@@ -70,13 +69,25 @@ describe.each(["en-US", "zh-CN"])("chat status visibility in %s", (locale) => {
     vi.stubGlobal("fetch", read);
     const rawUrl = "/ai/files/paste/raw?thread_id=t";
     const attachment = { fileId: "paste", originalFilename: "example.txt", injectionMode: "paste", rawUrl };
-    render(<ChatMessage message={{ id: "message", role: "user", content: "", attachments: [attachment] }} />);
+    const area = (historyLoading: boolean, thread = "t") => (
+      <ChatArea key={thread} messages={[{ id: "message", role: "user", content: "", attachments: [attachment] }]}
+        liveMessages={[]} isStreaming={false} historyLoading={historyLoading}
+        streamError={null} hasNoModel={false} onPrompt={() => {}} />
+    );
+    const { rerender } = render(area(false));
     expect(read).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: /example.txt/ }));
     const dialog = screen.getByRole("dialog");
     await waitFor(() => expect(dialog.querySelector("pre")?.textContent).toBe(text));
     expect(read).toHaveBeenCalledWith(rawUrl, expect.objectContaining({ headers: { "Accept-Language": locale } }));
     expect(screen.getByRole("link", { name: i18n.t("attachments.download") }).getAttribute("href")).toBe(rawUrl);
+    rerender(area(true));
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    rerender(area(false));
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(read).toHaveBeenCalledTimes(1);
+    rerender(area(true, "other"));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("shows failed runs, connection state, and submission errors with an empty history", () => {

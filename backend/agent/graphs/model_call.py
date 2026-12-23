@@ -23,7 +23,7 @@ from langgraph.types import Command
 
 from agent.graphs.media_input import input_kinds, prepare_media, without_media
 from agent.interactions import InteractionContext, ask_user, interaction_context
-from agent.tools.chat_media import bound_media_reader
+from agent.tools.chat_media import bound_media_reader, with_requested_media
 from agent.tools.chat_paste import defer_paste_pages, fit_paste_pages
 from exceptions import AgentStateError, ModelCallExecutionError
 from exceptions.agent import ModelRequestConfigurationError, is_model_bad_request
@@ -36,7 +36,11 @@ from utils.custom_events import adispatch_custom_event_safely
 from utils.logger import logger
 from utils.message_content import extract_message_reasoning
 from utils.model_connection import resolve_model_connection
-from utils.tool_outputs import ANALYSIS_TOOL_NAMES, is_tool_output_error
+from utils.tool_outputs import (
+    ANALYSIS_TOOL_NAMES,
+    attachment_error_key,
+    is_tool_output_error,
+)
 
 from ..base import BaseAgentState, BaseGraph, InputRequest
 from ..checkpointers import DatabaseCheckpointer
@@ -115,7 +119,9 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 name=tool_call["name"],
             )
 
-        if tool_call["name"] in ANALYSIS_TOOL_NAMES and is_tool_output_error(msg):
+        if attachment_error_key(tool_call["name"], msg) or (
+            tool_call["name"] in ANALYSIS_TOOL_NAMES and is_tool_output_error(msg)
+        ):
             msg.status = "error"
 
         if tool and tool.return_direct and msg.status != "error":
@@ -334,13 +340,17 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                 and await saver.is_superseded(registry.thread, parent)
             ):
                 raise ContextCompactionError("Context changed during summarization.")
-        if not manual:
+        if not manual or estimate_only:
             ceiling = budget.request_input_ceiling(
                 auto_compact=result.auto_compact_enabled,
                 target=result.target if result.auto_compacted_this_run else None,
             )
             projected, extra = await prepare_media(
-                messages, tools, ceiling - tokens, estimate_only=estimate_only
+                messages,
+                tools,
+                ceiling - tokens,
+                counter=self.token_counter,
+                estimate_only=estimate_only,
             )
             messages = tuple(projected)
             tokens += extra
@@ -351,7 +361,11 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             tools,
             (*system_prompts, *messages),
         )
-        return prepared, replace(result, compacted_tokens=tokens)
+        return prepared, replace(
+            result,
+            original_tokens=tokens if estimate_only else result.original_tokens,
+            compacted_tokens=tokens,
+        )
 
     async def _prepare_context_node(self, state: State) -> _PreparedState:
         """Prepare and checkpoint the Supervisor model view before inference."""
@@ -786,15 +800,29 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                     system_prompts=prompts, messages=messages, tools=tools
                 )
                 remaining = budget.available_input_tokens - used
+                reserved = 0
+                if reader and (pages or history):
+                    _, reserved = await with_requested_media(
+                        messages,
+                        tools,
+                        remaining,
+                        counter=self.token_counter,
+                        estimate_only=True,
+                    )
                 for batch in (pages, history):
                     if not batch:
                         continue
                     messages, extra = await fit_paste_pages(
-                        messages, batch, remaining, self.token_counter
+                        messages,
+                        batch,
+                        remaining - max(0, reserved),
+                        self.token_counter,
                     )
                     remaining -= extra
                 if reader:
-                    messages, _ = await prepare_media(messages, tools, remaining)
+                    messages, _ = await prepare_media(
+                        messages, tools, remaining, counter=self.token_counter
+                    )
         model_input = [*prompts, *messages]
         while True:
             response = await self._invoke_model(model, model_input, request_selection)

@@ -17,6 +17,18 @@ SEARCH_RESULT_TOOL_NAMES = {
 SEARCH_RESULTS_EMPTY_MESSAGE = translate("searchEmpty")
 QUERY_TOOL_NAME = "query"
 ANALYSIS_TOOL_NAMES = {"analyze_resume", "analyze_job_description"}
+ATTACHMENT_TOOL_NAMES = {"read_media_attachment", "read_pasted_text"}
+_ATTACHMENT_ERRORS = {
+    "original_missing": "attachmentMissing",
+    "unknown_or_out_of_scope": "attachmentUnavailable",
+    "invalid_arguments": "attachmentArguments",
+    "invalid_range": "attachmentRange",
+    "unsupported_model_or_protocol": "attachmentUnsupported",
+    "read_limit": "attachmentLimit",
+    "invalid_media": "mediaReadFailed",
+    "repository_unavailable": "attachmentReadFailed",
+    "text_read_failed": "attachmentReadFailed",
+}
 
 _SEARCH_RESULT_FRONTEND_FIELDS = ("url", "title", "favicon")
 _SEARCH_RESULT_TEXT_FIELD_MAP = {
@@ -30,9 +42,25 @@ _REPR_FIELD_PATTERN = re.compile(
 )
 
 
+def attachment_error_key(tool_name: str, output: Any) -> str | None:
+    if tool_name not in ATTACHMENT_TOOL_NAMES:
+        return None
+    content = output.content if isinstance(output, BaseMessage) else output
+    if isinstance(content, str):
+        try:
+            content = json.loads(content)
+        except (ValueError, RecursionError):
+            return None
+    if isinstance(content, dict) and isinstance(code := content.get("error"), str):
+        return _ATTACHMENT_ERRORS.get(code, "attachmentReadFailed")
+    return None
+
+
 def summarize_tool_output(
     tool_name: str, output: Any, *, locale: Locale = DEFAULT_LOCALE
 ) -> Any:
+    if key := attachment_error_key(tool_name, output):
+        return translate(key, locale)
     if tool_name == QUERY_TOOL_NAME:
         return summarize_query_tool_output(output)
 
@@ -311,6 +339,8 @@ def _parse_repr_search_result_text(output: str) -> list[dict[str, str]]:
 
 
 __all__ = [
+    "ATTACHMENT_TOOL_NAMES",
+    "attachment_error_key",
     "QUERY_TOOL_NAME",
     "ANALYSIS_TOOL_NAMES",
     "SEARCH_RESULT_TOOL_NAMES",

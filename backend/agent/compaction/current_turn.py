@@ -8,6 +8,7 @@ from html import escape
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 
 from utils.message_content import extract_text_content
+from utils.tool_outputs import ATTACHMENT_TOOL_NAMES
 
 from .models import CompactedMessage, CompactionContext
 from .protection import message_groups
@@ -188,18 +189,28 @@ async def shrink_turn(
     count: Callable[[CompactionContext, tuple[CompactedMessage, ...]], Awaitable[int]],
 ) -> tuple[CompactionContext, CompactionPlan]:
     entries = plan.retained_entries
+    # Pending attachment reads are delivered after compaction. Keep the whole
+    # parallel exchange, including the tool IDs and deferred page placeholders.
+    image_read = entries[-1].layer == "image_read"
+    latest_end = len(entries) - int(image_read)
+    exchanges = message_groups([e.rendered for e in entries])
+    latest = next((g for g in exchanges if g.stop == latest_end), range(0))
+    pending = image_read or any(
+        isinstance(m := entries[i].rendered, ToolMessage)
+        and m.name in ATTACHMENT_TOOL_NAMES
+        for i in latest
+    )
     groups = [
         g
-        for g in message_groups([e.rendered for e in entries])
+        for g in exchanges
         if len(g) > 1
+        and not (pending and g == latest)
         and not any(
             m.name == "query"
             for i in g
             if isinstance(m := entries[i].rendered, ToolMessage)
         )
     ]
-    if not groups:
-        return context, plan
     # Prefer intact recent results when replacing old history alone will suffice.
     # Still try local reduction first to avoid a needless model call.
     best, best_plan = context, plan
@@ -207,7 +218,7 @@ async def shrink_turn(
     for width in (160, 48):
         lines = [_progress(context, entries[g.start : g.stop], width) for g in groups]
         low, high = 1, len(groups) - 1
-        if width == 48 and entries[-1].layer != "image_read":
+        if width == 48:
             high += 1
         while low <= high:
             n = (low + high) // 2
@@ -226,6 +237,36 @@ async def shrink_turn(
                 low = n + 1
         if best.current_tokens < trigger:
             break
+    if pending and latest and best.current_tokens >= trigger:
+        # Shorten verbose assistant prose without losing the outstanding calls.
+        entry = entries[latest.start]
+        ai = entry.rendered
+        if (
+            isinstance(ai, AIMessage)
+            and isinstance(ai.content, str)
+            and len(ai.content) > 160
+        ):
+            shortened = replace(
+                entry,
+                rendered=ai.model_copy(update={"content": _preview(ai.content, 160)}),
+            )
+
+            def retain(
+                items: tuple[CompactedMessage, ...],
+            ) -> tuple[CompactedMessage, ...]:
+                return tuple(shortened if item is entry else item for item in items)
+
+            candidate = retain(best.entries)
+            tokens = await count(best, candidate)
+            if tokens < best.current_tokens:
+                best = (
+                    best.with_entries(candidate)
+                    .with_current_tokens(tokens)
+                    .mark_layer("current_turn")
+                )
+                best_plan = replace(
+                    best_plan, retained_entries=retain(best_plan.retained_entries)
+                )
     if (
         context.request.stages.auto_compact
         and best.current_tokens >= trigger

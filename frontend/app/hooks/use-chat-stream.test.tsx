@@ -103,6 +103,28 @@ afterEach(() => {
 });
 
 describe("run subscription lifecycle", () => {
+  it("keeps a retained paste's retry key across a new chat and other submissions", async () => {
+    vi.mocked(aiChatApi.listRuns).mockResolvedValue([]);
+    const createRun = vi.mocked(aiChatApi.createRun).mockRejectedValue(new Error("lost response"));
+    const { result, rerender } = renderHook((signal: number) => useChatStream(signal), {
+      initialProps: 0, wrapper: AppProvider,
+    });
+    const options = { localFiles: [new File(["paste"], "paste.txt")], pastedFileIndices: [0] };
+    const submit = (thread: string | null) =>
+      act(async () => { await result.current.startChat(1, "", thread, undefined, options); });
+    await submit("t");
+    await submit(null);
+    await act(async () => { await result.current.startChat(1, "ordinary", "other"); });
+    rerender(1);
+    await submit(null);
+    await submit("t");
+    await act(async () => { await result.current.startChat(1, "ordinary", "other"); });
+    const keys = createRun.mock.calls.map((call) => call[1]);
+    expect(keys[0]).toBe(keys[4]);
+    expect(keys[1]).not.toBe(keys[3]);
+    expect(keys[2]).not.toBe(keys[5]);
+  });
+
   it.each([false, true])("assigns a first run only to the draft that started it (reset: %s)", async (reset) => {
     localStorage.clear();
     const creation = Promise.withResolvers<ChatRun>();

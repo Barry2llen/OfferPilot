@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.tools import BaseTool
@@ -18,6 +19,9 @@ from agent.tools.chat_media import (
 from exceptions import ChatFileNotFoundError
 from utils.chat_attachment_content import attachment_content
 from utils.chat_media import IMAGE_TYPES, MEDIA_TYPES
+
+if TYPE_CHECKING:
+    from ..compaction.protocols import TokenCounter
 
 MAX_AUTO_ITEMS = 4
 MAX_AUTO_TOKENS = 8192
@@ -185,6 +189,7 @@ async def prepare_media(
     tools: Sequence[BaseTool],
     remaining: int,
     *,
+    counter: "TokenCounter",
     estimate_only: bool = False,
 ) -> tuple[list[BaseMessage], int]:
     reader = bound_media_reader(tools)
@@ -193,10 +198,10 @@ async def prepare_media(
     if (messages and messages[-1].additional_kwargs.get("_context_image_pages")) or any(
         requested_media_results(messages)
     ):
-        if estimate_only:
-            return list(messages), 0
         # A tool-selected region or interval takes precedence over automatic input.
-        return await with_requested_media(messages, tools, remaining), 0
+        return await with_requested_media(
+            messages, tools, remaining, counter=counter, estimate_only=estimate_only
+        )
     return await asyncio.to_thread(
         _automatic, messages, reader, remaining, estimate_only
     )

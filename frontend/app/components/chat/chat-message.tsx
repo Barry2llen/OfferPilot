@@ -6,7 +6,6 @@ import type {
   ChatMessage as ChatMessageType,
   ToolCallEntry,
 } from "@/app/lib/chat/types";
-import AttachmentViewer from "./attachment-viewer";
 import ChatAttachmentCard from "@/app/components/chat/chat-attachment-card";
 import MarkdownContent from "@/app/components/chat/markdown-content";
 import ToolCallCard from "@/app/components/chat/tool-call-card";
@@ -14,13 +13,13 @@ import ToolCallCard from "@/app/components/chat/tool-call-card";
 interface Props {
   message: ChatMessageType;
   streaming?: boolean;
+  onPreview?: (attachment: ChatAttachmentItem) => void;
 }
 
 const CHAT_CONTENT_CLASS = "mx-auto w-full max-w-3xl";
 
-export default function ChatMessage({ message, streaming = false }: Props) {
+export default function ChatMessage({ message, streaming = false, onPreview }: Props) {
   const { t } = useTranslation();
-  const [preview, setPreview] = useState<ChatAttachmentItem | null>(null);
   const isUser = message.role === "user";
   const isTool = message.role === "tool";
   const hasContent = Boolean(message.content.trim());
@@ -107,14 +106,10 @@ export default function ChatMessage({ message, streaming = false }: Props) {
                   key={`${attachment.fileId ?? "pending"}-${attachment.originalFilename}-${index}`}
                   attachment={attachment}
                   variant="message"
-                  onClick={attachment.rawUrl && !attachment.pending ? () => setPreview(attachment) : undefined}
+                  onClick={onPreview && attachment.rawUrl && !attachment.pending ? () => onPreview(attachment) : undefined}
                 />
               ))}
             </div>
-          )}
-
-          {preview?.rawUrl && (
-            <AttachmentViewer url={preview.rawUrl} name={preview.originalFilename} onClose={() => setPreview(null)} />
           )}
 
           {hasContent && isUser && (

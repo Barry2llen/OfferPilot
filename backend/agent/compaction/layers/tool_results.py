@@ -6,6 +6,8 @@ from typing import Any
 
 from langchain_core.messages import ToolMessage
 
+from utils.tool_outputs import ATTACHMENT_TOOL_NAMES
+
 from ..models import CompactedMessage, CompactionAction, CompactionContext
 from ..sources import RETRIEVAL_NAMES
 
@@ -70,10 +72,7 @@ class ToolResultCompactor:
                 not isinstance(message, ToolMessage)
                 or message.name == "query"
                 or message.name in RETRIEVAL_NAMES
-                or (
-                    index >= latest_batch
-                    and message.name in ("read_pasted_text", "read_media_attachment")
-                )
+                or (index >= latest_batch and message.name in ATTACHMENT_TOOL_NAMES)
                 or not isinstance(message.content, str)
                 or is_truncated_tool_result(message)
                 or len(message.content) <= limit

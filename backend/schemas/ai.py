@@ -191,7 +191,8 @@ class AIChatHistoryMessage(BaseModel):
             "bodies and model-only summaries are excluded. Web tools return source summaries "
             "with url, optional title and favicon. Failed URLs include error and may include "
             "http_status and tag. Empty search results contain a message localized "
-            "to the history request."
+            "to the history request. Failed media and pasted-text tool reads have "
+            "status error and content localized to the history request."
         ),
         examples=["这份简历的主要优势是项目经历完整、技术栈清晰。"],
     )

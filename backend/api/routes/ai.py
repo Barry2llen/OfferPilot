@@ -976,7 +976,8 @@ async def get_chat_run(request: Request, run_id: str) -> dict[str, Any]:
     response_description=(
         "Sequenced SSE events or a display snapshot. Web tool results contain source "
         "summaries, a localized message for empty results, or per-URL read failures. "
-        "Mixed batches use tool_end. Entirely failed batches use tool_error."
+        "Mixed batches use tool_end. Entirely failed batches use tool_error. "
+        "Failed media and pasted-text reads emit tool_error with a localized detail."
     ),
     responses=_RUN_ERRORS,
 )
@@ -1039,7 +1040,8 @@ async def cancel_chat_run(request: Request, run_id: str) -> dict[str, Any]:
         "Web tool_end output lists sources or a localized message for empty results. "
         "For MCP and SDK reads, failed URLs include url, error (fetch_failed or no_content), "
         "optional http_status and tag. Mixed results use tool_end. If every page fails, "
-        "tool_error carries the list. Connection failures may only include detail."
+        "tool_error carries the list. Connection failures may only include detail. "
+        "Failed media and pasted-text reads emit tool_error with a localized detail."
     ),
     responses=_SUBMISSION_ERRORS,
 )
