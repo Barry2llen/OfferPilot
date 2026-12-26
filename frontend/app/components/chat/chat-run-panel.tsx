@@ -1,3 +1,4 @@
+import PermissionCard from "./permission-card";
 import FormDrawer from "@/app/components/ui/form-drawer";
 import { useMediaQuery } from "@/app/hooks/use-media-query";
 import type { QueryDraft } from "./query-decision-composer";
@@ -40,6 +41,11 @@ function InputCard({
       setBusy(false);
     }
   };
+  if (input.type === "permission") {
+    return <PermissionCard input={input} busy={busy} onDecision={(decision) => {
+      void submit({ type: "permission", decision });
+    }} />;
+  }
   const form = (
     <fieldset disabled={busy} className="min-w-0">
       {input.type === "query" ? (
@@ -150,7 +156,7 @@ export default function ChatRunPanel({
           tabIndex={-1}
           role="group"
           className="relative"
-          aria-label={input.type === "query" ? input.question : input.message || t("chatRuns.waitingInput")}
+          aria-label={input.type === "permission" ? input.reason : input.type === "query" ? input.question : input.message || t("chatRuns.waitingInput")}
         >
           <span data-pending-start aria-hidden="true" className="pointer-events-none absolute left-0 top-0 h-px w-px" />
           <InputCard input={input} onAnswer={onAnswer} />

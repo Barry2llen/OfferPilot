@@ -238,7 +238,7 @@ const zhCN = {
     noMessage: "(无消息)",
     deleteConversation: "删除",
     deleteConversationTitle: "删除会话",
-    deleteConversationMessage: "确定要删除这条会话吗？删除后无法恢复。",
+    deleteConversationMessage: "会话及其工作目录中的文件将被永久删除。外部目录中的文件会保留。",
     agentInterrupted: "Agent 已中断: {{message}}",
     modelContextWindowWarning:
       "新模型的可用输入预算更小，当前会话可能需要压缩历史记录。",
@@ -314,6 +314,17 @@ const zhCN = {
     noAnswer: "未记录答案",
     status: "状态",
     waitingUserDecision: "等待用户决定",
+    permission: {
+      title: "请求执行工具", approve: "批准本次", deny: "拒绝", denied: "已拒绝", busy: "正在提交…",
+      reason: "模型给出的理由", parameters: "调用参数", timeout: "超时", seconds: "{{count, number}} 秒",
+      warning: "命令将以宿主机后端账号的权限运行，可访问工作目录以外的文件。",
+    },
+    shell: {
+      title: "宿主机命令", cwd: "工作目录", stdout: "标准输出", stderr: "错误输出",
+      duration: "{{ms}} 毫秒", exit: "退出码 {{code}}", truncated: "输出已截断，仅保留头尾",
+      invalid_arguments: "命令或超时时间无效", invalid_cwd: "工作目录无效", invalid_workspace: "会话目录无效",
+      launch_failed: "启动失败", shell_unavailable: "未找到可用的 Shell", timeout: "执行超时", cancelled: "已取消",
+    },
     noToolDetails: "暂无工具详情",
     webSearch: "网页搜索",
     similarPages: "相似网页",
@@ -960,7 +971,7 @@ const enUS = {
     deleteConversation: "Delete",
     deleteConversationTitle: "Delete conversation",
     deleteConversationMessage:
-      "Are you sure you want to delete this conversation? This cannot be undone.",
+      "This permanently deletes the conversation and files in its workspace. Files outside the workspace are kept.",
     agentInterrupted: "Agent interrupted: {{message}}",
     modelContextWindowWarning:
       "The new model has a smaller input budget. This conversation may need to compact its history.",
@@ -1041,6 +1052,17 @@ const enUS = {
     noAnswer: "No answer recorded",
     status: "Status",
     waitingUserDecision: "Waiting for your decision",
+    permission: {
+      title: "Tool approval", approve: "Approve once", deny: "Deny", denied: "Denied", busy: "Submitting…",
+      reason: "Model’s reason", parameters: "Arguments", timeout: "Timeout", seconds: "{{count, number}} s",
+      warning: "Runs with the host backend account’s permissions and can access files outside this directory.",
+    },
+    shell: {
+      title: "Host command", cwd: "Working directory", stdout: "Standard output", stderr: "Standard error",
+      duration: "{{ms}} ms", exit: "Exit code {{code}}", truncated: "Output truncated to the beginning and end",
+      invalid_arguments: "Invalid command or timeout", invalid_cwd: "Invalid working directory", invalid_workspace: "Invalid workspace",
+      launch_failed: "Launch failed", shell_unavailable: "No shell available", timeout: "Timed out", cancelled: "Cancelled",
+    },
     noToolDetails: "No tool details",
     webSearch: "Web search",
     similarPages: "Similar pages",

@@ -573,6 +573,9 @@ export function useChatStream(resetSignal = 0) {
           items.filter((item) => item.request_id !== input.request_id),
         );
       } catch (error) {
+        if (input.type === "permission" && error instanceof ApiError && [409, 410].includes(error.status)) {
+          setPendingInputs((items) => items.filter((item) => item.request_id !== input.request_id));
+        }
         setActionError(error instanceof Error ? error.message : String(error));
         throw error;
       }

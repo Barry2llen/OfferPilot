@@ -8,6 +8,7 @@ from sqlalchemy.engine import RowMapping
 
 from db.engine import DatabaseManager
 from db.models.chat_run import ChatRunORM
+from db.models.chat_thread_file import ChatThreadFileORM
 from db.models.graph_checkpoint import GraphCheckpointORM
 
 
@@ -77,6 +78,21 @@ class ChatRunRepository:
                 select(ChatRunORM).where(ChatRunORM.idempotency_key == key)
             )
             return self._data(row) if row else None
+
+    def thread_exists(self, thread_id: str) -> bool:
+        query = select(
+            select(ChatRunORM.thread_id)
+            .where(ChatRunORM.thread_id == thread_id)
+            .exists()
+            | select(GraphCheckpointORM.thread_id)
+            .where(GraphCheckpointORM.thread_id == thread_id)
+            .exists()
+            | select(ChatThreadFileORM.thread_id)
+            .where(ChatThreadFileORM.thread_id == thread_id)
+            .exists()
+        )
+        with self.sessions() as session:
+            return bool(session.scalar(query))
 
     def list(self, thread_id: str) -> list[ChatRunRecord]:
         with self.sessions() as session:

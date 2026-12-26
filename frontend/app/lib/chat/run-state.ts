@@ -65,10 +65,18 @@ export function pendingInput(
     input.run_id !== runId ||
     input.thread_id !== threadId ||
     (input.tool_call_id !== null && typeof input.tool_call_id !== "string") ||
-    (input.type !== "query" && input.type !== "error")
+    (input.type !== "query" && input.type !== "error" && input.type !== "permission")
   )
     return null;
-  if (input.type === "query") {
+  if (input.type === "permission") {
+    const params = input.parameters as Record<string, unknown>;
+    if (!input.tool_call_id || typeof input.tool_name !== "string" || !input.tool_name.trim() ||
+        typeof input.reason !== "string" || !input.reason.trim() ||
+        !params || typeof params !== "object" || Array.isArray(params)) return null;
+    if (input.tool_name === "shell" &&
+        (["command", "shell", "cwd"].some((key) => typeof params[key] !== "string" || !params[key].trim()) ||
+        typeof params.timeout !== "number" || !Number.isInteger(params.timeout))) return null;
+  } else if (input.type === "query") {
     if (
       typeof input.question !== "string" || !input.question.trim() ||
       (input.selection_mode !== "single" && input.selection_mode !== "multiple") ||

@@ -1327,7 +1327,7 @@ async def test_native_chat_analysis_disconnect_replay_and_cancel(
             key=prompt,
             fingerprint=prompt,
             thread_id="analysis-thread",
-            prepare=lambda: {
+            prepare=lambda _: {
                 "prompt": prompt,
                 "selection_id": env.selection.id,
                 "locale": "en-US",

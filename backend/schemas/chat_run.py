@@ -30,8 +30,40 @@ class PendingErrorInput(PendingInputIdentity):
     )
 
 
+class PermissionRequest(BaseModel):
+    type: Literal["permission"] = Field(
+        default="permission", description="One-time approval.", examples=["permission"]
+    )
+    tool_name: str = Field(description="Tool requiring approval.", examples=["shell"])
+    reason: str = Field(
+        min_length=1,
+        description="Model explanation of purpose and effect.",
+        examples=["List files"],
+    )
+    parameters: dict[str, Any] = Field(
+        description="Validated public arguments and execution details.",
+        examples=[{"command": "pwd", "cwd": "/tmp", "timeout": 30, "shell": "/bin/sh"}],
+    )
+
+
+class PendingPermissionInput(PermissionRequest, PendingInputIdentity):
+    pass
+
+
+class PermissionDecision(BaseModel):
+    model_config = {"extra": "forbid"}
+    type: Literal["permission"] = Field(
+        description="One-time tool decision.", examples=["permission"]
+    )
+    decision: Literal["approve", "deny"] = Field(
+        description="Allow or decline this exact invocation.",
+        examples=["approve", "deny"],
+    )
+
+
 type PendingInput = Annotated[
-    PendingQueryInput | PendingErrorInput, Field(discriminator="type")
+    PendingQueryInput | PendingErrorInput | PendingPermissionInput,
+    Field(discriminator="type"),
 ]
 
 
@@ -44,11 +76,13 @@ class RetryAnswer(BaseModel):
 
 
 class InputAnswer(BaseModel):
-    answer: QueryAnswer | RetryAnswer = Field(
-        description="Dynamic query selections/free text/note or an error retry command.",
+    model_config = {"extra": "forbid"}
+    answer: QueryAnswer | RetryAnswer | PermissionDecision = Field(
+        description="Dynamic query selections/free text/note, a one-time permission decision or an error retry command.",
         examples=[
             {"selected_option_ids": ["revise"], "free_text": None, "note": None},
             {"type": "retry"},
+            {"type": "permission", "decision": "approve"},
         ],
     )
 
@@ -86,7 +120,7 @@ class ChatRunResponse(BaseModel):
     )
     pending_inputs: list[PendingInput] = Field(
         default_factory=list,
-        description="Outstanding dynamic query or retry requests, identified by request_id and tool_call_id. Query requests preserve selection mode and every option on reconnect.",
+        description="Outstanding dynamic query, permission or retry requests, identified by request_id and tool_call_id. Query requests preserve selection mode and every option on reconnect.",
         examples=[[]],
     )
     last_event_id: int = Field(
@@ -113,6 +147,9 @@ __all__ = [
     "PendingErrorInput",
     "PendingInput",
     "PendingInputIdentity",
+    "PendingPermissionInput",
+    "PermissionRequest",
+    "PermissionDecision",
     "PendingQueryInput",
     "RetryAnswer",
 ]

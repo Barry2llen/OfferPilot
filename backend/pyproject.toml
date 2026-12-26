@@ -29,6 +29,7 @@ dependencies = [
     "httpx>=0.28.1",
     "av>=19.1.0",
     "pillow>=12.2.0",
+    "pywin32>=311 ; sys_platform == 'win32'",
 ]
 
 [dependency-groups]

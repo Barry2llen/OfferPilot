@@ -178,7 +178,7 @@ async def test_admission_parallel_threads_shared_key_fifo_and_delete_drain(manag
     entered, release = threading.Event(), threading.Event()
     prepared = []
 
-    def prepare():
+    def prepare(_thread_id):
         entered.set()
         assert release.wait(5)
         prepared.append("one")
@@ -302,13 +302,13 @@ async def test_same_thread_preparation_preserves_fifo(manager):
 
     first = asyncio.create_task(
         manager.enqueue(
-            key="a", fingerprint="a", thread_id="t", prepare=lambda: prepare("first")
+            key="a", fingerprint="a", thread_id="t", prepare=lambda _: prepare("first")
         )
     )
     await until(entered.is_set)
     second = asyncio.create_task(
         manager.enqueue(
-            key="b", fingerprint="b", thread_id="t", prepare=lambda: prepare("second")
+            key="b", fingerprint="b", thread_id="t", prepare=lambda _: prepare("second")
         )
     )
     await asyncio.sleep(0)
@@ -495,14 +495,16 @@ def manager(temporary_database_manager, monkeypatch):
     return result
 
 
-async def submit(manager, prompt="ask", tid="thread", key=None, interactive=True):
+async def submit(
+    manager, prompt="ask", tid: str | None = "thread", key=None, interactive=True
+):
     key = key or f"{tid}-{prompt}"
     return await manager.enqueue(
         key=key,
         fingerprint=prompt,
         thread_id=tid,
         interactive=interactive,
-        prepare=lambda: {
+        prepare=lambda _: {
             "prompt": prompt,
             "selection_id": 1,
             "locale": "en-US",
@@ -510,6 +512,23 @@ async def submit(manager, prompt="ask", tid="thread", key=None, interactive=True
             "human_message": message_to_dict(HumanMessage(content=prompt, id=key)),
         },
     )
+
+
+async def test_short_thread_ids_skip_collisions(manager, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "workspaces" / "abc123").mkdir(parents=True)
+    candidates = iter(["abc123", "def456", "def456", "ghj789", "def456", "kmn234"])
+    monkeypatch.setattr(
+        "services.chat_runs._thread_candidate", lambda: next(candidates)
+    )
+    first, second = await asyncio.gather(
+        submit(manager, "done", None, "one"),
+        submit(manager, "done", None, "two"),
+    )
+    assert {first["thread_id"], second["thread_id"]} == {"def456", "ghj789"}
+    third = await submit(manager, "done", None, "three")
+    assert third["thread_id"] == "kmn234"
+    await manager.shutdown()
 
 
 async def test_fifo_wait_cancel_and_failed_run_advance(manager):
@@ -1199,7 +1218,7 @@ async def test_disconnected_submission_keeps_owned_admission(manager):
 
     started, release = Event(), Event()
 
-    def prepare():
+    def prepare(_thread_id):
         started.set()
         assert release.wait(5)
         return {

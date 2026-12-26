@@ -9,6 +9,8 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
+from agent.nodes.wrappers import model_tool
+
 from .protocols import TokenCounter, ToolSchema
 
 _IMAGE_BLOCKS = {"image", "image_url", "input_image"}
@@ -28,7 +30,9 @@ class ApproximateTokenCounter(TokenCounter):
     @staticmethod
     def tool_schemas(tools: Sequence[ToolSchema]) -> tuple[dict[str, Any], ...]:
         return tuple(
-            convert_to_openai_tool(tool) if isinstance(tool, BaseTool) else tool
+            convert_to_openai_tool(model_tool(tool))
+            if isinstance(tool, BaseTool)
+            else tool
             for tool in tools
         )
 

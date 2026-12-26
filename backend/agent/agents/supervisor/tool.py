@@ -1,8 +1,17 @@
-from langchain.tools import BaseTool
+import asyncio
+from functools import cache
 
+from langchain.tools import BaseTool
+from langgraph.config import get_config
+
+from agent.base import GraphRuntime
+from agent.tools.base import ToolsBuilder
+from agent.tools.shell import shell_tool
 from schemas.config import Config
+from services.shell import LocalShellExecutor, ShellInfo
 
 from ...tools.analysis import AnalysisToolDependencies, get_analysis_tools
+from .state import State
 
 
 async def get_all_tools(
@@ -13,6 +22,29 @@ async def get_all_tools(
     return await get_agent_tools(config=config)
 
 
+# Probe the fixed host environment at startup, outside any approval request.
+_host_shell = cache(ShellInfo.detect)
+
+
+async def with_host_shell(tools: list[BaseTool], config: Config) -> ToolsBuilder[State]:
+    """Bind the application executor to each request's server-side thread."""
+    info = await asyncio.to_thread(_host_shell)
+    executor = LocalShellExecutor(info, config.shell_output_bytes)
+
+    async def build(runtime: GraphRuntime[State]) -> tuple[BaseTool, ...]:
+        thread = runtime.additional_keywords.get("thread_id") or get_config().get(
+            "configurable", {}
+        ).get("thread_id")
+        if not thread:
+            return tuple(tools)
+        runtime.additional_keywords["shell_metadata"] = (
+            "\nHost: " + executor.info.describe(str(thread))
+        )
+        return (*tools, shell_tool(executor, str(thread)))
+
+    return build
+
+
 def get_analysis_tools_for_supervisor(
     dependencies: AnalysisToolDependencies,
 ) -> list[BaseTool]:
@@ -20,6 +52,7 @@ def get_analysis_tools_for_supervisor(
 
 
 __all__ = [
+    "with_host_shell",
     "get_all_tools",
     "get_analysis_tools_for_supervisor",
 ]

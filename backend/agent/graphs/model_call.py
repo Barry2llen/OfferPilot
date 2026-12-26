@@ -23,6 +23,8 @@ from langgraph.types import Command
 
 from agent.graphs.media_input import input_kinds, prepare_media, without_media
 from agent.interactions import InteractionContext, ask_user, interaction_context
+from agent.nodes.wrappers import model_tool, protected
+from agent.permissions import invoke_protected
 from agent.tools.chat_media import bound_media_reader, with_requested_media
 from agent.tools.chat_paste import (
     defer_paste_pages,
@@ -579,15 +581,20 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                     else None
                 )
                 try:
-                    await adispatch_custom_event_safely(
-                        "on_app_tool_start",
-                        {
-                            "tool_call_id": tool_call_id,
-                            "tool_name": name,
-                            "input": args,
-                        },
-                    )
-                    result = await tool.ainvoke(injected_tool_call, config)
+                    if protected(tool):
+                        result = await invoke_protected(
+                            tool, injected_tool_call, config
+                        )
+                    else:
+                        await adispatch_custom_event_safely(
+                            "on_app_tool_start",
+                            {
+                                "tool_call_id": tool_call_id,
+                                "tool_name": name,
+                                "input": args,
+                            },
+                        )
+                        result = await tool.ainvoke(injected_tool_call, config)
                 finally:
                     if token is not None:
                         interaction_context.reset(token)
@@ -807,7 +814,9 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
                     request_selection = main_output_selection(
                         selection, limit, connection
                     )
-                model = load_chat_model(request_selection).bind_tools(tools)
+                model = load_chat_model(request_selection).bind_tools(
+                    tuple(model_tool(t) for t in tools)
+                )
                 break
             except Exception as error:
                 await self._report_model_load_error(error, selection)
@@ -867,7 +876,7 @@ class ModelCallGraph[State: BaseAgentState = BaseAgentState](BaseGraph[State]):
             return Command(goto="compact")
         try:
             model = load_chat_model(prepared.request_selection).bind_tools(
-                list(prepared.tools)
+                [model_tool(t) for t in prepared.tools]
             )
         except Exception as error:
             await self._report_model_load_error(error, prepared.selection)

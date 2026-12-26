@@ -59,6 +59,7 @@ from services import (
     ModelSelectionService,
     UploadedChatFile,
 )
+from services.shell import remove_workspace
 from utils.chat_media import MAX_MEDIA_BYTES, MEDIA_TYPES
 from utils.i18n import public_run_error, request_locale
 
@@ -308,10 +309,6 @@ async def _read_upload_file(file: StarletteUploadFile) -> bytes:
         await file.close()
 
 
-def _make_thread_id(thread_id: str | None) -> str:
-    return thread_id or uuid4().hex
-
-
 def _get_model_selection(selection_id: int, session: Session) -> ModelSelection:
     selection_service = ModelSelectionService(ModelSelectionRepository(session))
     selection = selection_service.get_by_id(selection_id)
@@ -431,7 +428,7 @@ async def get_chat_history(
     summary="Delete AI conversation history",
     description=(
         "Delete the LangGraph checkpoint, checkpoint blobs, and pending writes for a thread_id. "
-        "Deletion waits for admitted preparations and active execution before deleting history and attachment links. "
+        "Deletion removes the managed shell workspace and preserves external directories and link targets. Deletion waits for admitted preparations and active execution before deleting history and attachment links. "
         "Failed cleanup keeps the conversation closed to new runs until deletion succeeds."
     ),
     response_description="Deleted successfully with no response body.",
@@ -457,6 +454,8 @@ async def delete_chat_history(
                 request.app.state.checkpointer,
             )
             deleted = history_service.delete_history(thread_id)
+            if deleted:
+                remove_workspace(thread_id)
             _build_chat_file_service(request, session).delete_thread_attachments(
                 thread_id
             )
@@ -624,7 +623,7 @@ _RUN_BODY = {
                         },
                         "thread_id": {
                             "type": "string",
-                            "description": "Existing conversation ID; omitted for a new conversation.",
+                            "description": "Omit to generate a six-character conversation ID. Supply an existing ID to continue a conversation.",
                         },
                         "thinking_override": (
                             {
@@ -802,9 +801,8 @@ async def _enqueue_chat(request: Request, interactive: bool) -> dict[str, Any]:
     previous = await manager.lookup_key(key, fingerprint)
     if previous:
         return previous
-    thread_id = _make_thread_id(payload.thread_id)
 
-    def prepare() -> dict[str, Any]:
+    def prepare(thread_id: str) -> dict[str, Any]:
         with request.app.state.database.get_session_factory()() as session:
             selection = _get_model_selection(payload.selection_id, session)
             if payload.thinking_override is not None:
@@ -870,7 +868,7 @@ async def _enqueue_chat(request: Request, interactive: bool) -> dict[str, Any]:
         manager.enqueue(
             key=key,
             fingerprint=fingerprint,
-            thread_id=thread_id,
+            thread_id=payload.thread_id,
             prepare=prepare,
             interactive=interactive,
         )
@@ -1036,7 +1034,7 @@ async def subscribe_chat_run(
     "/chat/runs/{run_id}/inputs/{request_id}",
     response_model=ChatRunResponse,
     summary="Answer an input request",
-    description="Answer a pending dynamic query with selected_option_ids, optional free_text and note, or submit type=retry for an error. Single mode accepts one option or free text; multiple mode also accepts combinations. Empty answers, duplicate or unknown option IDs and invalid cardinality return 422. Wake the original execution without invoking the graph again. Identical answers (regardless of selection order) are idempotent; conflicting answers return 409.",
+    description="Decide a single permission request with type=permission and decision=approve or deny. Any client with backend access may decide. Parameters cannot be changed. Answer a pending dynamic query with selected_option_ids, optional free_text and note, or submit type=retry for an error. Single mode accepts one option or free text; multiple mode also accepts combinations. Empty answers, duplicate or unknown option IDs and invalid cardinality return 422. Wake the original execution without invoking the graph again. Identical answers (regardless of selection order) are idempotent; conflicting answers return 409.",
     response_description="Current run state.",
     responses=_RUN_ERRORS,
 )
@@ -1069,11 +1067,11 @@ async def cancel_chat_run(request: Request, run_id: str) -> dict[str, Any]:
         "Compatibility entry point for prompt submissions. Execution survives SSE disconnection. "
         "When enabled, Supervisor compacts its model view and requests input when a safe request cannot be prepared. "
         "Transient model failures, including during media delivery, can request retry input in the same run. "
-        "Answers use the separate run input endpoint. Legacy query/retry commands return 410. "
+        "Permission cards use input_required/input_resolved and pending_inputs with type=permission. Answers use the separate run input endpoint. Legacy query/retry commands return 410. "
         + _CHAT_MEDIA_DESCRIPTION
     ),
     response_description=(
-        "SSE events include thread, token, reasoning, tool_start/progress/end/error, input_required/resolved, "
+        "Shell tool events include command, working directory and bounded output, even on command failure. SSE events include thread, token, reasoning, tool_start/progress/end/error, input_required/resolved, "
         "run_status, snapshot, final and error. The context_compaction event reports summary attempts, "
         "accepted summaries and failures. Analysis progress identifies its record and tool_call_id. "
         "Web tool_end output lists sources or a localized message for empty results. "

@@ -22,6 +22,18 @@ MESSAGES: dict[str, dict[Locale, str]] = {
         "zh-CN": "未提取到可展示的搜索链接",
         "en-US": "No displayable search links were found",
     },
+    "permissionDenied": {
+        "zh-CN": "已拒绝本次调用。",
+        "en-US": "This tool call was denied.",
+    },
+    "shellFailed": {
+        "zh-CN": "Shell 命令执行失败。",
+        "en-US": "Shell command failed.",
+    },
+    "shellCancelled": {
+        "zh-CN": "Shell 命令已取消。",
+        "en-US": "Shell command cancelled.",
+    },
     "webToolFailed": {
         "zh-CN": "网页工具调用失败，请稍后重试。",
         "en-US": "The web tool failed. Please try again later.",
@@ -462,6 +474,7 @@ _RUN_ERROR_KEYS: Mapping[str, str] = {
     "User input is required. Use the interactive chat endpoint.": "interactiveEndpointRequired",
     "Too many pending input requests.": "pendingInputLimit",
     "This input request is no longer available.": "inputUnavailable",
+    "Invalid permission decision.": "invalidPermissionDecision",
     "Invalid query answer.": "invalidQueryAnswer",
     "Invalid query request.": "invalidQueryRequest",
     "Invalid query note.": "invalidQueryNote",
@@ -528,6 +541,10 @@ MESSAGES.update(
         "inputUnavailable": {
             "zh-CN": "此问题已失效，无法提交答案。",
             "en-US": "This input request is no longer available.",
+        },
+        "invalidPermissionDecision": {
+            "zh-CN": "请仅提交批准或拒绝本次调用的决定。",
+            "en-US": "Submit only an approval or denial for this call.",
         },
         "invalidQueryAnswer": {
             "zh-CN": "请选择有效选项或填写答案，并遵守单选或多选要求。",

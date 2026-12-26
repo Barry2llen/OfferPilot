@@ -9,6 +9,19 @@ import i18n from "@/app/lib/i18n";
 
 afterEach(cleanup);
 
+it("keeps failed shell commands and both streams readable after reopening history", async () => {
+  await i18n.changeLanguage("en-US");
+  const output = { command: "echo hello", cwd: "/tmp/中文 path", stdout: "hello", stderr: "warning", duration_ms: 534, truncated: true, error: "timeout" };
+  const { state } = mapChatHistory([{ role: "tool", type: "tool", name: "shell", status: "error", content: output, tool_call_id: "sh" }], createChatState());
+  render(<ChatMessage message={state.messages[0]} />);
+  fireEvent.click(screen.getByRole("button", { name: /Timed out/ }));
+  expect(screen.getByText("warning")).toBeTruthy();
+  expect(screen.getByText("hello")).toBeTruthy();
+  expect(screen.getByText(output.cwd)).toBeTruthy();
+  expect(screen.getByText("534 ms")).toBeTruthy();
+  expect(screen.getByText("Output truncated to the beginning and end")).toBeTruthy();
+});
+
 describe("query answer history", () => {
   it("renders a free-text-only answer and its separate note", async () => {
     await i18n.changeLanguage("en-US");

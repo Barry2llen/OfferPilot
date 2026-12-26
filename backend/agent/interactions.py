@@ -11,6 +11,7 @@ from langchain_core.messages import BaseMessage
 from pydantic import ValidationError
 
 from exceptions import ModelCallExecutionError
+from schemas.chat_run import PermissionDecision
 from schemas.model_selection import ModelSelection
 from schemas.query import QueryAnswer, QueryRequest
 from utils.i18n import Locale, public_run_error
@@ -28,6 +29,7 @@ class PendingInput:
     future: asyncio.Future[dict[str, Any]]
     answer: dict[str, Any] | None = None
     cancelled: bool = False
+    on_approve: Callable[[], None] | None = None
 
 
 class InteractionBroker:
@@ -52,7 +54,11 @@ class InteractionBroker:
         ]
 
     async def ask(
-        self, context: "InteractionContext", request: Mapping[str, Any]
+        self,
+        context: "InteractionContext",
+        request: Mapping[str, Any],
+        *,
+        on_approve: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         if context.run_id in self.closed:
             raise InteractionError("This run is no longer active.", 410)
@@ -74,7 +80,9 @@ class InteractionBroker:
             "tool_call_id": context.tool_call_id,
             "source": context.source,
         }
-        item = PendingInput(data, asyncio.get_running_loop().create_future())
+        item = PendingInput(
+            data, asyncio.get_running_loop().create_future(), on_approve=on_approve
+        )
         self.items[context.run_id, request_id] = item
         try:
             await self.publish(context.run_id, "input_required", data)
@@ -82,6 +90,7 @@ class InteractionBroker:
                 return await item.future
         except BaseException:
             item.cancelled = True
+            item.on_approve = None
             item.future.cancel()
             raise
 
@@ -101,6 +110,11 @@ class InteractionBroker:
                 )
             except (ValidationError, ValueError) as exc:
                 raise InteractionError("Invalid query answer.", 422) from exc
+        elif item.data.get("type") == "permission":
+            try:
+                answer = PermissionDecision.model_validate(answer).model_dump()
+            except ValidationError as exc:
+                raise InteractionError("Invalid permission decision.", 422) from exc
         elif answer != {"type": "retry"}:
             raise InteractionError("Only retry is accepted for this request.", 422)
         # No awaits between the state check and transition: atomic on our event loop.
@@ -112,6 +126,9 @@ class InteractionBroker:
             raise InteractionError("This input request is no longer available.", 410)
         if item.future.done():
             raise InteractionError("This input request has expired.", 410)
+        if item.on_approve and answer.get("decision") == "approve":
+            item.on_approve()
+        item.on_approve = None
         item.answer = answer
         item.future.set_result(answer)
         await self.publish(run_id, "input_resolved", {**item.data, "answer": answer})
@@ -140,6 +157,7 @@ class InteractionContext:
     source: str = "supervisor"
     messages: list[BaseMessage] = field(default_factory=list)
     resolve_model: Callable[[], Awaitable[ModelSelection]] | None = None
+    shell_queue: list[asyncio.Event] = field(default_factory=list)
     locale: Locale = "zh-CN"
 
     async def ask(self, request: Mapping[str, Any]) -> dict[str, Any]:

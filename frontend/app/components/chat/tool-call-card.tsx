@@ -1,3 +1,4 @@
+import { Terminal } from "lucide-react";
 import NumericText from "@/app/components/ui/numeric-text";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -76,6 +77,7 @@ export default function ToolCallCard({
   const partial = entry.status === "success" && searchResults.some((result) => result.error);
   const statusLabel = partial ? i18n.t("chat.webPartial") : getStatusLabel(entry);
   const toolDisplayName = getToolDisplayName(entry);
+  const shellDuration = entry.name === "shell" ? shellData(entry)?.duration_ms : undefined;
 
   return (
     <div className="py-1">
@@ -111,9 +113,14 @@ export default function ToolCallCard({
                   {statusLabel}
                 </span>
               )}
+              {typeof shellDuration === "number" && (
+                <span className="ml-auto shrink-0 text-xs tabular-nums text-text-muted">
+                  {i18n.t("chat.shell.duration", { ms: shellDuration.toLocaleString(i18n.language) })}
+                </span>
+              )}
             </span>
             {summary && (
-              <span className="mt-0.5 block truncate text-xs text-text-muted">
+              <span className={`mt-0.5 block truncate text-xs text-text-muted ${entry.name === "shell" ? "font-mono" : ""}`}>
                 {isAnalysis ? <NumericText>{summary}</NumericText> : summary}
               </span>
             )}
@@ -149,7 +156,9 @@ export default function ToolCallCard({
               exit={{ height: 0, opacity: 0 }}
               transition={{ duration: 0.2, ease: "easeInOut" }}
             >
-              {isAnalysis && entry.analysis ? (
+              {entry.name === "shell" && shellData(entry) ? (
+                <ShellDetails entry={entry} />
+              ) : isAnalysis && entry.analysis ? (
                 <AnalysisToolDetails analysis={entry.analysis} />
               ) : isQuery ? (
                 <QueryToolDetails entry={entry} />
@@ -232,6 +241,48 @@ function QueryToolDetails({ entry }: { entry: ToolCallEntry }) {
       {entry.status === "running" && (
         <DetailBlock label={i18n.t("chat.status")} value={i18n.t("chat.waitingUserDecision")} />
       )}
+    </div>
+  );
+}
+
+function shellData(entry: ToolCallEntry) {
+  const value = entry.output ?? entry.input;
+  if (!value || typeof value !== "object" || !("command" in value) || typeof value.command !== "string") return;
+  return value as Record<string, unknown> & { command: string };
+}
+
+function shellSummary(entry: ToolCallEntry) {
+  const data = shellData(entry);
+  if (!data) return entry.error || "";
+  return data.command.trim().split("\n")[0];
+}
+
+function ShellDetails({ entry }: { entry: ToolCallEntry }) {
+  const { t } = useTranslation();
+  const data = shellData(entry);
+  if (!data) return null;
+  return (
+    <div className="min-w-0 space-y-2 text-xs">
+      {typeof data.cwd === "string" && (
+        <div className="text-text-muted [overflow-wrap:anywhere]">
+          {t("chat.shell.cwd")} <code className="text-text-secondary">{data.cwd}</code>
+        </div>
+      )}
+      <pre dir="ltr" className="max-h-48 overflow-auto rounded-lg bg-surface-secondary p-3 font-mono leading-relaxed text-text-primary whitespace-pre-wrap [overflow-wrap:anywhere]">{data.command}</pre>
+      {(["stdout", "stderr"] as const).map((key) => {
+        const value = data[key];
+        return typeof value === "string" && value.length > 0 ? (
+          <div key={key} className={key === "stderr" ? "text-error-text" : "text-text-secondary"}>
+            <div className="mb-1 font-medium">{t(`chat.shell.${key}`)}</div>
+            <pre dir="ltr" className="max-h-64 overflow-auto font-mono leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{value}</pre>
+          </div>
+        ) : null;
+      })}
+      {entry.error && !data.error && !data.stderr ? <div className="text-error-text">{entry.error}</div> : null}
+      <div className="flex flex-wrap gap-2 text-text-muted">
+        {typeof data.exit_code === "number" && <span>{t("chat.shell.exit", { code: data.exit_code })}</span>}
+        {data.truncated === true && <span className="text-info-text">{t("chat.shell.truncated")}</span>}
+      </div>
     </div>
   );
 }
@@ -367,6 +418,10 @@ function DefaultSiteIcon() {
 }
 
 function getToolDisplayName(entry: ToolCallEntry): string {
+  if (entry.name === "shell") return i18n.t("chat.shell.title");
+  if (entry.output && typeof entry.output === "object" && "error" in entry.output && entry.output.error === "user_denied") {
+    return i18n.t("chat.permission.denied");
+  }
   if (isQueryTool(entry.name) && entry.status === "success") {
     return i18n.t("chat.askedQuestion");
   }
@@ -392,11 +447,18 @@ function getStatusLabel(entry: ToolCallEntry): string {
   if (isQueryTool(entry.name) && entry.status === "running") {
     return i18n.t("chat.waitingDecision");
   }
+  if (entry.name === "shell") {
+    const error = shellData(entry)?.error;
+    if (typeof error === "string" && /^[a-z_]+$/.test(error) && i18n.exists(`chat.shell.${error}`)) {
+      return i18n.t(`chat.shell.${error}`);
+    }
+  }
   const key = statusLabelKeys[entry.status];
   return key ? i18n.t(key) : "";
 }
 
 function ToolIcon({ name, className }: { name: string, className?: string }) {
+  if (name === "shell") return <Terminal aria-hidden className={className} />;
   if (isQueryTool(name)) {
     return (
       <svg className={className} fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -441,6 +503,7 @@ function buildSummary(
   searchResults: SearchResult[],
   showSearchEmpty: boolean
 ): string {
+  if (entry.name === "shell") return shellSummary(entry);
   if (isQueryTool(entry.name)) {
     return getQueryQuestion(entry) || i18n.t("chat.waitingUserDecision");
   }

@@ -14,6 +14,7 @@ from agent.agents.supervisor import (
     get_analysis_tools_for_supervisor,
     get_supervisor_tools,
 )
+from agent.agents.supervisor.tool import with_host_shell
 from agent.checkpointers import DatabaseCheckpointer
 from agent.compaction import DatabaseCompactionModelResolver, DefaultContextBudgetPolicy
 from agent.interactions import InteractionError
@@ -112,7 +113,7 @@ def create_app(
         supervisor = SupervisorAgent(
             checkpointer=app.state.checkpointer,
             config=target_config,
-            tools=supervisor_tools,
+            tools=await with_host_shell(supervisor_tools, target_config),
             context_database=app.state.database,
             context_budget_policy=app.state.context_budget_policy,
             compaction_model_resolver=DatabaseCompactionModelResolver(

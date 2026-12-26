@@ -217,6 +217,22 @@ describe("run subscription lifecycle", () => {
     expect(refreshed.result.current.chat.pendingInputs).toEqual([]);
   });
 
+  it("restores independent approvals and removes only the request decided by another client", async () => {
+    const ids = { run_id: "r", thread_id: "t" };
+    const first = { ...ids, type: "permission" as const, request_id: "one", tool_call_id: "a",
+      tool_name: "shell", parameters: { command: "ls", cwd: "/tmp", shell: "sh", timeout: 30 }, reason: "List files" };
+    const second = { ...first, tool_call_id: "b", request_id: "two" };
+    vi.mocked(aiChatApi.runEvents).mockImplementation(async function* (_rid, _after, signal) {
+      yield { event: "snapshot", data: { ...ids, event_id: 1, status: "waiting_input",
+        events: [], pending_inputs: [first, second] } };
+      yield { event: "input_resolved", data: { ...first, event_id: 2, answer: { type: "permission", decision: "deny" } } };
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    });
+    const { result } = mount();
+    await waitFor(() => expect(result.current.chat.pendingInputs).toEqual([second]));
+    expect(aiChatApi.answerInput).not.toHaveBeenCalled();
+  });
+
   it("does not advance the cursor or erase messages for malformed snapshots and input events", async () => {
     vi.mocked(aiChatApi.runEvents).mockImplementation(
       async function* (_rid, _after, signal) {
